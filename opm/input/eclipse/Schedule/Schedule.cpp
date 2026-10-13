@@ -2378,7 +2378,8 @@ File {} line {}.)", pattern, location.keyword, location.filename, location.linen
                                         newConn.dir(),
                                         newConn.kind(),
                                         seqIndex,
-                                        /* defaultSatTableID = */ false);
+                                        newConn.get_lgr_level(),
+                                        /* defaultSatTableID = */ true);
 
                     // Multisegment wells: forward the segment attribution
                     // (segment number + measured-depth range) that the caller
