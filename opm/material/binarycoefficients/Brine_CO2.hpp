@@ -126,7 +126,9 @@ public:
 
         // Newton iterates may visit zero or negative pressures, for which the correlations below
         // (log(pg), 1/pg, molar volume) give NaN/Inf. Floor the pressure to keep them finite.
-        const Evaluation pg_clamped = pg < minPressure ? Evaluation(minPressure) : pg;
+        // NVCC needs the constant local to the device function.
+        constexpr Scalar min_pressure = 1.0;
+        const Evaluation pg_clamped = pg < min_pressure ? Evaluation(min_pressure) : pg;
 
         // Iterate or not?
         bool iterate = false;

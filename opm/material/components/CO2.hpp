@@ -236,7 +236,9 @@ public:
             const Scalar pMin = params.tabulatedDensity.yMin();
             if (pressure < pMin) {
                 const Evaluation rhoMin = params.tabulatedDensity.eval(temperature, Evaluation(pMin), extrapolate);
-                return rhoMin * ((pressure < minPressure ? Evaluation(minPressure) : pressure) / pMin);
+                // NVCC needs the constant local to the device function.
+                constexpr Scalar min_pressure = 1.0;
+                return rhoMin * ((pressure < min_pressure ? Evaluation(min_pressure) : pressure) / pMin);
             }
         }
         return params.tabulatedDensity.eval(temperature, pressure, extrapolate);
