@@ -1427,6 +1427,8 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/constraintsolvers/PTFlashMethod.hpp
   opm/material/constraintsolvers/RachfordRice.hpp
   opm/material/constraintsolvers/SaturationPressure.hpp
+  opm/material/constraintsolvers/PressureEnthalpyProvider.hpp
+  opm/material/constraintsolvers/SteamPressureEnthalpyProvider.hpp
   opm/material/constraintsolvers/WaterPHFlash.hpp
   opm/material/constraintsolvers/saturationpressure/Common.hpp
   opm/material/constraintsolvers/saturationpressure/EnvelopeTracer.hpp

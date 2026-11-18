@@ -30,10 +30,12 @@
 
 #include <opm/common/Exceptions.hpp>
 #include <opm/material/components/H2O.hpp>
+#include <opm/material/constraintsolvers/SteamPressureEnthalpyProvider.hpp>
 #include <opm/material/constraintsolvers/WaterPHFlash.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 
 #include <array>
+#include <stdexcept>
 #include <cmath>
 #include <functional>
 #include <vector>
@@ -181,4 +183,96 @@ BOOST_AUTO_TEST_CASE(OutOfRangeThrows)
     BOOST_CHECK_THROW(flash(1.0e2, 1.0e5), Opm::NumericalProblem);   // < triple pressure
     BOOST_CHECK_THROW(flash(1.0e5, -1.0e4), Opm::NumericalProblem);  // colder than triple point
     BOOST_CHECK_THROW(flash(1.0e5, 4.0e6), Opm::NumericalProblem);   // hotter than 623 K
+}
+
+// ---- the steam pressure-enthalpy provider ----
+
+using Provider = Opm::SteamPressureEnthalpyProvider<Scalar>;
+using FluidSystem = Opm::SteamFluidSystem<Scalar>;
+
+static_assert(Opm::PressureEnthalpyProvider<Provider, Eval, Scalar>);
+
+// The state of the provider is that of the flash, in the phase slots of the fluid system.
+BOOST_AUTO_TEST_CASE(ProviderStateMatchesFlashAndFluidSystem)
+{
+    for (Scalar p : {2.0e5, 2.0e6, 1.0e7}) {
+        const Scalar hl = Flash::saturatedLiquidEnthalpy(Eval(p)).value();
+        const Scalar hg = Flash::saturatedVaporEnthalpy(Eval(p)).value();
+        for (Scalar h : {hl - 1.0e5, hl + 0.3 * (hg - hl), hg + 1.0e5}) {
+            const auto f = flash(p, h);
+            const auto s = Provider::solve(var(p, 0), var(h, 1));
+            BOOST_CHECK_EQUAL(s.temperature().value(), f.temperature.value());
+            BOOST_CHECK_EQUAL(s.saturation(FluidSystem::gasPhaseIdx).value(), f.steamSaturation.value());
+            BOOST_CHECK_CLOSE(s.saturation(FluidSystem::waterPhaseIdx).value() +
+                              s.saturation(FluidSystem::gasPhaseIdx).value(), 1.0, 1e-12);
+            BOOST_CHECK_EQUAL(s.saturation(FluidSystem::oilPhaseIdx).value(), 0.0);
+            BOOST_CHECK_EQUAL(s.regionId(), static_cast<int>(f.region));
+            BOOST_CHECK_EQUAL(s.regionId(), Provider::region(p, h));
+            // derivatives are carried through
+            BOOST_CHECK_EQUAL(s.temperature().derivative(0), f.temperature.derivative(0));
+            BOOST_CHECK(std::isfinite(s.viscosity(FluidSystem::gasPhaseIdx).derivative(1)));
+            // single-phase properties are the (p,T) properties of the fluid system
+            if (s.regionId() == 0) {
+                BOOST_CHECK_CLOSE(s.density(FluidSystem::waterPhaseIdx).value(),
+                                  H2O::liquidDensity(f.temperature.value(), p), 1e-10);
+            }
+            if (s.regionId() == 2) {
+                BOOST_CHECK_CLOSE(s.enthalpy(FluidSystem::gasPhaseIdx).value(), h, 1e-10);
+                BOOST_CHECK_CLOSE(s.viscosity(FluidSystem::gasPhaseIdx).value(),
+                                  H2O::gasViscosity(f.temperature.value(), p), 1e-10);
+            }
+        }
+    }
+}
+
+// Initialisation from (p, T, Sg) and back through the flash.
+BOOST_AUTO_TEST_CASE(ProviderInitialEnthalpyRoundTrip)
+{
+    const Scalar p = 3.0e6;
+    const Scalar Tsat = Flash::saturationTemperature(Eval(p)).value();
+
+    // subcooled liquid
+    {
+        const Scalar h = Provider::initialEnthalpy(p, 450.0, 0.0);
+        const auto s = Provider::solve(Eval(p), Eval(h));
+        BOOST_CHECK_EQUAL(s.regionId(), 0);
+        BOOST_CHECK_SMALL(s.temperature().value() - 450.0, 1e-7);
+    }
+    // superheated steam
+    {
+        const Scalar h = Provider::initialEnthalpy(p, Tsat + 50.0, 1.0);
+        const auto s = Provider::solve(Eval(p), Eval(h));
+        BOOST_CHECK_EQUAL(s.regionId(), 2);
+        BOOST_CHECK_SMALL(s.temperature().value() - (Tsat + 50.0), 1e-7);
+    }
+    // two-phase: the steam saturation is returned, T is not used
+    for (Scalar Sg : {0.01, 0.4, 0.95}) {
+        const Scalar h = Provider::initialEnthalpy(p, 0.0, Sg);
+        const auto s = Provider::solve(Eval(p), Eval(h));
+        BOOST_CHECK_EQUAL(s.regionId(), 1);
+        BOOST_CHECK_CLOSE(s.saturation(FluidSystem::gasPhaseIdx).value(), Sg, 1e-8);
+        BOOST_CHECK_CLOSE(s.temperature().value(), Tsat, 1e-10);
+    }
+    // inconsistent input and out-of-range pressure are rejected
+    BOOST_CHECK_THROW(Provider::initialEnthalpy(p, Tsat + 10.0, 0.0), std::invalid_argument);
+    BOOST_CHECK_THROW(Provider::initialEnthalpy(p, Tsat - 10.0, 1.0), std::invalid_argument);
+    BOOST_CHECK_THROW(Provider::initialEnthalpy(2.0e7, 450.0, 0.0), std::invalid_argument);
+}
+
+// Injected liquid is not hotter, and injected steam not colder, than saturation.
+BOOST_AUTO_TEST_CASE(ProviderInjectionEnthalpyIsClamped)
+{
+    const Scalar p = 3.0e6;
+    const Scalar Tsat = Flash::saturationTemperature(Eval(p)).value();
+    const Scalar hl = Flash::saturatedLiquidEnthalpy(Eval(p)).value();
+    const Scalar hg = Flash::saturatedVaporEnthalpy(Eval(p)).value();
+
+    BOOST_CHECK_CLOSE(Provider::injectionEnthalpy(FluidSystem::waterPhaseIdx, Eval(p), Eval(400.0)).value(),
+                      H2O::liquidEnthalpy(400.0, p), 1e-10);
+    BOOST_CHECK_CLOSE(Provider::injectionEnthalpy(FluidSystem::waterPhaseIdx, Eval(p), Eval(Tsat + 30.0)).value(),
+                      hl, 1e-8);
+    BOOST_CHECK_CLOSE(Provider::injectionEnthalpy(FluidSystem::gasPhaseIdx, Eval(p), Eval(Tsat + 30.0)).value(),
+                      H2O::gasEnthalpy(Tsat + 30.0, p), 1e-10);
+    BOOST_CHECK_CLOSE(Provider::injectionEnthalpy(FluidSystem::gasPhaseIdx, Eval(p), Eval(Tsat - 30.0)).value(),
+                      hg, 1e-8);
 }
