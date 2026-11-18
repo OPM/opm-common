@@ -231,8 +231,11 @@ private:
         const auto cpOf = [&](Scalar T) { return phaseCp_<Scalar>(T, pv, liquid); };
 
         // the root must be inside the bracket (at the outer limit, too)
+        // (a slack of 1e-4 J/kg accepts the limit itself, whose enthalpy is
+        // only reproducible up to round-off, for example with fused multiply-add)
         const Scalar hLimit = hOf(Tlimit);
-        if (liquid ? (hv < hLimit) : (hv > hLimit)) {
+        const Scalar slack = 1.0e-9 * std::max(1.0e5, std::abs(hv));
+        if (liquid ? (hv < hLimit - slack) : (hv > hLimit + slack)) {
             throw NumericalProblem("WaterPHFlash: enthalpy " + std::to_string(hv) +
                                    " J/kg is outside the supported range at p=" +
                                    std::to_string(pv) + " Pa");

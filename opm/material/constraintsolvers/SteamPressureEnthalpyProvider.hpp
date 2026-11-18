@@ -34,12 +34,12 @@
 
 #include <opm/material/components/H2O.hpp>
 #include <opm/material/constraintsolvers/PressureEnthalpyProvider.hpp>
+#include <opm/material/constraintsolvers/SteamProviderState.hpp>
 #include <opm/material/constraintsolvers/WaterPHFlash.hpp>
 #include <opm/material/densead/Math.hpp>
 #include <opm/material/fluidsystems/SteamFluidSystem.hpp>
 
 #include <algorithm>
-#include <array>
 #include <stdexcept>
 #include <string>
 
@@ -60,29 +60,7 @@ class SteamPressureEnthalpyProvider
 public:
     //! Secondary variables found from (p, h)
     template <class Evaluation>
-    class State
-    {
-    public:
-        const Evaluation& saturation(unsigned phaseIdx) const { return saturation_[phaseIdx]; }
-        const Evaluation& density(unsigned phaseIdx) const { return density_[phaseIdx]; }
-        const Evaluation& enthalpy(unsigned phaseIdx) const { return enthalpy_[phaseIdx]; }
-        const Evaluation& viscosity(unsigned phaseIdx) const { return viscosity_[phaseIdx]; }
-        const Evaluation& temperature() const { return temperature_; }
-        int regionId() const { return regionId_; }
-
-        //! steam mass fraction
-        const Evaluation& steamQuality() const { return steamQuality_; }
-
-    private:
-        friend class SteamPressureEnthalpyProvider;
-        std::array<Evaluation, numPhases> saturation_;
-        std::array<Evaluation, numPhases> density_;
-        std::array<Evaluation, numPhases> enthalpy_;
-        std::array<Evaluation, numPhases> viscosity_;
-        Evaluation temperature_;
-        Evaluation steamQuality_;
-        int regionId_{0};
-    };
+    using State = SteamProviderState<Scalar, Evaluation>;
 
     // --- validity range and phase regions, used by the Newton step limiter ---
 
@@ -116,9 +94,9 @@ public:
         const auto st = Flash::solve(p, h);
 
         State<Evaluation> s;
-        s.regionId_ = static_cast<int>(st.region);
-        s.temperature_ = st.temperature;
-        s.steamQuality_ = st.steamQuality;
+        s.setRegionId(static_cast<int>(st.region));
+        s.setTemperature(st.temperature);
+        s.setSteamQuality(st.steamQuality);
 
         // a phase that is absent is evaluated on the saturation line
         const Evaluation& Tsat = st.saturationTemperature;
@@ -127,19 +105,19 @@ public:
         const Evaluation muL = Water::liquidViscosity(Tl, p);
         const Evaluation muG = Water::gasViscosity(Tg, p);
 
-        s.saturation_[gasPhaseIdx] = st.steamSaturation;
-        s.saturation_[waterPhaseIdx] = 1.0 - st.steamSaturation;
-        s.saturation_[oilPhaseIdx] = Evaluation(0.0);
-        s.density_[gasPhaseIdx] = st.vaporDensity;
-        s.density_[waterPhaseIdx] = st.liquidDensity;
-        s.enthalpy_[gasPhaseIdx] = st.vaporEnthalpy;
-        s.enthalpy_[waterPhaseIdx] = st.liquidEnthalpy;
-        s.viscosity_[gasPhaseIdx] = muG;
-        s.viscosity_[waterPhaseIdx] = muL;
+        s.setSaturation(gasPhaseIdx, st.steamSaturation);
+        s.setSaturation(waterPhaseIdx, 1.0 - st.steamSaturation);
+        s.setSaturation(oilPhaseIdx, Evaluation(0.0));
+        s.setDensity(gasPhaseIdx, st.vaporDensity);
+        s.setDensity(waterPhaseIdx, st.liquidDensity);
+        s.setEnthalpy(gasPhaseIdx, st.vaporEnthalpy);
+        s.setEnthalpy(waterPhaseIdx, st.liquidEnthalpy);
+        s.setViscosity(gasPhaseIdx, muG);
+        s.setViscosity(waterPhaseIdx, muL);
         // inactive oil slot: keep the state defined
-        s.density_[oilPhaseIdx] = st.liquidDensity;
-        s.enthalpy_[oilPhaseIdx] = st.liquidEnthalpy;
-        s.viscosity_[oilPhaseIdx] = muL;
+        s.setDensity(oilPhaseIdx, st.liquidDensity);
+        s.setEnthalpy(oilPhaseIdx, st.liquidEnthalpy);
+        s.setViscosity(oilPhaseIdx, muL);
         return s;
     }
 

@@ -749,6 +749,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_ptflash_trivial_root.cpp
   tests/material/test_rachford_rice.cpp
   tests/material/test_saturation_pressure.cpp
+  tests/material/test_tabulatedsteamprovider.cpp
   tests/material/test_tabulation.cpp
   tests/material/test_threecomponents_ptflash.cpp
   tests/material/test_twocomponents_ptflash.cpp
@@ -1423,12 +1424,14 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/constraintsolvers/NcpFlash.hpp
   opm/material/constraintsolvers/PHFlash.hpp
   opm/material/constraintsolvers/PHFlashDerivatives.hpp
+  opm/material/constraintsolvers/PressureEnthalpyProvider.hpp
   opm/material/constraintsolvers/PTFlash.hpp
   opm/material/constraintsolvers/PTFlashMethod.hpp
   opm/material/constraintsolvers/RachfordRice.hpp
   opm/material/constraintsolvers/SaturationPressure.hpp
-  opm/material/constraintsolvers/PressureEnthalpyProvider.hpp
   opm/material/constraintsolvers/SteamPressureEnthalpyProvider.hpp
+  opm/material/constraintsolvers/SteamProviderState.hpp
+  opm/material/constraintsolvers/TabulatedSteamPressureEnthalpyProvider.hpp
   opm/material/constraintsolvers/WaterPHFlash.hpp
   opm/material/constraintsolvers/saturationpressure/Common.hpp
   opm/material/constraintsolvers/saturationpressure/EnvelopeTracer.hpp
@@ -1552,6 +1555,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/fluidsystems/SinglePhaseFluidSystem.hpp
   opm/material/fluidsystems/Spe5FluidSystem.hpp
   opm/material/fluidsystems/Spe5ParameterCache.hpp
+  opm/material/fluidsystems/SteamFluidSystem.hpp
   opm/material/fluidsystems/TwoPhaseImmiscibleFluidSystem.hpp
   opm/material/fluidsystems/blackoilpvt/BlackOilPvtApproaches.hpp
   opm/material/fluidsystems/blackoilpvt/BrineCo2Pvt.hpp
