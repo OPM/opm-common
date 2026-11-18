@@ -754,6 +754,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_twocomponents_ptflash.cpp
   tests/material/test_volume_shift.cpp
   tests/material/test_water_pvt_regions.cpp
+  tests/material/test_waterphflash.cpp
 )
 
 if(dune-common_FOUND)
@@ -1426,6 +1427,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/constraintsolvers/PTFlashMethod.hpp
   opm/material/constraintsolvers/RachfordRice.hpp
   opm/material/constraintsolvers/SaturationPressure.hpp
+  opm/material/constraintsolvers/WaterPHFlash.hpp
   opm/material/constraintsolvers/saturationpressure/Common.hpp
   opm/material/constraintsolvers/saturationpressure/EnvelopeTracer.hpp
   opm/material/constraintsolvers/saturationpressure/PressureSearch.hpp
