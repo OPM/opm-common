@@ -238,9 +238,9 @@ void Opm::GuideRate::compute(const std::string& wgname,
 {
     this->potentials[wgname] = RateVector{oil_pot, gas_pot, wat_pot};
 
-    // The steps below store a guide rate value only for a well or group
-    // that has one under the current settings.  When the settings no
-    // longer give the well or group a guide rate of that kind, its old
+    // The steps below store a production guide rate value only for a well
+    // or group that has one under the current settings.  When the settings
+    // no longer give the well or group a production guide rate, its old
     // entry is removed here.  A stale entry would otherwise keep both its
     // old value, which has() and get() would still report, and its old
     // time, which updateGuideRateExpiration() would take as the time of
@@ -314,6 +314,12 @@ void Opm::GuideRate::group_compute(const std::string& wgname,
         if (is_formula) {
             const auto guide_rate = this->eval_form(config.model(), "group " + wgname, oil_pot, gas_pot, wat_pot);
             this->assign_grvalue(wgname, config.model(), { sim_time, guide_rate, config.model().target() });
+        }
+        else {
+            // A guide rate target with a guide rate value that is not
+            // positive (input turns a zero value into POTN): the group has
+            // no guide rate of its own.
+            this->values.erase(wgname);
         }
     }
 }
