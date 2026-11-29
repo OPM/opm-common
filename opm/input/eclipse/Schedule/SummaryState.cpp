@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <charconv>
 #include <cstddef>
 #include <cstring>
 #include <ctime>
@@ -41,6 +42,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include <fmt/format.h>
@@ -910,6 +912,49 @@ namespace Opm
         for (const auto& [var, vals] : buffer.region_values) {
             this->region_values.insert_or_assign(var, vals);
         }
+    }
+
+    SummaryState
+    SummaryState::withoutConnectionAndSegmentValues(const std::function<bool(const std::string& key)>& drop) const
+    {
+        std::unordered_set<std::string_view> conn_vars;
+        for (const auto& conn : this->conn_values) {
+            conn_vars.insert(conn.first);
+        }
+        std::unordered_set<std::string_view> seg_vars;
+        for (const auto& seg : this->segment_values) {
+            seg_vars.insert(seg.first);
+        }
+
+        auto copy = SummaryState { this->sim_start, this->udq_undefined };
+        copy.elapsed = this->elapsed;
+        for (const auto& [key, value] : this->values) {
+            // Connection and segment values are also in 'values', with keys
+            // "VAR:WELL:NUMBER"; rebuild their lookups from the kept ones.
+            const auto colon = key.find(':');
+            const auto colon2 = (colon == std::string::npos)
+                ? std::string::npos : key.find(':', colon + 1);
+            if ((colon2 != std::string::npos) && (key.find(':', colon2 + 1) == std::string::npos)) {
+                const auto var = std::string_view{key}.substr(0, colon);
+                const bool is_conn = conn_vars.contains(var);
+                if (is_conn || seg_vars.contains(var)) {
+                    if (drop(key)) {
+                        continue;
+                    }
+                    std::size_t number = 0;
+                    std::from_chars(key.data() + colon2 + 1, key.data() + key.size(), number);
+                    auto& lookup = is_conn ? copy.conn_values : copy.segment_values;
+                    lookup[std::string{var}][key.substr(colon + 1, colon2 - colon - 1)][number] = value;
+                }
+            }
+            copy.values.emplace(key, value);
+        }
+        copy.well_values = this->well_values;
+        copy.m_wells = this->m_wells;
+        copy.group_values = this->group_values;
+        copy.m_groups = this->m_groups;
+        copy.region_values = this->region_values;
+        return copy;
     }
 
     SummaryState::const_iterator SummaryState::begin() const

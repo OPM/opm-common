@@ -8793,6 +8793,51 @@ BOOST_AUTO_TEST_CASE(Write_Read)
     }
 }
 
+BOOST_AUTO_TEST_CASE(Restart_Only_Values_On_Request)
+{
+    const auto config = setup { "test.Restart.Segment.Lazy", "SOFR_TEST.DATA" };
+
+    auto smcfg = config.config;
+    const auto smry = out::Summary {
+        smcfg, config.es, config.grid, config.schedule, "Ignore.This"
+    };
+
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &config.wells;
+    values.wbp = &config.wbp;
+    values.group_and_nwrk_solution = &config.grp_nwrk;
+
+    const auto undefined = config.es.runspec().udqParams().undefinedValue();
+    auto lazy = SummaryState { TimeService::now(), undefined };
+    auto full = SummaryState { TimeService::now(), undefined };
+    for (const auto step : { 0, 1 }) {
+        smry.eval(step, step*day, values, lazy, /* restart_only_vectors = */ false);
+        smry.eval(step, step*day, values, full, /* restart_only_vectors = */ true);
+    }
+
+    // SOFR for segments 1, 10 and 21 and SGFR for all segments are in the
+    // SUMMARY section.  SOFR for the other segments and SPR are only
+    // needed in restart files.
+    BOOST_CHECK(lazy.has(genKeyPROD01("SOFR", 1)));
+    BOOST_CHECK(lazy.has(genKeyPROD01("SGFR", 2)));
+    BOOST_CHECK(!lazy.has(genKeyPROD01("SOFR", 2)));
+    BOOST_CHECK(!lazy.has(genKeyPROD01("SPR", 2)));
+    BOOST_CHECK(full.has(genKeyPROD01("SOFR", 2)));
+    BOOST_CHECK(full.has(genKeyPROD01("SPR", 2)));
+    BOOST_CHECK_EQUAL(lazy.get(genKeyPROD01("SOFR", 1)), full.get(genKeyPROD01("SOFR", 1)));
+
+    const auto sent = smry.withoutRestartOnlyValues(full);
+    BOOST_CHECK(sent.has_segment_var("PROD01", "SOFR", 1));
+    BOOST_CHECK(sent.has_segment_var("PROD01", "SGFR", 2));
+    BOOST_CHECK(!sent.has_segment_var("PROD01", "SOFR", 2));
+    BOOST_CHECK(!sent.has(genKeyPROD01("SOFR", 2)));
+    BOOST_CHECK(!sent.has(genKeyPROD01("SPR", 2)));
+    BOOST_CHECK_EQUAL(sent.get(genKeyPROD01("SOFR", 10)), full.get(genKeyPROD01("SOFR", 10)));
+    BOOST_CHECK_EQUAL(sent.get_segment_var("PROD01", "SOFR", 10),
+                      full.get_segment_var("PROD01", "SOFR", 10));
+    BOOST_CHECK_EQUAL(sent.get("WOPR:PROD01"), full.get("WOPR:PROD01"));
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Restart_Segment
 
 // =====================================================================
@@ -8889,6 +8934,55 @@ BOOST_AUTO_TEST_CASE(append_summary_state)
     // Region values must come across too, not only the flat "ROIP:3" entry.
     BOOST_CHECK(st_both.has_region_var("FIPNUM", "ROIP", 3));
     BOOST_CHECK_EQUAL(st_both.get_region_var("FIPNUM", "ROIP", 3), 4000);
+}
+
+BOOST_AUTO_TEST_CASE(SummaryState_withoutConnectionAndSegmentValues)
+{
+    SummaryState st(TimeService::now());
+    st.update("FGPT", 100);
+    st.update_well_var("OP_1", "WOPR", 10);
+    st.update_well_var("OP_1", "WOPRL__1", 7);
+    st.set("WOPRL:OP_1:1", 7);
+    st.update_group_var("G1", "GOPR", 20);
+    st.update_region_var("FIPNUM", "ROIP", 3, 30);
+    st.update_conn_var("OP_1", "COPR", 42, 1);
+    st.update_conn_var("OP_1", "COPR", 43, 4);
+    st.update_conn_var("OP_1", "COPT", 42, 2);
+    st.update_segment_var("OP_1", "SOFR", 5, 3);
+    st.update_segment_var("OP_1", "SOFR", 6, 5);
+    st.update_segment_var("OP_1", "SUVAL", 5, 0.5);
+
+    const auto copy = st.withoutConnectionAndSegmentValues([](const std::string& key)
+    {
+        // "WOPRL:OP_1:1" is not a connection or segment value.
+        return (key == "COPR:OP_1:42") || (key == "SOFR:OP_1:5")
+            || (key == "WOPRL:OP_1:1");
+    });
+
+    BOOST_CHECK(!copy.has_conn_var("OP_1", "COPR", 42));
+    BOOST_CHECK(!copy.has_segment_var("OP_1", "SOFR", 5));
+    BOOST_CHECK(!copy.has("COPR:OP_1:42"));
+    BOOST_CHECK(!copy.has("SOFR:OP_1:5"));
+
+    BOOST_CHECK_EQUAL(copy.get_conn_var("OP_1", "COPR", 43), 4);
+    BOOST_CHECK_EQUAL(copy.get("COPR:OP_1:43"), 4);
+    BOOST_CHECK_EQUAL(copy.get_conn_var("OP_1", "COPT", 42), 2);
+    BOOST_CHECK_EQUAL(copy.get_segment_var("OP_1", "SOFR", 6), 5);
+    BOOST_CHECK_EQUAL(copy.get_segment_var("OP_1", "SUVAL", 5), 0.5);
+    BOOST_CHECK_EQUAL(copy.get("FGPT"), 100);
+    BOOST_CHECK_EQUAL(copy.get_well_var("OP_1", "WOPR"), 10);
+    BOOST_CHECK_EQUAL(copy.get("WOPRL:OP_1:1"), 7);
+    BOOST_CHECK_EQUAL(copy.get_group_var("G1", "GOPR"), 20);
+    BOOST_CHECK_EQUAL(copy.get_region_var("FIPNUM", "ROIP", 3), 30);
+    BOOST_CHECK_EQUAL(copy.get_elapsed(), st.get_elapsed());
+    BOOST_CHECK_EQUAL(copy.size(), st.size() - 2);
+
+    // Receivers append the copy.
+    SummaryState other(TimeService::now());
+    other.append(copy);
+    BOOST_CHECK_EQUAL(other.get("FGPT"), 100);
+    BOOST_CHECK_EQUAL(other.get_segment_var("OP_1", "SOFR", 6), 5);
+    BOOST_CHECK(!other.has("SOFR:OP_1:5"));
 }
 
 BOOST_AUTO_TEST_SUITE_END() // Summary_State
