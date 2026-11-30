@@ -240,11 +240,20 @@ void Opm::GuideRate::compute(const std::string& wgname,
 {
     this->potentials[wgname] = RateVector{oil_pot, gas_pot, wat_pot};
 
+    // The steps below store a production guide rate value only for a well
+    // or group that has one under the current settings.  When the settings
+    // no longer give the well or group a production guide rate, its old
+    // entry is removed here.  A stale entry would otherwise keep both its
+    // old value, which has() and get() would still report, and its old
+    // time, which updateGuideRateExpiration() would take as the time of
+    // the last general update.
+
     const auto& config = this->schedule[report_step].guide_rate();
     if (config.has_production_group(wgname)) {
         this->group_compute(wgname, report_step, sim_time, oil_pot, gas_pot, wat_pot);
     }
     else {
+        this->potn_groups.erase(wgname);
         this->well_compute(wgname, report_step, sim_time, oil_pot, gas_pot, wat_pot);
     }
 }
@@ -263,10 +272,15 @@ void Opm::GuideRate::group_compute(const std::string& wgname,
         // The potentials are already stored in this->potentials by the caller
         // (GuideRate::compute()). GuideRate::get() falls back to potentials
         // when no entry exists in this->values, correctly selecting the
-        // appropriate phase component via RateVector::eval().
+        // appropriate phase component via RateVector::eval().  An old
+        // value from another target would hide the potentials, so remove it.
         this->potn_groups.insert(wgname);
+        this->values.erase(wgname);
         return;
     }
+
+    this->potn_groups.erase(wgname);
+
     if (group.guide_rate > 0.0) {
         auto model_target = GuideRateModel::convert_target(group.target);
 
@@ -302,6 +316,12 @@ void Opm::GuideRate::group_compute(const std::string& wgname,
         if (is_formula) {
             const auto guide_rate = this->eval_form(config.model(), "group " + wgname, oil_pot, gas_pot, wat_pot);
             this->assign_grvalue(wgname, config.model(), { sim_time, guide_rate, config.model().target() });
+        }
+        else {
+            // A guide rate target with a guide rate value that is not
+            // positive (input turns a zero value into POTN): the group has
+            // no guide rate of its own.
+            this->values.erase(wgname);
         }
     }
 }
@@ -349,12 +369,16 @@ void Opm::GuideRate::well_compute(const std::string& wgname,
     // A well can have WGRUPCON with defaulted guide rate, in which case we must check for GUIDRAT
     if (config.has_model()) { // GUIDERAT
         if (! this->schedule.hasWell(wgname, report_step)) {
-            // 'wgname' might be a group or the well is not yet online.
+            // 'wgname' might be a group, which no longer has a production
+            // guide rate, or the well is not yet online.
+            this->values.erase(wgname);
             return;
         }
 
-        // GUIDERAT does not apply to injectors
+        // GUIDERAT does not apply to injectors.  A producer that has become
+        // an injector loses the guide rate it had as a producer.
         if (this->schedule.getWell(wgname, report_step).isInjector()) {
+            this->values.erase(wgname);
             return;
         }
 
@@ -372,7 +396,11 @@ void Opm::GuideRate::well_compute(const std::string& wgname,
         const auto& model = config.model();
         const auto guide_rate = this->eval_form(model, "well " + wgname, oil_pot, gas_pot, wat_pot);
         this->assign_grvalue(wgname, model, { sim_time, guide_rate, model.target() });
+        return;
     }
+
+    // Neither a fixed guide rate nor a guide rate formula applies.
+    this->values.erase(wgname);
 }
 
 double Opm::GuideRate::eval_form(const GuideRateModel& model,

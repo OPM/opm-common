@@ -32,6 +32,7 @@
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/Schedule/Group/Group.hpp>
+#include <opm/input/eclipse/Schedule/Group/GuideRateConfig.hpp>
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
@@ -42,6 +43,7 @@
 #include <string>
 #include <vector>
 #include <utility>
+#include <vector>
 
 namespace {
     struct Setup
@@ -821,3 +823,372 @@ BOOST_AUTO_TEST_CASE(POTN_updated_potentials)
 }
 
 BOOST_AUTO_TEST_SUITE_END() // GuideRate_Calculations
+
+// ======================================================================
+// Entries that no longer apply
+// ======================================================================
+
+namespace {
+    // Update interval of one day.
+    const auto stale_entry_guiderat = std::string { R"(
+GUIDERAT
+--1   2   3   4   5   6   7  8  9   10
+  1.0 OIL 1.0 0.5 1.0 1.0 1* 1* YES 0.5 /
+)" };
+
+    std::string stale_entry_deck(const std::string& groups,
+                                 const std::string& step1_schedule,
+                                 const std::string& step2_schedule,
+                                 const std::string& guiderat = stale_entry_guiderat)
+    {
+        return std::string { R"(RUNSPEC
+START
+  4 'AUG' 2020 /
+
+DIMENS
+  10 10 10 /
+
+OIL
+GAS
+WATER
+DISGAS
+VAPOIL
+
+METRIC
+
+TABDIMS
+/
+
+WELLDIMS
+3 10 3 2 /
+
+GRID
+
+DXV
+  10*100 /
+DYV
+  10*100 /
+DZV
+  10*5 /
+DEPTHZ
+  121*2000 /
+PERMX
+  1000*100 /
+COPY
+  PERMX PERMY /
+  PERMX PERMZ /
+/
+MULTIPLY
+  PERMZ 0.1 /
+/
+PORO
+  1000*0.3 /
+
+SOLUTION
+
+PRESSURE
+  1000*320 /
+SOIL
+  1000*0.85 /
+SWAT
+  1000*0.12 /
+SGAS
+  1000*0.03 /
+RS
+  1000*226.0 /
+RV
+  1000*0.0 /
+
+SCHEDULE
+
+)" } + groups + R"(
+WELSPECS
+  P1 G1 10 7 2002.5 OIL /
+  P2 G2 7 10 2002.5 OIL /
+/
+
+COMPDAT
+  P1 2* 1 10 OPEN 1* 1* 0.5 /
+  P2 2* 1 10 OPEN 1* 1* 0.5 /
+/
+
+WCONPROD
+  P* OPEN GRUP 150 100 15E+3 250 1* 50 /
+/
+
+)" + guiderat + step1_schedule + R"(
+DATES
+  5 'AUG' 2020 /
+ 10 'AUG' 2020 /
+/
+
+)" + step2_schedule + R"(
+DATES
+ 20 'AUG' 2020 /
+/
+
+END
+)";
+    }
+
+    // P1 in group G1, P2 in group G2, all with FORM guide rates.  P2
+    // becomes a water injector from report step 2.
+    Setup case_producer_becomes_injector()
+    {
+        return Setup { stale_entry_deck(R"(
+GRUPTREE
+  G1 FIELD /
+  G2 FIELD /
+/
+)",
+            R"(
+GCONPROD
+  G1 'ORAT' 200.0 150.0 100.0E+3 1* 1* YES 1* FORM /
+  G2 'ORAT' 200.0 150.0 100.0E+3 1* 1* YES 1* FORM /
+/
+)",
+            R"(
+WCONINJE
+  P2 WATER OPEN RATE 100.0 1* 500 /
+/
+)") };
+    }
+
+    // Groups G1 (well P1) and G2 (well P2).  G1 has a FORM guide rate
+    // throughout, G2 has the guide rate settings in 'g2_step1' (items 9
+    // and 10 of GCONPROD) at report step 1, and those in 'g2_step2' from
+    // report step 2.
+    Setup case_group_changes_guide_rate(const std::string& g2_step2,
+                                        const std::string& g2_step1 = "1* FORM")
+    {
+        return Setup { stale_entry_deck(R"(
+GRUPTREE
+  G1 FIELD /
+  G2 FIELD /
+/
+)",
+            R"(
+GCONPROD
+  G1 'ORAT' 200.0 150.0 100.0E+3 1* 1* YES 1* FORM /
+  G2 'ORAT' 200.0 150.0 100.0E+3 1* 1* YES )" + g2_step1 + R"( /
+/
+)",
+            "GCONPROD\n  G2 'ORAT' 200.0 150.0 100.0E+3 1* 1* YES " + g2_step2 + " /\n/\n") };
+    }
+
+    // One run of the guide rate update: the expiration check, then
+    // compute() for each named well and group with the same potentials.
+    void run_update(Setup& cse,
+                    const std::vector<std::string>& names,
+                    const double sim_time,
+                    const std::size_t report_step,
+                    const double oil_pot)
+    {
+        cse.gr.updateGuideRateExpiration(sim_time, report_step);
+        for (const auto& name : names) {
+            cse.gr.compute(name, report_step, sim_time, oil_pot, 5.0, 0.1);
+        }
+    }
+
+    double oil_guide_rate(const Setup& cse, const std::string& name)
+    {
+        return cse.gr.get(name, Opm::GuideRateModel::Target::OIL,
+                          Opm::GuideRate::RateVector { 2.0, 4.0, 1.0 });
+    }
+
+    // Check that the formula guide rates of 'checked' are kept for the
+    // update interval that starts with the general update at t2, and
+    // recomputed when the interval has run out.  The potential grows at
+    // each call, so a recomputed guide rate is larger than the kept one.
+    void check_update_interval(Setup& cse,
+                               const std::vector<std::string>& names,
+                               const std::vector<std::string>& checked,
+                               const double t2)
+    {
+        const auto day = Opm::unit::day;
+
+        auto gr_t2 = std::vector<double>{};
+        for (const auto& name : checked) {
+            gr_t2.push_back(oil_guide_rate(cse, name));
+        }
+
+        for (const auto& [dt, oil_pot] : { std::pair { 0.25*day,  8.0 },
+                                           std::pair { 0.5*day,  32.0 } })
+        {
+            run_update(cse, names, t2 + dt, 2, oil_pot);
+            for (std::size_t i = 0; i < checked.size(); ++i) {
+                BOOST_TEST_INFO(checked[i] << " at t2 + " << dt/day << " day");
+                BOOST_CHECK_EQUAL(oil_guide_rate(cse, checked[i]), gr_t2[i]);
+            }
+        }
+
+        run_update(cse, names, t2 + 1.0*day, 2, 64.0);
+        for (std::size_t i = 0; i < checked.size(); ++i) {
+            BOOST_CHECK_MESSAGE(oil_guide_rate(cse, checked[i]) > gr_t2[i],
+                                "Guide rate of " << checked[i] << " must be "
+                                "recomputed when the update interval has run out");
+        }
+    }
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_SUITE(Stale_Entries)
+
+BOOST_AUTO_TEST_CASE(Both_Stay_Producers)
+{
+    auto cse = case_10x10x10_model4();
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+    run_update(cse, names, 6.0*day, 2, 2.0);
+
+    BOOST_CHECK(cse.gr.has("P2"));
+    check_update_interval(cse, names, { "P1" }, 6.0*day);
+}
+
+BOOST_AUTO_TEST_CASE(Producer_Becomes_Injector)
+{
+    auto cse = case_producer_becomes_injector();
+
+    BOOST_REQUIRE(! cse.sched.getWell("P2", 1).isInjector());
+    BOOST_REQUIRE(  cse.sched.getWell("P2", 2).isInjector());
+
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+    BOOST_CHECK(cse.gr.has("P2"));
+
+    // General update at t2.  P2 is now an injector, so the guide rate it
+    // had as a producer no longer applies.
+    const auto t2 = 6.0*day;
+    run_update(cse, names, t2, 2, 2.0);
+    BOOST_CHECK(! cse.gr.has("P2"));
+    BOOST_CHECK(cse.gr.hasPotentials("P2"));
+
+    // P2's old entry must not make the guide rates expire at every call.
+    check_update_interval(cse, names, { "P1" }, t2);
+}
+
+BOOST_AUTO_TEST_CASE(Group_Leaves_Guide_Rate_Settings)
+{
+    // Guide rate definition defaulted: no guide rate.
+    auto cse = case_group_changes_guide_rate("1* 1*");
+
+    BOOST_REQUIRE(  cse.sched[1].guide_rate().has_production_group("G2"));
+    BOOST_REQUIRE(! cse.sched[2].guide_rate().has_production_group("G2"));
+
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2", "G1", "G2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+    BOOST_CHECK(cse.gr.has("G2"));
+
+    const auto t2 = 6.0*day;
+    run_update(cse, names, t2, 2, 2.0);
+    BOOST_CHECK(! cse.gr.has("G2"));
+    BOOST_CHECK(cse.gr.has("G1"));
+
+    check_update_interval(cse, names, { "G1", "P1", "P2" }, t2);
+}
+
+BOOST_AUTO_TEST_CASE(Group_Changes_From_Formula_To_Potential)
+{
+    auto cse = case_group_changes_guide_rate("1* POTN");
+
+    BOOST_REQUIRE(cse.sched[2].guide_rate().has_production_group("G2"));
+
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2", "G1", "G2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+
+    // With POTN, the guide rate is the potential, not the old formula
+    // value.
+    const auto t2 = 6.0*day;
+    run_update(cse, names, t2, 2, 2.0);
+    BOOST_CHECK(cse.gr.has("G2"));
+    BOOST_CHECK_CLOSE(oil_guide_rate(cse, "G2"), 2.0, 1.0e-10);
+
+    check_update_interval(cse, names, { "G1", "P1", "P2" }, t2);
+
+    // The potential is followed at every call.
+    BOOST_CHECK_CLOSE(oil_guide_rate(cse, "G2"), 64.0, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(Group_Gets_Negative_Guide_Rate)
+{
+    auto cse = case_group_changes_guide_rate("-1.0 OIL");
+
+    BOOST_REQUIRE(cse.sched[2].guide_rate().has_production_group("G2"));
+    BOOST_REQUIRE(cse.sched[2].guide_rate().production_group("G2").guide_rate < 0.0);
+
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2", "G1", "G2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+    BOOST_CHECK(cse.gr.has("G2"));
+
+    const auto t2 = 6.0*day;
+    run_update(cse, names, t2, 2, 2.0);
+    BOOST_CHECK(! cse.gr.has("G2"));
+
+    check_update_interval(cse, names, { "G1", "P1", "P2" }, t2);
+}
+
+BOOST_AUTO_TEST_CASE(Group_Leaves_Potential_Target)
+{
+    auto cse = case_group_changes_guide_rate("1* 1*", "1* POTN");
+
+    BOOST_REQUIRE(  cse.sched[1].guide_rate().has_production_group("G2"));
+    BOOST_REQUIRE(! cse.sched[2].guide_rate().has_production_group("G2"));
+
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2", "G1", "G2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+    BOOST_CHECK(cse.gr.has("G2"));
+
+    run_update(cse, names, 6.0*day, 2, 2.0);
+    BOOST_CHECK(! cse.gr.has("G2"));
+    BOOST_CHECK(cse.gr.hasPotentials("G2"));
+}
+
+BOOST_AUTO_TEST_CASE(Well_Loses_Fixed_Guide_Rate_Without_Model)
+{
+    // No GUIDERAT.  P2 has a fixed guide rate from WGRUPCON at report
+    // step 1, and a defaulted one from report step 2.
+    auto cse = Setup { stale_entry_deck(R"(
+GRUPTREE
+  G1 FIELD /
+  G2 FIELD /
+/
+)",
+        R"(
+WGRUPCON
+  P2 YES 10.0 OIL /
+/
+)",
+        R"(
+WGRUPCON
+  P2 YES 1* /
+/
+)", "") };
+
+    BOOST_REQUIRE(! cse.sched[1].guide_rate().has_model());
+    BOOST_REQUIRE(  cse.sched[1].guide_rate().well("P2").guide_rate > 0.0);
+    BOOST_REQUIRE(! (cse.sched[2].guide_rate().well("P2").guide_rate > 0.0));
+
+    const auto day = Opm::unit::day;
+    const auto names = std::vector<std::string> { "P1", "P2" };
+
+    run_update(cse, names, 1.0*day, 1, 1.0);
+    BOOST_CHECK(cse.gr.has("P2"));
+    BOOST_CHECK_CLOSE(oil_guide_rate(cse, "P2"), 10.0, 1.0e-10);
+
+    run_update(cse, names, 6.0*day, 2, 2.0);
+    BOOST_CHECK(! cse.gr.has("P2"));
+    BOOST_CHECK(cse.gr.hasPotentials("P2"));
+}
+
+BOOST_AUTO_TEST_SUITE_END() // Stale_Entries
