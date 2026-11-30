@@ -399,6 +399,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          * \brief The acentric factor of a component [].
          *
          * \copydetails Doxygen::compIdxParam
+         * \param compIdx Component index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static Scalar acentricFactor(unsigned compIdx, unsigned eosRegionIdx)
@@ -416,6 +417,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          * equation-of-state covolume.
          *
          * \copydetails Doxygen::compIdxParam
+         * \param compIdx Component index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static Scalar volumeShift(unsigned compIdx, unsigned eosRegionIdx)
@@ -431,6 +433,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          *        when the constant of the equation of state applies.
          *
          * \copydetails Doxygen::compIdxParam
+         * \param compIdx Component index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static std::optional<Scalar> omegaA(unsigned compIdx, unsigned eosRegionIdx)
@@ -446,6 +449,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          *        when the constant of the equation of state applies.
          *
          * \copydetails Doxygen::compIdxParam
+         * \param compIdx Component index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static std::optional<Scalar> omegaB(unsigned compIdx, unsigned eosRegionIdx)
@@ -460,6 +464,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          * \brief Critical temperature of a component [K].
          *
          * \copydetails Doxygen::compIdxParam
+         * \param compIdx Component index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static Scalar criticalTemperature(unsigned compIdx, unsigned eosRegionIdx)
@@ -473,6 +478,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          * \brief Critical pressure of a component [Pa].
          *
          * \copydetails Doxygen::compIdxParam
+         * \param compIdx Component index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static Scalar criticalPressure(unsigned compIdx, unsigned eosRegionIdx)
@@ -486,6 +492,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         * \brief Critical volume of a component [m3].
         *
         * \copydetails Doxygen::compIdxParam
+        * \param compIdx Component index
         * \param eosRegionIdx The reservoir EOS region.
         */
         static Scalar criticalVolume(unsigned compIdx, unsigned eosRegionIdx)
@@ -517,6 +524,8 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         /*!
          * \brief Returns the interaction coefficient for two components.
          *
+         * \param comp1Idx Component 1 index
+         * \param comp2Idx Component 2 index
          * \param eosRegionIdx The reservoir EOS region.
          */
         static Scalar interactionCoefficient(unsigned comp1Idx, unsigned comp2Idx,

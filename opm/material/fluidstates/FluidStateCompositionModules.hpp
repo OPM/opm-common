@@ -220,6 +220,7 @@ public:
     /*!
     * \brief Wilson formula to calculate K
     *
+    * \param compIdx Component index
     * \param eosRegionIdx The reservoir EOS region of the component properties.
     */
     ValueType wilsonK_(unsigned compIdx, unsigned eosRegionIdx) const
