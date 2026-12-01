@@ -290,6 +290,11 @@ namespace {
             { "GPR",   Opm::EclIO::SummaryNode::Type::Pressure },
             { "GGCR",   Opm::EclIO::SummaryNode::Type::Rate },
             { "GGIMR",   Opm::EclIO::SummaryNode::Type::Rate },
+
+            // Needed to restore GGST, which includes gas consumption and
+            // import, at restart.
+            { "GGCT",  Opm::EclIO::SummaryNode::Type::Total },
+            { "GGIMT", Opm::EclIO::SummaryNode::Type::Total },
         };
 
         const auto extra_field_vectors = std::vector<ParamCTorArgs> {
