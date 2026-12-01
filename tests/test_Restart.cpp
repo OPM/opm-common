@@ -380,6 +380,8 @@ Opm::SummaryState sim_state(const Opm::Schedule& sched)
     state.update_group_var("OP", "GGPTH",    7890.12);
     state.update_group_var("OP", "GWITH",    8901.23);
     state.update_group_var("OP", "GGITH",    9012.34);
+    state.update_group_var("OP", "GGCT" ,     234.567);
+    state.update_group_var("OP", "GGIMT",     345.678);
 
     state.update("FOPR" ,     1100.0);
     state.update("FWPR" ,     1200.0);
@@ -1198,11 +1200,18 @@ BOOST_AUTO_TEST_CASE(Restore_Cumulatives)
     BOOST_CHECK_CLOSE(rstSumState.get("FGST"), expectFGST, 1.0e-10);
     BOOST_CHECK_CLOSE(rstSumState.get("FSGT"), expectFGST, 1.0e-10);
 
-    // The group level gas sales total is evaluated with an extra group
-    // efficiency factor and is therefore not derived from the other group
-    // totals.
-    BOOST_CHECK(! rstSumState.has_group_var("OP", "GGST"));
-    BOOST_CHECK(! rstSumState.has_group_var("OP", "GSGT"));
+    // The same holds for each group: GGST = GGPT - GGIT + GGIMT - GGCT.
+    BOOST_CHECK(rstSumState.has_group_var("OP", "GGCT"));
+    BOOST_CHECK(rstSumState.has_group_var("OP", "GGIMT"));
+    BOOST_CHECK(rstSumState.has_group_var("OP", "GGST"));
+    BOOST_CHECK(rstSumState.has_group_var("OP", "GSGT"));
+
+    BOOST_CHECK_CLOSE(rstSumState.get("GGCT:OP"),  234.567, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get("GGIMT:OP"), 345.678, 1.0e-10);
+
+    const auto expectGGST = 1300.0 - 27182.8 + 345.678 - 234.567;
+    BOOST_CHECK_CLOSE(rstSumState.get("GGST:OP"), expectGGST, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get("GSGT:OP"), expectGGST, 1.0e-10);
 }
 
 namespace {
