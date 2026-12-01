@@ -298,6 +298,11 @@ namespace {
             { "FMCTW", Opm::EclIO::SummaryNode::Type::Mode },
             { "FMWPR", Opm::EclIO::SummaryNode::Type::Mode },
             { "FMWIN", Opm::EclIO::SummaryNode::Type::Mode },
+
+            // Needed to restore FGST, which includes gas consumption and
+            // import, at restart.
+            { "FGCT",  Opm::EclIO::SummaryNode::Type::Total },
+            { "FGIMT", Opm::EclIO::SummaryNode::Type::Total },
         };
 
         const auto extra_connection_vectors = std::vector<ParamCTorArgs> {
