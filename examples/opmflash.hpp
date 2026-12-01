@@ -48,6 +48,7 @@
 #include <opm/material/components/SimpleCO2.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
 #include <opm/material/constraintsolvers/PHFlash.hpp>
+#include <opm/material/constraintsolvers/PHFlashDerivatives.hpp>
 #include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/densead/Evaluation.hpp>
@@ -223,6 +224,7 @@ struct Settings {
     double temperatureTolerance = 1e-6;   // [K]
     double enthalpyTolerance = 1.0;       // [J/mol]
     int maxIterations = 100;
+    bool derivatives = false;             // the derivatives of T and L wrt p, h and z
 
     // The output.
     Format format = Format::Table;
@@ -591,6 +593,7 @@ inline Command parseCli(const std::vector<std::string>& args)
         else if (arg == "--flash-verbosity") {
             cli.settings.flashVerbosity = toInt(arg, value());
         }
+        else if (arg == "--derivatives") { flag(); cli.settings.derivatives = true; }
         else if (arg == "--format") { cli.settings.format = formatFromName(value()); }
         else if (arg == "--details") { flag(); cli.settings.details = true; }
         else {
@@ -643,6 +646,9 @@ inline Spec checkRequest(const Cli& cli)
                                          "flash (-H) only");
             }
         }
+    }
+    if (spec == Spec::PT && cli.settings.derivatives) {
+        throw std::runtime_error("--derivatives applies to the isenthalpic flash (-H) only");
     }
     if (cli.settings.details && cli.settings.format == Format::Csv) {
         throw std::runtime_error("--details applies to --format table; the CSV has every "
@@ -991,6 +997,7 @@ struct FlashRunner {
     using ParameterCache = typename FluidSystem::template ParameterCache<FlashEval>;
     using PtFlash = PTFlash<double, FluidSystem>;
     using PhFlash = PHFlash<double, FluidSystem>;
+    using PhFlashAD = PHFlashDerivatives<double, FluidSystem>;
     using Enthalpy = MixtureEnthalpy<double, FluidSystem>;
 
     // The fluid system holds the mixture as its one EOS region.
@@ -999,6 +1006,13 @@ struct FlashRunner {
     // The properties of a phase, in SI units; Z of the equation-of-state root.
     struct Phase {
         double density, viscosity, compressibility;
+    };
+
+    // The derivatives of T and L of the isenthalpic flash with --derivatives, wrt
+    // the variables p [Pa], h [J/mol] and z_0 ... z_(N-2), the last component
+    // being 1 minus the others.
+    struct Derivatives {
+        std::array<double, N + 1> temperature, L;
     };
 
     // A failed state has no phase split and no enthalpies; its temperature is
@@ -1011,6 +1025,7 @@ struct FlashRunner {
         std::array<double, N> x, y;
         std::optional<double> hCaloric, hDeparture;
         std::optional<Phase> liquid, vapour;
+        std::optional<Derivatives> derivatives;
 
         bool hasLiquid() const { return ok && (!singlePhase || L > 0.5); }
         bool hasVapour() const { return ok && (!singlePhase || L < 0.5); }
@@ -1070,6 +1085,42 @@ struct FlashRunner {
         cfg.enthalpyTolerance = settings.enthalpyTolerance;
         cfg.maxIterations = settings.maxIterations;
         return cfg;
+    }
+
+    // The isenthalpic flash with the derivatives of PHFlashDerivatives: the same
+    // temperature and split as PHFlash, with p, h and z as the AD variables.
+    static Result runPhDerivatives(const Run& run, const State& state, const FitRange& search)
+    {
+        using FS = FluidState;
+        using Eval = FlashEval;
+        FS fs;
+        const Eval p = Eval::createVariable(state.p, 0);
+        for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx) {
+            fs.setPressure(phaseIdx, p);
+        }
+        Eval last(1.0);
+        for (int c = 0; c < N - 1; ++c) {
+            const Eval z = Eval::createVariable(state.z[c], 2 + c);
+            fs.setMoleFraction(c, z);
+            last -= z;
+        }
+        fs.setMoleFraction(N - 1, last);
+        fs.setTemperature(Eval(0.5 * (search.min + search.max)));
+        const Eval h = Eval::createVariable(state.value, 1);
+        const bool ok = PhFlashAD::solve(fs, h, phConfig(run.settings, search),
+                                         run.settings.twoPhaseMethod, run.settings.flashTolerance,
+                                         eosRegionIdx, false, -1.0, run.settings.flashVerbosity);
+        const bool singlePhase = !(getValue(fs.L()) > 0.0 && getValue(fs.L()) < 1.0);
+        auto r = collect(fs, singlePhase, ok, run.fit);
+        if (ok) {
+            Derivatives d{};
+            for (int i = 0; i <= N; ++i) {
+                d.temperature[i] = fs.temperature(0).derivative(i);
+                d.L[i] = fs.L().derivative(i);
+            }
+            r.derivatives = d;
+        }
+        return r;
     }
 
     static std::optional<Phase> phase(const FluidState& fs, unsigned phaseIdx)
@@ -1137,6 +1188,9 @@ struct FlashRunner {
     static Result runPh(const Run& run, const State& state, const FitRange& search)
     {
         const auto& settings = run.settings;
+        if (settings.derivatives) {
+            return runPhDerivatives(run, state, search);
+        }
         // the initial temperature only seeds the state; PHFlash searches over T
         FluidState fs = makeState(state.p, 0.5 * (search.min + search.max), state.z);
         const bool ok = PhFlash::solve(fs, state.value, phConfig(settings, search),
@@ -1217,7 +1271,8 @@ inline void printHeader(std::ostream& out, const Run& run)
         << ", flash tolerance " << num(settings.flashTolerance) << '\n';
     if (run.spec == Spec::PH) {
         out << prefix << "temperature search " << rangeText(run.search) << ", enthalpy model "
-            << enthalpyModelToString(settings.enthalpyModel) << '\n';
+            << enthalpyModelToString(settings.enthalpyModel)
+            << (settings.derivatives ? ", with derivatives (PHFlashDerivatives)" : "") << '\n';
     }
     if (csv) {
         out << prefix << "units: p bar, T K, h and H J/mol ("
@@ -1261,7 +1316,16 @@ inline void printHeader(std::ostream& out, const Run& run)
         columns("y");
         columns("K");
         out << ",density_liquid,density_vapour,viscosity_liquid,viscosity_vapour,"
-               "Z_liquid,Z_vapour,H_caloric,H_departure,ok\n";
+               "Z_liquid,Z_vapour,H_caloric,H_departure,ok";
+        if (settings.derivatives) {
+            for (const char* f : {"T", "L"}) {
+                out << ",d" << f << "_dp,d" << f << "_dh";
+                for (int c = 0; c + 1 < static_cast<int>(m.components.size()); ++c) {
+                    out << ",d" << f << "_dz_" << m.components[c].name;
+                }
+            }
+        }
+        out << '\n';
     }
     else {
         out << '\n';
@@ -1311,7 +1375,18 @@ void printCsvRow(std::ostream& out, const Run& run, const State& state,
         << ',' << property(r.liquid, &Phase::compressibility, 1.0)
         << ',' << property(r.vapour, &Phase::compressibility, 1.0)
         << ',' << field(r.hCaloric) << ',' << field(r.hDeparture)
-        << ',' << (r.ok ? 1 : 0) << '\n';
+        << ',' << (r.ok ? 1 : 0);
+    if (run.settings.derivatives) {
+        // per bar for p, as the column p; empty for a failed state
+        for (const auto* d : {r.derivatives ? &r.derivatives->temperature : nullptr,
+                              r.derivatives ? &r.derivatives->L : nullptr}) {
+            for (int i = 0; i <= N; ++i) {
+                out << ',' << field(d ? std::optional((*d)[i] * (i == 0 ? pascalPerBar : 1.0))
+                                      : std::nullopt);
+            }
+        }
+    }
+    out << '\n';
 }
 
 inline std::string noSolutionText(const Run& run, const State& state, double temperature)
@@ -1387,7 +1462,26 @@ void printDetails(std::ostream& out, const Run& run, const State& state,
     if (r.hasLiquid()) { phaseRow("liquid", r.liquid); }
     if (r.hasVapour()) { phaseRow("vapour", r.vapour); }
 
-    out << "  " << enthalpyLine(run, r.hCaloric, r.hDeparture) << "\n\n";
+    out << "  " << enthalpyLine(run, r.hCaloric, r.hDeparture) << '\n';
+
+    // the derivatives of T and L; p in bar, the last component is 1 minus the others
+    if (r.derivatives) {
+        const int rowWidth = std::max(12, static_cast<int>(width) + 5) + 2;
+        out << "  derivatives wrt p, h and z (z_" << m.components[N - 1].name
+            << " = 1 - the others):\n    " << std::left << std::setw(rowWidth) << ""
+            << std::right << std::setw(18) << "dT [K]" << std::setw(14) << "dL" << '\n';
+        const auto row = [&](const std::string& name, int i, double unit) {
+            out << "    " << std::left << std::setw(rowWidth) << name << std::right
+                << std::setw(18) << num(r.derivatives->temperature[i] * unit)
+                << std::setw(14) << num(r.derivatives->L[i] * unit) << '\n';
+        };
+        row("d/dp [1/bar]", 0, pascalPerBar);
+        row("d/dh [mol/J]", 1, 1.0);
+        for (int c = 0; c < N - 1; ++c) {
+            row("d/dz_" + m.components[c].name, 2 + c, 1.0);
+        }
+    }
+    out << '\n';
 }
 
 // The compact table: one line per state. For the isothermal flash the columns
@@ -1414,11 +1508,13 @@ inline void printTableHead(std::ostream& out, const Run& run)
         << std::setw(11) << 'L' << std::setw(20) << "density [kg/m3]" << std::setw(22)
         << "viscosity [cP]";
     if (!ph) { out << std::setw(12) << 'H'; }
+    if (run.settings.derivatives) { out << std::setw(13) << "dT/dp" << std::setw(13) << "dT/dh"; }
     out << '\n' << std::setw(10) << "[bar]";
     if (ph) { out << std::setw(11) << "[J/mol]"; }
     out << std::setw(10) << "[K]" << std::string(21, ' ') << std::setw(10) << "liquid"
         << std::setw(10) << "vapour" << std::setw(11) << "liquid" << std::setw(11) << "vapour";
     if (!ph) { out << std::setw(12) << "[J/mol]"; }
+    if (run.settings.derivatives) { out << std::setw(13) << "[K/bar]" << std::setw(13) << "[K mol/J]"; }
     out << '\n';
 }
 
@@ -1450,6 +1546,11 @@ void printTableLine(std::ostream& out, const Run& run, const State& state,
                   : std::nullopt, 11);
     if (!ph) {
         cell(r.hDeparture, 12);
+    }
+    if (run.settings.derivatives) {
+        cell(r.derivatives ? std::optional(r.derivatives->temperature[0] * pascalPerBar)
+                           : std::nullopt, 13);
+        cell(r.derivatives ? std::optional(r.derivatives->temperature[1]) : std::nullopt, 13);
     }
     out << '\n';
 }
@@ -1543,6 +1644,9 @@ inline void printUsage(std::ostream& out)
         "  opmflash -P 50:300:50 -T 300 --z C1=0.5,C10=0.5\n"
         "  opmflash -P 50 -H -30000:5000:1000 --z C1=0.5,C10=0.5 --format csv\n"
         "\n"
+        "  # the derivatives of T and L wrt p, h and z of the isenthalpic flash\n"
+        "  opmflash -P 50 -H -25000 --z C1=0.5,C10=0.5 --derivatives\n"
+        "\n"
         "  # a map: every pressure with every temperature\n"
         "  opmflash -P 10:200:10 -T 250:450:10 --z C1=0.5,C10=0.5 --format csv\n"
         "\n"
@@ -1603,6 +1707,13 @@ inline void printUsage(std::ostream& out)
         "  --ph-temperature-tolerance <K>                                     [1e-6]\n"
         "  --ph-enthalpy-tolerance <J/mol>                                       [1]\n"
         "  --ph-max-iterations <n>                                             [100]\n"
+        "  --derivatives             with -H: the derivatives of T and L wrt p [1/bar],\n"
+        "                            h [mol/J] and z (the last component is 1 minus\n"
+        "                            the others), from PHFlashDerivatives, the flash\n"
+        "                            with derivatives for a Newton assembly; the\n"
+        "                            table has dT/dp and dT/dh, the csv all of them.\n"
+        "                            --ph-max-iterations applies to the PHFlash\n"
+        "                            fallback only (the Newton iteration on T has 12)\n"
         "\n"
         "output:\n"
         "  --format table | csv      table: the full block of a single state, one\n"

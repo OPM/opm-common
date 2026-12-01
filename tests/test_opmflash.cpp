@@ -503,6 +503,74 @@ BOOST_AUTO_TEST_CASE(SolvedTemperature)
     BOOST_CHECK(contains(text, " K (solved for h = -25000 J/mol)\n"));
 }
 
+// --derivatives: T and L of the isenthalpic flash with their derivatives wrt p, h and z (the
+// last component 1 minus the others), the same T as without, checked by central differences.
+BOOST_AUTO_TEST_CASE(DerivativesOfTheIsenthalpicFlash)
+{
+    const Args base = halfAndHalf({"-P", "50", "-H", "-25000", "--kij", "C1:C10=0.0411",
+                                   "--ph-temperature-tolerance", "1e-9", "--flash-tolerance",
+                                   "1e-12"});
+    Args withDerivatives = base;
+    withDerivatives.push_back("--derivatives");
+    const Run plain = runOf(base);
+    const Run run = runOf(withDerivatives);
+    const auto r = flashFirst<2>(run);
+    const auto reference = flashFirst<2>(plain);
+    BOOST_REQUIRE(r.ok && r.derivatives);
+    BOOST_CHECK(!reference.derivatives);
+    BOOST_CHECK_CLOSE(r.temperature, reference.temperature, 1e-6);
+    BOOST_CHECK_CLOSE(r.L, reference.L, 1e-5);
+    BOOST_CHECK(!r.singlePhase);
+
+    // a flash of the same run at a changed p, h or z0
+    const auto at = [&](double dp, double dh, double dz0) {
+        const auto& s0 = plain.states.front();
+        const State s{s0.p + dp, s0.value + dh, {s0.z[0] + dz0, s0.z[1] - dz0}};
+        const auto f = FlashRunner<2>::runPh(plain, s, plain.search);
+        BOOST_REQUIRE(f.ok);
+        return std::pair(f.temperature, f.L);
+    };
+    const double dp = 1e3, dh = 1.0, dz = 1e-5;
+    const auto central = [&](int i) {
+        const double a = i == 0 ? dp : 0.0, b = i == 1 ? dh : 0.0, c = i == 2 ? dz : 0.0;
+        const auto hi = at(a, b, c);
+        const auto lo = at(-a, -b, -c);
+        const double step = 2.0 * (i == 0 ? dp : i == 1 ? dh : dz);
+        return std::pair((hi.first - lo.first) / step, (hi.second - lo.second) / step);
+    };
+    for (int i = 0; i < 3; ++i) {
+        const auto fd = central(i);
+        const double scaleT = std::max(std::abs(fd.first), 1e-9);
+        BOOST_CHECK_SMALL(r.derivatives->temperature[i] - fd.first, 2e-3 * scaleT);
+        BOOST_CHECK_SMALL(r.derivatives->L[i] - fd.second, 2e-3 * std::max(std::abs(fd.second), 1e-9));
+    }
+
+    // the output: a block, and the columns of the table and of the csv
+    const std::string text = outputOf<2>(run);
+    BOOST_CHECK(contains(text, "with derivatives (PHFlashDerivatives)"));
+    BOOST_CHECK(contains(text, "d/dp [1/bar]"));
+    BOOST_CHECK(contains(text, "d/dz_C1"));
+    BOOST_CHECK(!contains(outputOf<2>(plain), "d/dp"));
+    Args several = base;
+    several[3] = "50:100:25";
+    several.push_back("--derivatives");
+    BOOST_CHECK(contains(outputOf<2>(runOf(several)), "dT/dp"));
+    several.push_back("--format");
+    several.push_back("csv");
+    BOOST_CHECK(contains(outputOf<2>(runOf(several)), ",dT_dp,dT_dh,dT_dz_C1,dL_dp,dL_dh,dL_dz_C1\n"));
+
+    // a component with z = 0 (K = 0/0 in the flash) does not spoil the result
+    const Run withZero = runOf({"--z", "CO2=0,C1=0.5,C10=0.5", "-P", "50", "-H", "-25000", "--kij",
+                                "C1:C10=0.0411", "--derivatives"});
+    const auto zero = flashFirst<3>(withZero);
+    BOOST_REQUIRE(zero.ok && zero.derivatives);
+    BOOST_CHECK_CLOSE(zero.temperature, reference.temperature, 1e-3);
+    BOOST_CHECK_CLOSE(zero.derivatives->temperature[0], r.derivatives->temperature[0], 1e-2);
+
+    checkRefused(halfAndHalf({"-P", "50", "-T", "300", "--derivatives"}),
+                 "--derivatives applies to the isenthalpic flash (-H) only");
+}
+
 // Several states: one line each, which --details turns into the full blocks.
 BOOST_AUTO_TEST_CASE(SeveralStatesOneLineEach)
 {
@@ -554,7 +622,7 @@ BOOST_AUTO_TEST_CASE(ExamplesAreValid)
     printShortUsage(shortUsage);
     const auto examples = examplesOf(usage.str());
     const auto shortExamples = examplesOf(shortUsage.str());
-    BOOST_CHECK_EQUAL(examples.size(), 5u);
+    BOOST_CHECK_EQUAL(examples.size(), 6u);
     BOOST_CHECK_EQUAL(shortExamples.size(), 2u);
     for (const auto* list : {&examples, &shortExamples}) {
         for (const auto& args : *list) {
