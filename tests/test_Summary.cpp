@@ -3971,15 +3971,15 @@ BOOST_AUTO_TEST_CASE(READ_WRITE_WELLDATA)
 //             |    G   |                   |   G_4  |
 //             +----+---+                   +----+---+
 //                  |                            |
-//         +--------+----------+            +----+---+
-//         |                   |            |   G_3  |
-//    +----+---+          +----+---+        +----+---+
-//    |   G_1  |          |   G_2  |             |
-//    +----+---+          +----+---+        +----+---+
-//         |                   |            |   W_3  |
-//    +----+---+          +----+---+        +----+---+
-//    |   W_1  |          |   W_2  |
-//    +----+---+          +----+---+
+//         +--------+----------+          +------+-------+
+//         |                   |          |              |
+//    +----+---+          +----+---+  +---+----+    +----+---+
+//    |   G_1  |          |   G_2  |  |   G_3  |    |   G_5  |
+//    +----+---+          +----+---+  +---+----+    +--------+
+//         |                   |          |
+//    +----+---+          +----+---+  +---+----+
+//    |   W_1  |          |   W_2  |  |   W_3  |
+//    +----+---+          +----+---+  +--------+
 //
 
 BOOST_AUTO_TEST_CASE(efficiency_factor)
@@ -5096,7 +5096,7 @@ namespace {
 
     std::vector<std::string> activeGroupsEffFac()
     {
-        return { "G_1", "G", "G_2", "G_3", "G_4" };
+        return { "G_1", "G", "G_2", "G_3", "G_4", "G_5" };
     }
 } // Anonymous namespace
 
@@ -5753,10 +5753,18 @@ BOOST_AUTO_TEST_CASE(Field_Gas_Consumption_Import_Totals)
     BOOST_REQUIRE_MESSAGE(rstrt.has("FGIMT"),
                           "FGIMT must be evaluated for the restart file");
 
-    // GCONSUMP: G_1 consumes 1.5 and imports 2.5 (efficiency factor 1),
-    // over two days.
-    BOOST_CHECK_CLOSE(rstrt.get("FGCT"),  2 * 1.0 * 1.5, 1.0e-10);
-    BOOST_CHECK_CLOSE(rstrt.get("FGIMT"), 2 * 1.0 * 2.5, 1.0e-10);
+    // GCONSUMP, over two days:
+    //   G_1 consumes 1.5 and imports 2.5, efficiency factor 1;
+    //   G_3 consumes 3.5 and imports 4.5, GEFAC 0.02, and
+    //   G_5 consumes 5.5 and imports 6.5, GEFAC 0.05, both below G_4,
+    //   whose GEFAC is 0.03 on the first day and 0.04 on the second.
+    const auto efac_G_4 = 1.0 * 0.03 + 1.0 * 0.04;
+    BOOST_CHECK_CLOSE(rstrt.get("FGCT"),
+                      2 * 1.0 * 1.5 + (3.5 * 0.02 + 5.5 * 0.05) * efac_G_4,
+                      1.0e-10);
+    BOOST_CHECK_CLOSE(rstrt.get("FGIMT"),
+                      2 * 1.0 * 2.5 + (4.5 * 0.02 + 6.5 * 0.05) * efac_G_4,
+                      1.0e-10);
 }
 
 BOOST_AUTO_TEST_CASE(Group_Gas_Consumption_Import_Totals)
@@ -5774,6 +5782,26 @@ BOOST_AUTO_TEST_CASE(Group_Gas_Consumption_Import_Totals)
     // over two days.
     BOOST_CHECK_CLOSE(rstrt.get("GGCT:G_1"),  2 * 1.0 * 1.5, 1.0e-10);
     BOOST_CHECK_CLOSE(rstrt.get("GGIMT:G_1"), 2 * 1.0 * 2.5, 1.0e-10);
+
+    // G_3 (GEFAC 0.02) and G_5 (GEFAC 0.05, no wells) are below G_4,
+    // whose GEFAC is 0.03 on the first day and 0.04 on the second.  As
+    // in GGPT, a group's totals include its own efficiency factor and
+    // those of all groups above it.
+    const auto efac_G_4 = 1.0 * 0.03 + 1.0 * 0.04;
+    BOOST_CHECK_CLOSE(rstrt.get("GGCT:G_3"),  3.5 * 0.02 * efac_G_4, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstrt.get("GGIMT:G_3"), 4.5 * 0.02 * efac_G_4, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstrt.get("GGCT:G_5"),  5.5 * 0.05 * efac_G_4, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstrt.get("GGIMT:G_5"), 6.5 * 0.05 * efac_G_4, 1.0e-10);
+
+    // So the group totals add up the group tree.
+    for (const auto* vector : { "GGCT", "GGIMT" }) {
+        BOOST_TEST_MESSAGE("Vector: " << vector);
+        const auto v = std::string { vector };
+        BOOST_CHECK_CLOSE(rstrt.get(v + ":G_4"),
+                          rstrt.get(v + ":G_3") + rstrt.get(v + ":G_5"), 1.0e-10);
+        BOOST_CHECK_CLOSE(rstrt.get('F' + v.substr(1)),
+                          rstrt.get(v + ":G") + rstrt.get(v + ":G_4"), 1.0e-10);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(Group_Gas_Sales_Totals)
@@ -5800,14 +5828,16 @@ BOOST_AUTO_TEST_CASE(Group_Gas_Sales_Totals)
                           2 * 1.0 * 0.01 * 0.2 * 20.2, 1.0e-10);
 
         // G_3: injector W_3, WEFAC = 0.3, GEFAC = 0.02, below G_4 whose
-        // GEFAC changes from 0.03 to 0.04.  The parent's efficiency
-        // factors are included, as in GGIT.
+        // GEFAC changes from 0.03 to 0.04, with gas consumption and
+        // import.  The parent's efficiency factors are included, as in
+        // GGIT.
         BOOST_CHECK_CLOSE(rstrt.get(key("G_3")),
-                          - 30.2 * 0.02 * 0.3 * ((1.0 * 0.03) + (1.0 * 0.04)),
+                          (- 30.2 * 0.3 + (4.5 - 3.5)) * 0.02
+                          * ((1.0 * 0.03) + (1.0 * 0.04)),
                           1.0e-10);
 
         // The identity used at restart holds for every group.
-        for (const auto* group : { "G_1", "G_2", "G_3", "G_4", "G" }) {
+        for (const auto* group : { "G_1", "G_2", "G_3", "G_4", "G_5", "G" }) {
             BOOST_TEST_MESSAGE("Group: " << group);
             const auto grp = std::string { group };
             BOOST_CHECK_CLOSE(rstrt.get(key(grp)),

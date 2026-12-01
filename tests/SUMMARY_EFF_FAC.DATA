@@ -18,7 +18,7 @@ WELLDIMS
 -- Item 3: NGMAX  (Maximum number of groups in model--excluding FIELD)
 -- Item 4: NWGMAX (Maximum number of wells or child groups per group)
 -- NWMAX  NCWMAX  NGMAX  NWGMAX
-   3      2       5      2
+   3      2       6      2
 /
 
 OIL
@@ -166,6 +166,7 @@ GRUPTREE
   'G_1'  'G' /
   'G_2'  'G' /
   'G_3'  'G_4' /
+  'G_5'  'G_4' /
 /
 
 
@@ -184,12 +185,17 @@ GEFAC
     G_2 0.01 /
     G_3 0.02 /
     G_4 0.03 /
+    G_5 0.05 /
 /
 
--- Gas consumption and import, for the field totals FGCT and FGIMT that a
--- restart file needs even when the SUMMARY section does not list them.
+-- Gas consumption and import, for the field and group totals (FGCT, FGIMT,
+-- GGCT, GGIMT) that a restart file needs even when the SUMMARY section does
+-- not list them.  G_3 and G_5 are below G_4, which has an efficiency
+-- factor; G_5 has no wells.
 GCONSUMP
     G_1 1.5 2.5 /
+    G_3 3.5 4.5 /
+    G_5 5.5 6.5 /
 /
 
 WCONPROD

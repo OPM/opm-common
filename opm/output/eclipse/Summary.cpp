@@ -3030,6 +3030,19 @@ quantity group_efficiency_factor(const fn_args& args)
     return { gefac, measure::identity };
 }
 
+// Efficiency factor of a group's gas consumption and import totals: the
+// group's own factor times the factors of all groups above it, as for the
+// well terms of the other group totals (GGPT, GGIT).  The consumption and
+// import of the groups below are already scaled by their own factors in
+// gconsump_rate().
+quantity group_cumulative_efficiency_factor(const fn_args& args)
+{
+    return {
+        cumulativeSatelliteEffFactor(args.schedule[args.sim_step], args.group_name),
+        measure::identity
+    };
+}
+
 double gconsump_rate(const std::string& gname,
                      const Opm::ScheduleState& schedule,
                      const Opm::SummaryState& st,
@@ -3446,9 +3459,9 @@ static const auto funs = std::unordered_map<std::string, ofun> {
     { "GVPGR", group_guiderate<producer, Opm::data::GuideRateValue::Item::ResV> },
 
     { "GGCR", gas_consumption_rate },
-    { "GGCT", mul( mul( gas_consumption_rate, group_efficiency_factor ), duration ) },
+    { "GGCT", mul( mul( gas_consumption_rate, group_cumulative_efficiency_factor ), duration ) },
     { "GGIMR", gas_import_rate },
-    { "GGIMT", mul( mul( gas_import_rate, group_efficiency_factor ), duration ) },
+    { "GGIMT", mul( mul( gas_import_rate, group_cumulative_efficiency_factor ), duration ) },
 
     { "GSGR", sum(  sub( rate< rt::gas, producer >, rate< rt::gas, injector > ),
                     sub( gas_import_rate, gas_consumption_rate ) ) },
@@ -3459,10 +3472,10 @@ static const auto funs = std::unordered_map<std::string, ofun> {
     // for every group and GGST can be restored from them at restart.
     { "GSGT", sum( mul( sub( rate< rt::gas, producer, /* cumulativeSatellite = */ true >,
                              rate< rt::gas, injector, /* cumulativeSatellite = */ true > ), duration ),
-                   mul( mul( sub( gas_import_rate, gas_consumption_rate ), group_efficiency_factor ), duration ) ) },
+                   mul( mul( sub( gas_import_rate, gas_consumption_rate ), group_cumulative_efficiency_factor ), duration ) ) },
     { "GGST", sum( mul( sub( rate< rt::gas, producer, /* cumulativeSatellite = */ true >,
                              rate< rt::gas, injector, /* cumulativeSatellite = */ true > ), duration ),
-                   mul( mul( sub( gas_import_rate, gas_consumption_rate ), group_efficiency_factor ), duration ) ) },
+                   mul( mul( sub( gas_import_rate, gas_consumption_rate ), group_cumulative_efficiency_factor ), duration ) ) },
 
 
     { "GPR", node_pressure },
