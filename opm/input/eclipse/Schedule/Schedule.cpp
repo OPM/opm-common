@@ -3408,6 +3408,7 @@ void Schedule::create_first(const time_point&                start_time,
     sched_state.rptonly(this->m_static.rptonly);
     sched_state.bhp_defaults.update( ScheduleState::BHPDefaults() );
     sched_state.source.update( Source() );
+    sched_state.cmpsource.update( CmpSource() );
     sched_state.wcycle.update( WCYCLE() );
     sched_state.wlist_tracker.update(ScheduleState::WellListChangeTracker{});
 

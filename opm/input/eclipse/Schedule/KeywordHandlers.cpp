@@ -38,7 +38,9 @@
 #include <opm/input/eclipse/Deck/DeckItem.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
+#include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/F.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/N.hpp>
@@ -64,6 +66,7 @@
 
 #include <fmt/format.h>
 
+#include <array>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -124,6 +127,31 @@ void handleSource(HandlerContext& handlerContext)
         new_source.updateSource(record);
     }
     handlerContext.state().source.update(std::move(new_source));
+}
+
+void handleCmpSource(HandlerContext& handlerContext)
+{
+    using CmpSourceKey = ParserKeywords::CMPSOURCE;
+    // a source in a cell that is not in the grid would never be used
+    const auto* grid = handlerContext.grid.get_grid();
+    auto new_source = handlerContext.state().cmpsource.get();
+    for (const auto& record : handlerContext.keyword) {
+        if (grid != nullptr) {
+            const std::array<int, 3> ijk {record.getItem<CmpSourceKey::I>().get<int>(0),
+                                          record.getItem<CmpSourceKey::J>().get<int>(0),
+                                          record.getItem<CmpSourceKey::K>().get<int>(0)};
+            const auto dims = grid->getNXYZ();
+            for (std::size_t d = 0; d < 3; ++d) {
+                if (ijk[d] < 1 || ijk[d] > dims[d]) {
+                    throw OpmInputError(fmt::format("CMPSOURCE: the cell ({}, {}, {}) is outside the grid of {} x {} x {} cells",
+                                                    ijk[0], ijk[1], ijk[2], dims[0], dims[1], dims[2]),
+                                        handlerContext.keyword.location());
+                }
+            }
+        }
+        new_source.updateSource(record);
+    }
+    handlerContext.state().cmpsource.update(std::move(new_source));
 }
 
 void handleEXIT(HandlerContext& handlerContext)
@@ -519,6 +547,7 @@ KeywordHandlers::KeywordHandlers()
         { "NUPCOL"  , &handleNUPCOL     },
         { "PYACTION", &handlePYACTION   },
         { "SOURCE",   &handleSource },
+        { "CMPSOURCE", &handleCmpSource },
         { "SUMTHIN" , &handleSUMTHIN    },
         { "TUNING"  , &handleTUNING     },
         { "TUNINGDP", &handleTUNINGDP   },

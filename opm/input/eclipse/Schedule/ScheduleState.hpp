@@ -35,6 +35,7 @@
 #include <opm/input/eclipse/Schedule/OilVaporizationProperties.hpp>
 #include <opm/input/eclipse/Schedule/RSTConfig.hpp>
 #include <opm/input/eclipse/Schedule/Source.hpp>
+#include <opm/input/eclipse/Schedule/CmpSource.hpp>
 #include <opm/input/eclipse/Schedule/Tuning.hpp>
 #include <opm/input/eclipse/Schedule/VFPInjTable.hpp>
 #include <opm/input/eclipse/Schedule/VFPProdTable.hpp>
@@ -577,6 +578,7 @@ namespace Opm {
 
         ptr_member<BHPDefaults> bhp_defaults;
         ptr_member<Source> source;
+        ptr_member<CmpSource> cmpsource;
         ptr_member<WCYCLE> wcycle;
 
         ptr_member<WellListChangeTracker> wlist_tracker;
@@ -635,6 +637,8 @@ namespace Opm {
                                   return this->bhp_defaults;
             else if constexpr ( std::is_same_v<T, Source> )
                                   return this->source;
+            else if constexpr ( std::is_same_v<T, CmpSource> )
+                                  return this->cmpsource;
             else if constexpr ( std::is_same_v<T, WCYCLE> )
                                   return this->wcycle;
             else if constexpr ( std::is_same_v<T, WellListChangeTracker> )
@@ -716,6 +720,7 @@ namespace Opm {
             serializer(this->oilvap);
             serializer(bhp_defaults);
             serializer(source);
+            serializer(cmpsource);
             serializer(wcycle);
             serializer(this->wlist_tracker);
             serializer(vfpprod);

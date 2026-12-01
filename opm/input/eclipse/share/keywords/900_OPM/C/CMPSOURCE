@@ -1,0 +1,40 @@
+{
+  "name": "CMPSOURCE",
+  "sections": [
+    "SCHEDULE"
+  ],
+  "items": [
+    {
+      "name": "I",
+      "value_type": "INT"
+    },
+    {
+      "name": "J",
+      "value_type": "INT"
+    },
+    {
+      "name": "K",
+      "value_type": "INT"
+    },
+    {
+      "name": "COMPONENT",
+      "value_type": "STRING"
+    },
+    {
+      "name": "RATE",
+      "value_type": "DOUBLE",
+      "dimension": "Mass/Time",
+      "default": 0
+    },
+    {
+      "name": "HRATE",
+      "value_type": "DOUBLE",
+      "dimension": "Energy/Time"
+    },
+    {
+      "name": "TEMP",
+      "value_type": "DOUBLE",
+      "dimension": "Temperature"
+    }
+  ]
+}

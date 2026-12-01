@@ -403,6 +403,7 @@ bool ScheduleState::operator==(const ScheduleState& other) const {
         && this->oilvap() == other.oilvap()
         && this->bhp_defaults.get() == other.bhp_defaults.get()
         && this->source.get() == other.source.get()
+        && this->cmpsource.get() == other.cmpsource.get()
         && this->wcycle() == other.wcycle()
         && this->wlist_tracker() == other.wlist_tracker()
         && this->wells == other.wells
@@ -469,6 +470,7 @@ ScheduleState ScheduleState::serializationTestObject() {
     ts.rst_config.update( RSTConfig::serializationTestObject() );
     ts.oilvap.update(OilVaporizationProperties::serializationTestObject());
     ts.source.update( Source::serializationTestObject() );
+    ts.cmpsource.update( CmpSource::serializationTestObject() );
     ts.wcycle.update(WCYCLE::serializationTestObject());
     ts.wlist_tracker.update(WellListChangeTracker::serializationTestObject());
 
