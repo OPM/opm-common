@@ -1,0 +1,399 @@
+// -*- mode: C++; tab-width: 4; indent-tabs-mode: nil; c-basic-offset: 4 -*-
+// vi: set et ts=4 sw=4 sts=4:
+/*
+  Copyright 2026 NORCE Research AS
+
+  This file is part of the Open Porous Media project (OPM).
+
+  OPM is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 2 of the License, or
+  (at your option) any later version.
+
+  OPM is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OPM.  If not, see <http://www.gnu.org/licenses/>.
+*/
+/*!
+ * \file
+ *
+ * \brief Tests for the P-H flash with derivatives (PHFlashDerivatives).
+ *
+ * The values are compared with PHFlash, which is not changed, and the derivatives of the temperature, the
+ * liquid fraction and the phase compositions wrt (p, h, z) with central finite differences of PHFlash.
+ * The AD variables are slot 0 = pressure, slot 1 = specific enthalpy, slot 2 = z of the first component.
+ */
+#include "config.h"
+
+#define BOOST_TEST_MODULE PHFlashDerivatives
+#include <boost/test/unit_test.hpp>
+
+#include <opm/material/components/ComponentCp.hpp>
+#include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
+#include <opm/material/constraintsolvers/PHFlash.hpp>
+#include <opm/material/constraintsolvers/PHFlashDerivatives.hpp>
+#include <opm/material/constraintsolvers/PTFlashMethod.hpp>
+
+#include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
+
+#include "flashTestFixtures.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+using Scalar = double;
+using EOSType = Opm::CompositionalConfig::EOSType;
+using Opm::EnthalpyModel;
+using Opm::PTFlashMethod;
+using Opm::FlashTest::FlashCase;
+using Opm::FlashTest::makeInitialState;
+using Opm::FlashTest::runFlash;
+
+using FluidSystem = Opm::FlashTest::TwoComponentFluidSystem<Scalar>;
+using Evaluation = Opm::FlashTest::FlashEvaluation<FluidSystem>;   // p, h, z0
+using State = Opm::CompositionalFluidState<Evaluation, FluidSystem>;
+using Enthalpy = Opm::MixtureEnthalpy<Scalar, FluidSystem>;
+using PhFlash = Opm::PHFlash<Scalar, FluidSystem>;
+using PhFlashAD = Opm::PHFlashDerivatives<Scalar, FluidSystem>;
+
+namespace {
+
+constexpr double ptTolerance = 1.e-8;
+constexpr int oil = FluidSystem::oilPhaseIdx;
+constexpr int gas = FluidSystem::gasPhaseIdx;
+
+PhFlashAD::Config makeConfig(const EnthalpyModel model = EnthalpyModel::caloric)
+{
+    PhFlashAD::Config cfg;
+    cfg.cpTable = Opm::FlashTest::f1CpTable();
+    cfg.model = model;
+    cfg.tempMin = 250.;
+    cfg.tempMax = 600.;
+    return cfg;
+}
+
+// the caloric mixture enthalpy [J/mol] of the feed flashed at (p, T)
+double enthalpyAt(const double p, const double T, const std::array<double, 2>& z,
+                  const EnthalpyModel model = EnthalpyModel::caloric)
+{
+    FlashCase<2> probe{"enthalpy probe", p, T, z};
+    const auto outcome = runFlash<FluidSystem, Evaluation>(probe);
+    return Enthalpy::mixtureEnthalpy(outcome.state, Opm::FlashTest::f1CpTable(), 0u, model);
+}
+
+// the input state of the derivative flash: p, z0 AD variables, the temperature is set by the flash
+State makeInput(const double p, const double z0)
+{
+    State fs;
+    const Evaluation pEv = Evaluation::createVariable(p, 0);
+    fs.setPressure(oil, pEv);
+    fs.setPressure(gas, pEv);
+    const Evaluation z0Ev = Evaluation::createVariable(z0, 2);
+    fs.setMoleFraction(0, z0Ev);
+    fs.setMoleFraction(1, 1.0 - z0Ev);
+    fs.setTemperature(Evaluation(300.0));
+    return fs;
+}
+
+struct Outcome
+{
+    bool ok;
+    State state;
+};
+
+Outcome solveWithDerivatives(const double p, const double h, const double z0, const bool useSeed = false,
+                             const double guess = -1.0, const EnthalpyModel model = EnthalpyModel::caloric)
+{
+    Outcome out{false, makeInput(p, z0)};
+    const Evaluation hEv = Evaluation::createVariable(h, 1);
+    out.ok = PhFlashAD::solve(out.state, hEv, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u, useSeed, guess);
+    return out;
+}
+
+// the reference: PHFlash on values
+struct Reference
+{
+    double T, L, x0, y0;
+};
+
+Reference referenceAt(const double p, const double h, const double z0, const EnthalpyModel model)
+{
+    auto fs = makeInitialState<FluidSystem, Evaluation>(p, 300.0, {z0, 1.0 - z0});
+    const bool ok = PhFlash::solve(fs, h, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u);
+    BOOST_REQUIRE_MESSAGE(ok, "PHFlash found no solution");
+    return {Opm::getValue(fs.temperature(0)), Opm::getValue(fs.L()),
+            Opm::getValue(fs.moleFraction(oil, 0)), Opm::getValue(fs.moleFraction(gas, 0))};
+}
+
+// compare the derivatives wrt (p, h, z0) of the quantities with central differences of PHFlash
+void checkDerivatives(const double p, const double h, const double z0, const EnthalpyModel model = EnthalpyModel::caloric)
+{
+    const auto out = solveWithDerivatives(p, h, z0, false, -1.0, model);
+    BOOST_REQUIRE(out.ok);
+    const auto& fs = out.state;
+
+    const Reference ref = referenceAt(p, h, z0, model);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - ref.T, 1e-5);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.L()) - ref.L, 1e-6);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.moleFraction(oil, 0)) - ref.x0, 1e-6);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.moleFraction(gas, 0)) - ref.y0, 1e-6);
+
+    BOOST_TEST_MESSAGE("p = " << p << " Pa, h = " << h << " J/mol, z0 = " << z0 << ": T = " << ref.T << " K, L = " << ref.L
+                       << ", dT/d(p,h,z0) = " << fs.temperature(0).derivative(0) << " " << fs.temperature(0).derivative(1)
+                       << " " << fs.temperature(0).derivative(2) << ", dL/d(p,h,z0) = " << fs.L().derivative(0) << " "
+                       << fs.L().derivative(1) << " " << fs.L().derivative(2));
+    const std::array<double, 3> steps = {1e-4 * p, 20.0, 1e-5};
+    for (int v = 0; v < 3; ++v) {
+        std::array<double, 3> up = {p, h, z0}, down = {p, h, z0};
+        up[v] += steps[v];
+        down[v] -= steps[v];
+        const Reference a = referenceAt(up[0], up[1], up[2], model);
+        const Reference b = referenceAt(down[0], down[1], down[2], model);
+        const auto fd = [&](const double Reference::*member) { return (a.*member - b.*member) / (2.0 * steps[v]); };
+        const auto check = [&](const char* name, const double analytic, const double numeric) {
+            // relative to the size of the derivative, with a floor of the finite-difference noise
+            const double scale = 1e-3 * std::max(std::abs(numeric), std::abs(analytic)) + 1e-4 * std::abs(numeric)
+                + 1e-9 / steps[v];
+            BOOST_CHECK_MESSAGE(std::abs(analytic - numeric) <= scale,
+                                name << " d/d" << (v == 0 ? "p" : v == 1 ? "h" : "z0") << ": analytic " << analytic
+                                     << " finite difference " << numeric);
+        };
+        check("T", fs.temperature(0).derivative(v), fd(&Reference::T));
+        check("L", fs.L().derivative(v), fd(&Reference::L));
+        check("x0", fs.moleFraction(oil, 0).derivative(v), fd(&Reference::x0));
+        check("y0", fs.moleFraction(gas, 0).derivative(v), fd(&Reference::y0));
+    }
+}
+
+} // namespace
+
+BOOST_AUTO_TEST_CASE(TwoPhaseValuesAndDerivatives)
+{
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    const double h = enthalpyAt(p, Opm::FlashTest::f1Temperature, {z0, 1.0 - z0});
+    const auto out = solveWithDerivatives(p, h, z0);
+    BOOST_REQUIRE(out.ok);
+    const double L = Opm::getValue(out.state.L());
+    BOOST_REQUIRE_MESSAGE(L > 0.0 && L < 1.0, "the test point is not two-phase, L = " << L);
+    BOOST_CHECK_SMALL(Opm::getValue(out.state.temperature(0)) - Opm::FlashTest::f1Temperature, 1e-5);
+    checkDerivatives(p, h, z0);
+}
+
+BOOST_AUTO_TEST_CASE(SinglePhaseDerivatives)
+{
+    // a lean feed well above its dew point (vapour), and a heavy feed well below its bubble point (liquid)
+    const double p = Opm::FlashTest::f1Pressure;
+    for (const auto& [z0, T] : {std::pair{0.9, 540.0}, std::pair{0.1, 280.0}}) {
+        const double h = enthalpyAt(p, T, {z0, 1.0 - z0});
+        const auto out = solveWithDerivatives(p, h, z0);
+        BOOST_REQUIRE(out.ok);
+        const double L = Opm::getValue(out.state.L());
+        BOOST_REQUIRE_MESSAGE(!(L > 0.0 && L < 1.0), "the test point z0 = " << z0 << ", T = " << T
+                                                      << " is not single-phase, L = " << L);
+        checkDerivatives(p, h, z0);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(StartValuesDoNotChangeTheResult)
+{
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    const double h = enthalpyAt(p, Opm::FlashTest::f1Temperature, {z0, 1.0 - z0});
+    const auto cold = solveWithDerivatives(p, h, z0);
+    const auto guessed = solveWithDerivatives(p, h, z0, false, 310.0);
+    // seeded by the converged split of the cold flash
+    Outcome seeded{false, makeInput(p, z0)};
+    for (int compIdx = 0; compIdx < 2; ++compIdx) {
+        seeded.state.setKvalue(compIdx, Evaluation(Opm::getValue(cold.state.K(compIdx))));
+    }
+    seeded.state.setLvalue(Evaluation(Opm::getValue(cold.state.L())));
+    seeded.ok = PhFlashAD::solve(seeded.state, Evaluation::createVariable(h, 1), makeConfig(), PTFlashMethod::Ssi,
+                                 ptTolerance, 0u, true, Opm::getValue(cold.state.temperature(0)));
+    BOOST_REQUIRE(cold.ok && guessed.ok && seeded.ok);
+    const std::array<const State*, 2> others = {&guessed.state, &seeded.state};
+    for (const State* other : others) {
+        BOOST_CHECK_SMALL(Opm::getValue(other->temperature(0)) - Opm::getValue(cold.state.temperature(0)), 1e-6);
+        BOOST_CHECK_SMALL(Opm::getValue(other->L()) - Opm::getValue(cold.state.L()), 1e-6);
+        for (int v = 0; v < 3; ++v) {
+            BOOST_CHECK_SMALL(other->L().derivative(v) - cold.state.L().derivative(v),
+                              1e-5 * (1.0 + std::abs(cold.state.L().derivative(v))));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(EnthalpyOutsideTheIntervalFails)
+{
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    const auto cfg = makeConfig();
+    double hLo = 0.0, hHi = 0.0;
+    for (int i = 0; i < 2; ++i) {
+        const double T = i == 0 ? cfg.tempMin : cfg.tempMax;
+        double h = 0.0;
+        for (int c = 0; c < 2; ++c) {
+            h += (c == 0 ? z0 : 1.0 - z0) * cfg.cpTable[c].enthalpyIntegral(std::clamp(T, cfg.cpTable[c].minTemperature,
+                                                                                         cfg.cpTable[c].maxTemperature));
+        }
+        (i == 0 ? hLo : hHi) = h;
+    }
+    BOOST_CHECK(!solveWithDerivatives(p, hHi + 1.0e5, z0).ok);
+    BOOST_CHECK(!solveWithDerivatives(p, hLo - 1.0e5, z0).ok);
+}
+
+// ---- the EOS departure model ----
+
+BOOST_AUTO_TEST_CASE(DepartureTwoPhaseValuesAndDerivatives)
+{
+    const auto model = EnthalpyModel::eos_departure;
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    const double h = enthalpyAt(p, Opm::FlashTest::f1Temperature, {z0, 1.0 - z0}, model);
+    const auto out = solveWithDerivatives(p, h, z0, false, -1.0, model);
+    BOOST_REQUIRE(out.ok);
+    const double L = Opm::getValue(out.state.L());
+    BOOST_REQUIRE_MESSAGE(L > 0.0 && L < 1.0, "the test point is not two-phase, L = " << L);
+    BOOST_CHECK_SMALL(Opm::getValue(out.state.temperature(0)) - Opm::FlashTest::f1Temperature, 1e-5);
+    // the departure enthalpy depends on the pressure: a Joule-Thomson effect
+    BOOST_CHECK(std::abs(out.state.temperature(0).derivative(0)) > 1e-9);
+    checkDerivatives(p, h, z0, model);
+}
+
+BOOST_AUTO_TEST_CASE(DepartureSinglePhaseDerivatives)
+{
+    const auto model = EnthalpyModel::eos_departure;
+    const double p = Opm::FlashTest::f1Pressure;
+    for (const auto& [z0, T] : {std::pair{0.9, 540.0}, std::pair{0.1, 280.0}}) {
+        const double h = enthalpyAt(p, T, {z0, 1.0 - z0}, model);
+        const auto out = solveWithDerivatives(p, h, z0, false, -1.0, model);
+        BOOST_REQUIRE(out.ok);
+        const double L = Opm::getValue(out.state.L());
+        BOOST_REQUIRE_MESSAGE(!(L > 0.0 && L < 1.0), "the test point z0 = " << z0 << ", T = " << T
+                                                      << " is not single-phase, L = " << L);
+        BOOST_CHECK_SMALL(Opm::getValue(out.state.temperature(0)) - T, 1e-5);
+        checkDerivatives(p, h, z0, model);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(DepartureStartValuesDoNotChangeTheResult)
+{
+    const auto model = EnthalpyModel::eos_departure;
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    const double h = enthalpyAt(p, Opm::FlashTest::f1Temperature, {z0, 1.0 - z0}, model);
+    const auto cold = solveWithDerivatives(p, h, z0, false, -1.0, model);
+    BOOST_REQUIRE(cold.ok);
+    // a guess far from the solution, and the solution of a neighbouring state as the guess and the seed
+    const auto far = solveWithDerivatives(p, h, z0, false, 520.0, model);
+    BOOST_REQUIRE(far.ok);
+    Outcome seeded{false, makeInput(p, z0)};
+    for (int compIdx = 0; compIdx < 2; ++compIdx) {
+        seeded.state.setKvalue(compIdx, Evaluation(Opm::getValue(cold.state.K(compIdx)) * 1.05));
+    }
+    seeded.state.setLvalue(Evaluation(Opm::getValue(cold.state.L()) * 0.9));
+    seeded.ok = PhFlashAD::solve(seeded.state, Evaluation::createVariable(h, 1), makeConfig(model), PTFlashMethod::Ssi,
+                                 ptTolerance, 0u, true, Opm::getValue(cold.state.temperature(0)) + 3.0);
+    BOOST_REQUIRE(seeded.ok);
+    const std::array<const State*, 2> others = {&far.state, &seeded.state};
+    for (const State* other : others) {
+        BOOST_CHECK_SMALL(Opm::getValue(other->temperature(0)) - Opm::getValue(cold.state.temperature(0)), 1e-5);
+        for (int v = 0; v < 3; ++v) {
+            BOOST_CHECK_SMALL(other->temperature(0).derivative(v) - cold.state.temperature(0).derivative(v),
+                              1e-5 * (1.0 + std::abs(cold.state.temperature(0).derivative(v))));
+            BOOST_CHECK_SMALL(other->L().derivative(v) - cold.state.L().derivative(v),
+                              1e-4 * (1.0 + std::abs(cold.state.L().derivative(v))));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(DepartureFailsWhereTheEnthalpyIsNotAttained)
+{
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    // far above the enthalpy at the hot end of the interval and below the one at the cold end
+    BOOST_CHECK(!solveWithDerivatives(p, 1.0e6, z0, false, -1.0, EnthalpyModel::eos_departure).ok);
+    BOOST_CHECK(!solveWithDerivatives(p, -1.0e6, z0, false, -1.0, EnthalpyModel::eos_departure).ok);
+}
+
+// ---- the values-only solution (for the update limiter of a Newton method)
+
+BOOST_AUTO_TEST_CASE(ValuesOnlySolutionAgreesWithTheSolutionWithDerivatives)
+{
+    const std::array<std::pair<double, double>, 3> cases = {{{0.5, 300.0}, {0.9, 540.0}, {0.1, 280.0}}};   // {z0, T}
+    for (const auto model : {EnthalpyModel::caloric, EnthalpyModel::eos_departure}) {
+        for (const auto& [z0, T] : cases) {
+            const double p = Opm::FlashTest::f1Pressure;
+            const double h = enthalpyAt(p, T, {z0, 1.0 - z0}, model);
+            const auto full = solveWithDerivatives(p, h, z0, false, -1.0, model);
+            BOOST_REQUIRE(full.ok);
+
+            State input = makeInput(p, z0);
+            const auto values = PhFlashAD::solveValues(input, h, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u);
+            BOOST_REQUIRE(values.has_value());
+            BOOST_CHECK_SMALL(values->temperature - Opm::getValue(full.state.temperature(0)), 1e-5);
+            const double L = Opm::getValue(full.state.L());
+            BOOST_CHECK_SMALL(values->L - L, 1e-6);
+            BOOST_CHECK_EQUAL(values->hasSplit, L > 0.0 && L < 1.0);
+            if (values->hasSplit) {
+                // K of a flashed state is the seed of the flash: the converged ratios are those of the compositions of the phases
+                for (int c = 0; c < 2; ++c) {
+                    const double K = Opm::getValue(full.state.moleFraction(gas, c)) / Opm::getValue(full.state.moleFraction(oil, c));
+                    BOOST_CHECK_SMALL(values->K[c] - K, 1e-5 * (1.0 + K));
+                }
+            }
+
+            // from a seed, with a guess: the same
+            State seededInput = makeInput(p, z0);
+            if (values->hasSplit) {
+                for (int c = 0; c < 2; ++c) {
+                    seededInput.setKvalue(c, Evaluation(values->K[c] * 1.1));
+                }
+                seededInput.setLvalue(Evaluation(values->L * 0.9));
+            }
+            const auto seeded = PhFlashAD::solveValues(seededInput, h, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u,
+                                                       values->hasSplit, values->temperature + 3.0);
+            BOOST_REQUIRE(seeded.has_value());
+            BOOST_CHECK_SMALL(seeded->temperature - values->temperature, 1e-5);
+            BOOST_CHECK_SMALL(seeded->L - values->L, 1e-6);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(ValuesOnlySolutionFailsWhereTheEnthalpyIsNotAttained)
+{
+    State input = makeInput(Opm::FlashTest::f1Pressure, 0.5);
+    for (const auto model : {EnthalpyModel::caloric, EnthalpyModel::eos_departure}) {
+        BOOST_CHECK(!PhFlashAD::solveValues(input, 1.0e6, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u));
+        BOOST_CHECK(!PhFlashAD::solveValues(input, -1.0e6, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u));
+    }
+}
+
+// ---- the analytic partial derivatives of the residual enthalpy
+
+BOOST_AUTO_TEST_CASE(AnalyticResidualEnthalpyPartialsAgreeWithTheFiniteDifferences)
+{
+    // single phases and two-phase compositions, on the liquid and the vapour root, for every equation of state
+    struct Point { double T, p; std::array<double, 2> w; };
+    const std::array<Point, 5> points = {{{300.0, 50e5, {0.5, 0.5}}, {300.0, 50e5, {0.05, 0.95}}, {400.0, 80e5, {0.9, 0.1}},
+                                          {350.0, 20e5, {0.99, 0.01}}, {280.0, 150e5, {0.3, 0.7}}}};
+    for (const auto eos : {EOSType::PR, EOSType::PRCORR, EOSType::SRK, EOSType::RK}) {
+        FluidSystem::setEosType(eos);
+        for (const auto& pt : points) {
+            for (const unsigned root : {static_cast<unsigned>(FluidSystem::oilPhaseIdx), static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
+                const auto fd = PhFlashAD::residualEnthalpyPartials(pt.T, pt.p, pt.w, root, 0u, false);
+                const auto an = PhFlashAD::residualEnthalpyPartials(pt.T, pt.p, pt.w, root, 0u, true);
+                const auto close = [&](const char* name, double a, double b, double scale) {
+                    BOOST_CHECK_MESSAGE(std::abs(a - b) <= 1e-5 * std::abs(b) + 1e-7 * scale,
+                                        name << " (T " << pt.T << ", p " << pt.p << ", w0 " << pt.w[0] << ", root " << root
+                                             << ", eos " << static_cast<int>(eos) << "): analytic " << a << ", finite difference " << b);
+                };
+                close("value", an.value, fd.value, 1.0 + std::abs(fd.value));
+                close("dT", an.dT, fd.dT, 1.0 + std::abs(fd.dT));
+                close("dp", an.dp, fd.dp, 1.0e-5 + std::abs(fd.dp));
+                close("dw0", an.dw[0], fd.dw[0], 1.0 + std::abs(fd.dw[0]));
+                close("dw1", an.dw[1], fd.dw[1], 1.0 + std::abs(fd.dw[1]));
+            }
+        }
+    }
+}
