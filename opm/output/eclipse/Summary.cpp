@@ -3454,10 +3454,15 @@ static const auto funs = std::unordered_map<std::string, ofun> {
                     sub( gas_import_rate, gas_consumption_rate ) ) },
     { "GGSR", sum(  sub( rate< rt::gas, producer >, rate< rt::gas, injector > ),
                     sub( gas_import_rate, gas_consumption_rate ) ) },
-    { "GSGT", mul( mul( sum(  sub( rate< rt::gas, producer >, rate< rt::gas, injector > ),
-                    sub( gas_import_rate, gas_consumption_rate ) ), group_efficiency_factor ), duration ) },
-    { "GGST", mul( mul( sum(  sub( rate< rt::gas, producer >, rate< rt::gas, injector > ),
-                    sub( gas_import_rate, gas_consumption_rate ) ), group_efficiency_factor ), duration ) },
+    // Gas sales total = GGPT - GGIT + GGIMT - GGCT, with each term
+    // evaluated exactly as in those vectors, so that the identity holds
+    // for every group and GGST can be restored from them at restart.
+    { "GSGT", sum( mul( sub( rate< rt::gas, producer, /* cumulativeSatellite = */ true >,
+                             rate< rt::gas, injector, /* cumulativeSatellite = */ true > ), duration ),
+                   mul( mul( sub( gas_import_rate, gas_consumption_rate ), group_efficiency_factor ), duration ) ) },
+    { "GGST", sum( mul( sub( rate< rt::gas, producer, /* cumulativeSatellite = */ true >,
+                             rate< rt::gas, injector, /* cumulativeSatellite = */ true > ), duration ),
+                   mul( mul( sub( gas_import_rate, gas_consumption_rate ), group_efficiency_factor ), duration ) ) },
 
 
     { "GPR", node_pressure },

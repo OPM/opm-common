@@ -5776,6 +5776,48 @@ BOOST_AUTO_TEST_CASE(Group_Gas_Consumption_Import_Totals)
     BOOST_CHECK_CLOSE(rstrt.get("GGIMT:G_1"), 2 * 1.0 * 2.5, 1.0e-10);
 }
 
+BOOST_AUTO_TEST_CASE(Group_Gas_Sales_Totals)
+{
+    // The gas sales total of a group is evaluated so that
+    // GGST = GGPT - GGIT + GGIMT - GGCT holds for every group, also with
+    // efficiency factors, which is what allows restoring it at restart.
+    const auto rstrt = calculateRestartVectorsEffFac();
+
+    for (const auto* vector : { "GGST", "GSGT" }) {
+        BOOST_TEST_MESSAGE("Vector: " << vector);
+        const auto key = [vector](const std::string& group)
+        { return std::string { vector } + ':' + group; };
+
+        // G_1: producer W_1, efficiency factors 1, gas consumption and
+        // import.
+        BOOST_CHECK_CLOSE(rstrt.get(key("G_1")),
+                          2 * 1.0 * 10.2 + 2 * 1.0 * 2.5 - 2 * 1.0 * 1.5,
+                          1.0e-10);
+
+        // G_2: producer W_2, WEFAC = 0.2, GEFAC = 0.01.  The group's
+        // efficiency factor is applied once, as in GGPT.
+        BOOST_CHECK_CLOSE(rstrt.get(key("G_2")),
+                          2 * 1.0 * 0.01 * 0.2 * 20.2, 1.0e-10);
+
+        // G_3: injector W_3, WEFAC = 0.3, GEFAC = 0.02, below G_4 whose
+        // GEFAC changes from 0.03 to 0.04.  The parent's efficiency
+        // factors are included, as in GGIT.
+        BOOST_CHECK_CLOSE(rstrt.get(key("G_3")),
+                          - 30.2 * 0.02 * 0.3 * ((1.0 * 0.03) + (1.0 * 0.04)),
+                          1.0e-10);
+
+        // The identity used at restart holds for every group.
+        for (const auto* group : { "G_1", "G_2", "G_3", "G_4", "G" }) {
+            BOOST_TEST_MESSAGE("Group: " << group);
+            const auto grp = std::string { group };
+            BOOST_CHECK_CLOSE(rstrt.get(key(grp)),
+                              rstrt.get("GGPT:" + grp) - rstrt.get("GGIT:" + grp)
+                              + rstrt.get("GGIMT:" + grp) - rstrt.get("GGCT:" + grp),
+                              1.0e-10);
+        }
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Restart_EffFac
 
 // ####################################################################
