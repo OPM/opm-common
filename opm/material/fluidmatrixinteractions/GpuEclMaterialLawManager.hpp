@@ -391,6 +391,20 @@ namespace detail
 #if HAVE_CUDA
     template <class Scalar>
     struct GpuMaterialLawSampleBuffers<Scalar, true> {
+        GpuMaterialLawSampleBuffers() = default;
+        explicit GpuMaterialLawSampleBuffers(std::vector<::Opm::gpuistl::GpuBuffer<Scalar>> buffers)
+            : sampleBuffers(std::move(buffers))
+        {
+        }
+
+        // The region parameters hold views into these buffers, so a copy would
+        // point into the original's memory. Moving a GpuBuffer keeps its device
+        // pointer, so moving is safe.
+        GpuMaterialLawSampleBuffers(const GpuMaterialLawSampleBuffers&) = delete;
+        GpuMaterialLawSampleBuffers& operator=(const GpuMaterialLawSampleBuffers&) = delete;
+        GpuMaterialLawSampleBuffers(GpuMaterialLawSampleBuffers&&) = default;
+        GpuMaterialLawSampleBuffers& operator=(GpuMaterialLawSampleBuffers&&) = default;
+
         std::vector<::Opm::gpuistl::GpuBuffer<Scalar>> sampleBuffers {};
     };
 #endif
@@ -642,7 +656,7 @@ private:
 
     template <bool Enabled = isOwningGpu, std::enable_if_t<Enabled, int> = 0>
     explicit GpuManager(GpuData data)
-        : detail::GpuMaterialLawSampleBuffers<Scalar, Enabled>{std::move(data.sampleBuffers)}
+        : detail::GpuMaterialLawSampleBuffers<Scalar, Enabled>(std::move(data.sampleBuffers))
         , storage_(std::move(data.storage))
     {
     }
