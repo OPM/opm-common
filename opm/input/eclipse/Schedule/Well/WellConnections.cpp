@@ -837,7 +837,8 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
 
         external::cvf::ref<external::RigEclipseWellLogExtractor> e {
             new external::RigEclipseWellLogExtractor {
-                wellTraj.wellPathGeometry.p(), *ecl_grid, wellTraj.cellSearchTree
+                wellTraj.wellPathGeometry.p(), *ecl_grid, wellTraj.cellSearchTree,
+                wellTraj.lengthThreshold
             }
         };
 
