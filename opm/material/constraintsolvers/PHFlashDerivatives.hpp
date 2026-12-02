@@ -857,8 +857,9 @@ private:
     }
 
     /*!
-     * \brief Newton iteration on T for the departure model, from the temperature T (the caloric one). The step is limited
-     *        and the iterate stays inside the interval.
+     * \brief Newton iteration on T for the departure model, from the temperature T (the caloric one). The step is limited, and
+     *        the iterate stays inside a bracket of the root kept from the sign of the residual (bisection where the Newton step
+     *        leaves it). At most cfg.maxIterations iterations.
      * \return true on convergence: Tnew is the temperature (within the temperature tolerance) and `sensitivity` the
      *         derivatives of H at the last evaluated temperature
      */
@@ -869,7 +870,6 @@ private:
                         std::array<Scalar, numComponents + 1>& sensitivity, std::array<Scalar, numComponents>& K, Scalar& L,
                         bool& haveSplit, const int verbosity, Scalar* liquidFraction = nullptr)
     {
-        constexpr int maxNewtonIterations = 12;
         const Scalar maxStep = 0.25 * (tHi - tLo);
         if (useSeed) {
             // the K values and L of the state, if they are a split
@@ -882,7 +882,10 @@ private:
                 }
             }
         }
-        for (int it = 0; it < maxNewtonIterations; ++it) {
+        // The bracket [lo, hi] of the root, kept from the sign of the residual as in caloricTemperature_: H increases with T, but
+        // where T crosses a phase boundary H(T) has a kink and a Newton step can jump across it again and again.
+        Scalar lo = tLo, hi = tHi;
+        for (int it = 0; it < cfg.maxIterations; ++it) {
             const auto r = evaluate_(fluidState, T, z, h0, cfg, twoPhaseMethod, ptTolerance, eosRegionIdx, true, K, L, haveSplit,
                                      sensitivity, verbosity, liquidFraction);
             if (!r) {
@@ -892,15 +895,28 @@ private:
             if (!(HT > 0.0)) {
                 return false;
             }
+            if (*r > 0.0) {
+                hi = std::min(hi, T);
+            }
+            else {
+                lo = std::max(lo, T);
+            }
             Scalar step = -(*r) / HT;
             step = std::clamp(step, -maxStep, maxStep);
             Tnew = T + step;
-            if (!(Tnew > tLo && Tnew < tHi)) {
-                return false;
+            // a step that leaves the bracket is bisected. A step within the temperature tolerance is not: there the sign of the
+            // residual is only as good as the isothermal flash, and a bracket that is wrong by that noise must not replace the
+            // Newton step of an iteration that has converged.
+            if (!(Tnew > lo && Tnew < hi) && std::abs(step) > cfg.temperatureTolerance) {
+                Tnew = 0.5 * (lo + hi);
+                step = Tnew - T;
             }
             // as PHFlash: the step is small and the enthalpy is matched (a large H_T, near a saturation jump, can make a small step a large residual)
             if (std::abs(step) <= cfg.temperatureTolerance && std::abs(*r) <= cfg.enthalpyTolerance) {
                 return true;
+            }
+            if (hi - lo <= cfg.temperatureTolerance) {
+                return false;   // the bracket closed on a jump of H without a root
             }
             T = Tnew;
         }
