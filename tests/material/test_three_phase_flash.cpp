@@ -48,6 +48,7 @@
 #include <array>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <random>
 #include <string>
 
@@ -478,6 +479,115 @@ BOOST_AUTO_TEST_CASE(Grid)
                                 checkEquilibrium<5>(
                                     eos, T, p, z, result, sites == "EXACT" ? 100 : 0);
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// The derivatives of the phase fractions and compositions agree with central
+// differences of the split in the pressure and in the mole numbers of the
+// feed, for three, two and one phases.
+BOOST_AUTO_TEST_CASE(Derivatives)
+{
+    initFromDeck<BrineOil>(deckString(5, brineDeck(true, "EXACT")));
+    using F = Flash<5>;
+    using Eval = Opm::DenseAd::Evaluation<Scalar, 6>;
+    const auto& eos = *BrineOil::eosRegion(0).cpa();
+    const F flash(eos, components<BrineOil>(), 0, 1e-13);
+
+    const Scalar T = 323.15;
+    const Scalar ions = 0.5 * 0.018015268;
+    struct State
+    {
+        Scalar p;
+        std::array<Scalar, 5> z;
+        int phases;
+    };
+    for (const auto& [p, z, phases] : {State {50e5, {0.5, 0.3, 0.2, ions, ions}, 3},
+                                       State {100e5, {0.6, 0.39, 1e-4, ions, ions}, 2},
+                                       State {150e5, {0.5, 0.05, 0.45, ions, ions}, 2},
+                                       State {100e5, {0.95, 0.01, 1e-12, ions, ions}, 1}}) {
+        BOOST_TEST_CONTEXT("p " << p << " CO2 " << z[1])
+        {
+            const Eval pEval = Eval::createVariable(p, 0);
+            std::array<Eval, 5> zEval;
+            for (int k = 0; k < 5; ++k) {
+                zEval[k] = Eval::createVariable(z[k], k + 1);
+            }
+            const auto split = flash.solve(T, pEval, zEval);
+            BOOST_REQUIRE_EQUAL(split.result.numPresent(), phases);
+            checkEquilibrium<5>(eos, T, p, z, split.result, 0);
+
+            for (int q = 0; q < 6; ++q) {
+                const Scalar parameter = q == 0 ? p : z[q - 1];
+                const Scalar h = (q == 0 ? 1e-6 : 1e-5) * parameter;
+                std::array<F::Result, 2> perturbed;
+                for (int side = 0; side < 2; ++side) {
+                    auto zh = z;
+                    Scalar ph = p;
+                    (q == 0 ? ph : zh[q - 1]) += side == 0 ? h : -h;
+                    perturbed[side] = flash.solve(T, ph, zh);
+                    BOOST_REQUIRE(perturbed[side].present == split.result.present);
+                }
+                for (int j = 0; j < F::numPhases; ++j) {
+                    if (!split.result.present[j]) {
+                        continue;
+                    }
+                    const Scalar fraction
+                        = (perturbed[0].fractions[j] - perturbed[1].fractions[j]) / (2 * h);
+                    BOOST_CHECK_SMALL((split.fractions[j].derivative(q) - fraction) * parameter,
+                                      1e-7);
+                    for (int i = 0; i < 5; ++i) {
+                        const Scalar composition
+                            = (perturbed[0].compositions[j][i] - perturbed[1].compositions[j][i])
+                            / (2 * h);
+                        BOOST_CHECK_SMALL((split.compositions[j][i].derivative(q) - composition)
+                                              * parameter,
+                                          1e-7);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A split started from that of the feed before it gives the split from
+// scratch, over a grid of feeds whose neighbours lie both near and far apart.
+BOOST_AUTO_TEST_CASE(WarmStart)
+{
+    initFromDeck<BrineOil>(deckString(5, brineDeck(true, "EXACT")));
+    using F = Flash<5>;
+    const auto& eos = *BrineOil::eosRegion(0).cpa();
+    const F flash(eos, components<BrineOil>(), 0);
+    for (const Scalar T : {323.15, 373.15}) {
+        for (const Scalar p : {50e5, 51e5, 150e5, 152e5}) {
+            std::optional<F::Result> previous;
+            for (const Scalar water : {0.1, 0.12, 0.99, 0.5}) {
+                for (const Scalar share : {0.5, 0.55, 0.99, 0.1}) {
+                    for (const Scalar molality : {0.0, 1.0}) {
+                        const Scalar ions = water * 0.018015268 * molality;
+                        const std::array<Scalar, 5> z {
+                            water, (1 - water) * share, (1 - water) * (1 - share), ions, ions};
+                        BOOST_TEST_CONTEXT("T " << T << " p " << p << " z " << water << " " << share
+                                                << " " << molality)
+                        {
+                            const auto cold = flash.solve(T, p, z);
+                            if (previous) {
+                                const auto warm = flash.solve(T, p, z, &*previous);
+                                BOOST_REQUIRE(warm.present == cold.present);
+                                for (int j = 0; j < F::numPhases; ++j) {
+                                    BOOST_CHECK_SMALL(warm.fractions[j] - cold.fractions[j], 1e-8);
+                                    for (int i = 0; i < 5; ++i) {
+                                        BOOST_CHECK_SMALL(warm.compositions[j][i]
+                                                              - cold.compositions[j][i],
+                                                          1e-8);
+                                    }
+                                }
+                            }
+                            previous = cold;
                         }
                     }
                 }
