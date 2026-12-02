@@ -193,7 +193,7 @@ struct PHFlashDerivatives {
             temperature = Tstar - (hMix - hSpec) / slope;
         }
         else {
-            std::array<Scalar, numComponents + 2> sensitivity{};   // dH/dp, dH/dT, dH/dz_0 ..
+            std::array<Scalar, numComponents + 1> sensitivity{};   // dH/dp, dH/dT, dH/dz_0 ..
             Scalar Tnew = 0.0;
             bool converged = newton_(fluidState, h0, cfg, twoPhaseMethod, ptTolerance, eosRegionIdx, useSeed, tLo, tHi, T, z,
                                      Tnew, sensitivity, K, L, haveSplit, verbosity);
@@ -348,7 +348,7 @@ struct PHFlashDerivatives {
         bool haveSplit = false;
         Scalar Tsolution = T;
         if (cfg.model != EnthalpyModel::caloric) {
-            std::array<Scalar, numComponents + 2> sensitivity{};
+            std::array<Scalar, numComponents + 1> sensitivity{};
             const bool converged = newton_(fluidState, h0, cfg, twoPhaseMethod, ptTolerance, eosRegionIdx, useSeed, tLo, tHi, T, z,
                                            Tsolution, sensitivity, K, L, haveSplit, verbosity, &Lvalue);
             if (!converged) {
@@ -803,7 +803,7 @@ private:
                                            const std::array<Scalar, numComponents>& z, const Scalar h0, const Config& cfg,
                                            const PTFlashMethod twoPhaseMethod, const Scalar ptTolerance, const unsigned eosRegionIdx,
                                            const bool useSeed, std::array<Scalar, numComponents>& K, Scalar& L, bool& haveSplit,
-                                           std::array<Scalar, numComponents + 2>& sensitivity, const int verbosity,
+                                           std::array<Scalar, numComponents + 1>& sensitivity, const int verbosity,
                                            Scalar* liquidFraction = nullptr)
     {
         InternalState state;
@@ -892,7 +892,7 @@ private:
     static bool newton_(const FluidState& fluidState, const Scalar h0, const Config& cfg, const PTFlashMethod twoPhaseMethod,
                         const Scalar ptTolerance, const unsigned eosRegionIdx, const bool useSeed, const Scalar tLo,
                         const Scalar tHi, Scalar T, const std::array<Scalar, numComponents>& z, Scalar& Tnew,
-                        std::array<Scalar, numComponents + 2>& sensitivity, std::array<Scalar, numComponents>& K, Scalar& L,
+                        std::array<Scalar, numComponents + 1>& sensitivity, std::array<Scalar, numComponents>& K, Scalar& L,
                         bool& haveSplit, const int verbosity, Scalar* liquidFraction = nullptr)
     {
         constexpr int maxNewtonIterations = 12;
