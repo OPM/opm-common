@@ -1868,4 +1868,168 @@ BOOST_AUTO_TEST_CASE(FactliTest)
     }
 }
 
+
+Deck createCpaDeck(const std::string& unit_system, const std::string& eos, const std::string& cpa)
+{
+    return Parser{}.parseString(R"(
+RUNSPEC
+
+)" + unit_system + R"(
+
+DIMENS
+ 4 1 1 /
+
+TABDIMS
+/
+
+OIL
+GAS
+
+COMPS
+3 /
+
+PROPS
+
+CNAMES
+ 'H2O' 'CO2' 'CH4' /
+
+EOS
+)" + eos + R"( /
+
+)" + cpa + R"(
+END
+)");
+}
+
+// Water and CO2 parameters of the ePR-CPA equation of state, W. Xiong et al.,
+// Int. J. Hydrogen Energy 179 (2025) 151656, Tables 2 and 6.
+const std::string cpaMetric = R"(
+CPA
+ EXPLICIT /
+
+CPACOMP
+ 'H2O' 2 2 1* 2007.0 0.0670 1.45 0.0145 0.5990 /
+ 'CO2' 1* 1 /
+/
+
+CPACROSS
+ 'CO2' 'H2O' SOLVATION -0.4683 0.592 /
+/
+
+CPABIC
+ 'CO2' 'H2O' -0.7765267 1.2879732 -0.4054684 /
+ 'CH4' 'H2O' -1.7968327 1.785988 -0.374871 /
+/
+)";
+
+void checkCpaProps(const CompositionalConfig& config)
+{
+    using CPAProps = CompositionalConfig::CPAProps;
+    constexpr double tolerance = 1.e-10;
+
+    BOOST_REQUIRE(config.cpaProps().has_value());
+    const auto& cpa = *config.cpaProps();
+    BOOST_CHECK(cpa.site_fractions == CPAProps::SiteFractions::Explicit);
+
+    BOOST_REQUIRE_EQUAL(cpa.components.size(), 2U);
+    const auto& water = cpa.components[0];
+    BOOST_CHECK_EQUAL(water.index, 0U);
+    BOOST_CHECK_EQUAL(water.positive_sites, 2);
+    BOOST_CHECK_EQUAL(water.negative_sites, 2);
+    BOOST_CHECK_EQUAL(water.bipolar_sites, 0);
+    BOOST_CHECK_CLOSE(water.energy, 2007.0, tolerance);
+    BOOST_CHECK_CLOSE(water.volume, 0.0670, tolerance);
+    BOOST_REQUIRE(water.a0 && water.b && water.c1);
+    BOOST_CHECK_CLOSE(*water.a0, 0.145, tolerance);
+    BOOST_CHECK_CLOSE(*water.b, 1.45e-5, tolerance);
+    BOOST_CHECK_CLOSE(*water.c1, 0.5990, tolerance);
+
+    const auto& co2 = cpa.components[1];
+    BOOST_CHECK_EQUAL(co2.index, 1U);
+    BOOST_CHECK_EQUAL(co2.positive_sites, 0);
+    BOOST_CHECK_EQUAL(co2.negative_sites, 1);
+    BOOST_CHECK_EQUAL(co2.energy, 0.0);
+    BOOST_CHECK(!co2.a0 && !co2.b && !co2.c1);
+
+    BOOST_REQUIRE_EQUAL(cpa.cross.size(), 1U);
+    BOOST_CHECK(cpa.cross[0].rule == CPAProps::CrossRule::Solvation);
+    BOOST_CHECK_EQUAL(cpa.cross[0].pair.first, 1U);
+    BOOST_CHECK_EQUAL(cpa.cross[0].pair.second, 0U);
+    check_vectors_close(cpa.cross[0].pair.coefficients, {-0.4683, 0.592}, tolerance);
+
+    BOOST_REQUIRE_EQUAL(cpa.interaction_coefficients.size(), 2U);
+    BOOST_CHECK_EQUAL(cpa.interaction_coefficients[1].first, 2U);
+    BOOST_CHECK_EQUAL(cpa.interaction_coefficients[1].second, 0U);
+    check_vectors_close(cpa.interaction_coefficients[1].coefficients,
+                        {-1.7968327, 1.785988, -0.374871}, tolerance);
+}
+
+BOOST_AUTO_TEST_CASE(CpaTest)
+{
+    {
+        const Deck deck = createCpaDeck("METRIC", "PR", cpaMetric);
+        const Runspec runspec{deck};
+        checkCpaProps(CompositionalConfig{deck, runspec});
+    }
+
+    // ENERGY in degrees Rankine, A0 in psia ft^6 / lb-M^2, B in ft^3 / lb-M.
+    {
+        auto cpa = cpaMetric;
+        const std::string metric = "2007.0 0.0670 1.45 0.0145";
+        cpa.replace(cpa.find(metric), metric.size(),
+                    "3612.6 0.0670 5396.2333847466925 0.232267718922422");
+        const Deck deck = createCpaDeck("FIELD", "PR", cpa);
+        const Runspec runspec{deck};
+        checkCpaProps(CompositionalConfig{deck, runspec});
+    }
+
+    {
+        const Deck deck = createCpaDeck("METRIC", "PR", "");
+        const Runspec runspec{deck};
+        BOOST_CHECK(!CompositionalConfig(deck, runspec).cpaProps().has_value());
+    }
+
+    {
+        const Deck deck = createCpaDeck("METRIC", "SRK", "CPA\n/\n");
+        const Runspec runspec{deck};
+        const CompositionalConfig config{deck, runspec};
+        BOOST_REQUIRE(config.cpaProps().has_value());
+        BOOST_CHECK(config.cpaProps()->site_fractions
+                    == CompositionalConfig::CPAProps::SiteFractions::Exact);
+        BOOST_CHECK(config.cpaProps()->components.empty());
+    }
+
+    const auto rejected = [](const std::string& eos, const std::string& cpa) {
+        const Deck deck = createCpaDeck("METRIC", eos, cpa);
+        const Runspec runspec{deck};
+        const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
+        BOOST_CHECK_THROW(construct(), OpmInputError);
+    };
+
+    // An equation of state without the Soave alpha function.
+    rejected("RK", "CPA\n/\n");
+    rejected("PR", "CPA\n EXPLICITLY /\n");
+    // The association keywords need CPA.
+    rejected("PR", "CPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'WATER' 2 2 1* 2007.0 0.0670 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1 2007.0 0.0670 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 /\n 'H2O' 2 2 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n 'CO2' 1* 1 /\n/\n"
+                   "CPACROSS\n 'CO2' 'H2O' SOLVATION /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n 'CO2' 1* 1 /\n/\n"
+                   "CPACROSS\n 'CO2' 'H2O' MIXED 0.1 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n 'CO2' 2 2 1* 900.0 0.05 /\n/\n"
+                   "CPACROSS\n 'CO2' 'H2O' SOLVATION 0.1 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n/\n"
+                   "CPACROSS\n 'CH4' 'H2O' CR1 /\n/\n");
+    // CR1 and ELLIOTT combine the self-association of both components.
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n 'CO2' 1* 1 /\n/\n"
+                   "CPACROSS\n 'CO2' 'H2O' CR1 /\n/\n");
+    rejected("PR", "CPA\n/\nCPACOMP\n 'H2O' 2 2 1* 2007.0 0.0670 /\n 'CO2' 1* 1 /\n/\n"
+                   "CPACROSS\n 'CO2' 'H2O' ELLIOTT /\n/\n");
+    rejected("PR", "CPA\n/\nCPABIC\n 'CO2' 'H2O' 0.1 /\n 'H2O' 'CO2' 0.2 /\n/\n");
+    rejected("PR", "CPA\n/\nCPABIC\n 'CO2' 'CO2' 0.1 /\n/\n");
+}
+
 }
