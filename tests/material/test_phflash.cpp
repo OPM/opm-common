@@ -100,6 +100,9 @@ namespace {
 
 constexpr double ptTolerance = 1.e-8;        // isothermal flash, fugacity-ratio residual
 constexpr double roundTripTolerance = 1.e-3; // [K] on the recovered temperature
+// [K] on the answers of the Newton stages: an answer that only meets the
+// enthalpy tolerance can lie 1e-3 K or more from the root.
+constexpr double stageTolerance = 1.e-5;
 
 PhFlashF1::Config makeConfigF1(const EnthalpyModel model)
 {
@@ -1105,7 +1108,7 @@ BOOST_AUTO_TEST_CASE(StartAtRootTakesOneTrial)
                 PassThroughEnthalpyF1::calls = 0;
                 const double T = recoverTemperatureF1<Flash>(f1Pressure, hSpec,
                                                              newtonConfigF1(model), f1Z, Tstar);
-                BOOST_CHECK_SMALL(T - Tstar, roundTripTolerance);
+                BOOST_CHECK_SMALL(T - Tstar, stageTolerance);
                 BOOST_CHECK_EQUAL(PassThroughEnthalpyF1::calls, 4);
             }
         }
@@ -1129,10 +1132,10 @@ BOOST_AUTO_TEST_CASE(RecoversRootFromAnyStart)
                                    << " K from " << start << " K") {
                     BOOST_CHECK_SMALL(recoverTemperatureF1<PhFlashF1>(f1Pressure, hSpec, cfg,
                                                                       f1Z, start) - Tstar,
-                                      roundTripTolerance);
+                                      stageTolerance);
                     BOOST_CHECK_SMALL(recoverTemperatureF1<FlashingSearch>(f1Pressure, hSpec, cfg,
                                                                            f1Z, start) - Tstar,
-                                      roundTripTolerance);
+                                      stageTolerance);
                 }
             }
         }
@@ -1150,7 +1153,7 @@ BOOST_AUTO_TEST_CASE(StartThatCannotBeEvaluatedHandsOver)
         const double hSpec = EnthalpyWithFailingRangeF1::enthalpy(Tstar);
         const double T = recoverTemperatureF1<FlashWithFailingRange>(f1Pressure, hSpec, cfg,
                                                                      f1Z, 500.);
-        BOOST_CHECK_MESSAGE(std::abs(T - Tstar) < roundTripTolerance,
+        BOOST_CHECK_MESSAGE(std::abs(T - Tstar) < stageTolerance,
                             "expected " << Tstar << " K, recovered " << T << " K");
     }
 }
@@ -1167,7 +1170,7 @@ BOOST_AUTO_TEST_CASE(BracketOfNewtonStageIsKept)
     QuarticEnthalpyF1::highest = std::numeric_limits<double>::lowest();
     const double T = recoverTemperatureF1<Flash>(f1Pressure, QuarticEnthalpyF1::enthalpy(Tstar),
                                                  newtonConfigF1(EnthalpyModel::caloric), f1Z, 380.);
-    BOOST_CHECK_SMALL(T - Tstar, roundTripTolerance);
+    BOOST_CHECK_SMALL(T - Tstar, stageTolerance);
     BOOST_CHECK_GT(QuarticEnthalpyF1::lowest, 379.99);
     BOOST_CHECK_LT(QuarticEnthalpyF1::highest, 401.7);
 }
@@ -1183,7 +1186,7 @@ BOOST_AUTO_TEST_CASE(SolutionMeetsTightEnthalpyTolerance)
             cfg.enthalpyTolerance = 1e-6;
             const double hSpec = enthalpyF1(f1Pressure, Tstar, model);
             const double T = recoverTemperatureF1<PhFlashF1>(f1Pressure, hSpec, cfg, f1Z, 325.);
-            BOOST_CHECK_SMALL(T - Tstar, roundTripTolerance);
+            BOOST_CHECK_SMALL(T - Tstar, stageTolerance);
         }
     }
 }
@@ -1224,7 +1227,7 @@ void checkBracketSearchAlone()
                 Provider::calls = 0;
                 BOOST_REQUIRE(Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance,
                                            /*eosRegionIdx=*/0));
-                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
                 calls[newtonStart] = Provider::calls;
             }
             BOOST_CHECK_GT(calls[false], 4);
@@ -1280,7 +1283,7 @@ BOOST_AUTO_TEST_CASE(TwoPhaseSplitF2)
                 const double L0 = Opm::getValue(fs.L());
                 BOOST_REQUIRE(L0 > 0. && L0 < 1.);
                 BOOST_CHECK(solvedFromSplit<PhFlashF2>(fs, hSpec, cfg));
-                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
                 BOOST_CHECK_SMALL(Opm::getValue(fs.L()) - Opm::getValue(reference.L()), 1e-6);
                 for (int compIdx = 0; compIdx < numComponentsF2; ++compIdx) {
                     for (const auto phaseIdx : {FluidSystemF2::oilPhaseIdx,
@@ -1315,7 +1318,7 @@ BOOST_AUTO_TEST_CASE(SinglePhaseStatesF1)
                 auto fs = carriedState<FluidSystemF1, EvaluationF1>(pressure, start, z);
                 BOOST_REQUIRE_EQUAL(Opm::getValue(fs.L()), label);
                 BOOST_CHECK(solvedFromSplit<PhFlashF1>(fs, hSpec, cfg));
-                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
                 BOOST_CHECK_EQUAL(Opm::getValue(fs.L()), label);
             }
         }
@@ -1339,11 +1342,35 @@ BOOST_AUTO_TEST_CASE(PhaseCountChangesF2)
             const double L0 = Opm::getValue(fs.L());
             BOOST_REQUIRE((L0 == 1.) == (Tstar > start));
             BOOST_CHECK(solvedFromSplit<PhFlashF2>(fs, hSpec, cfg));
-            BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+            BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
             const double L = Opm::getValue(fs.L());
             BOOST_CHECK((L == 1.) == (Tstar < start));
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(SinglePhaseSolutionInsideTwoPhaseRegionF1)
+{
+    // At 181 bar the feed carried from 380 K is a liquid. The enthalpy of the
+    // liquid meets hSpec about 1 mK above the root, just inside the two-phase
+    // region, where the flashed enthalpy misses it by less than the
+    // tolerance. The flash there finds two phases, and the stage runs again
+    // from that split.
+    constexpr double pressure = 181e5;
+    constexpr double hSpec = -8500.;
+    const auto cfg = newtonConfigF1(EnthalpyModel::eos_departure);
+    auto bracketOnly = cfg;
+    bracketOnly.newtonStart = false;
+    auto reference = carriedState<FluidSystemF1, EvaluationF1>(pressure, 380., f1Z);
+    BOOST_REQUIRE(PhFlashF1::solve(reference, hSpec, bracketOnly, PTFlashMethod::Ssi,
+                                   ptTolerance, /*eosRegionIdx=*/0));
+    auto fs = carriedState<FluidSystemF1, EvaluationF1>(pressure, 380., f1Z);
+    BOOST_REQUIRE_EQUAL(Opm::getValue(fs.L()), 1.);
+    BOOST_CHECK(solvedFromSplit<PhFlashF1>(fs, hSpec, cfg));
+    BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Opm::getValue(reference.temperature(0)),
+                      stageTolerance);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.L()) - Opm::getValue(reference.L()), 1e-6);
+    BOOST_CHECK_LT(Opm::getValue(fs.L()), 1.);
 }
 
 BOOST_AUTO_TEST_CASE(SplitEndsInVapourF1)
@@ -1361,7 +1388,7 @@ BOOST_AUTO_TEST_CASE(SplitEndsInVapourF1)
     BOOST_REQUIRE(L0 > 0. && L0 < 1.);
     BOOST_CHECK(solvedFromSplit<PhFlashF1>(fs, hSpec,
                                            newtonConfigF1(EnthalpyModel::eos_departure)));
-    BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     BOOST_CHECK_EQUAL(Opm::getValue(fs.L()), 0.);
 }
 
@@ -1379,7 +1406,7 @@ BOOST_AUTO_TEST_CASE(ChangedFeedF2)
         fs.setMoleFraction(compIdx, EvaluationF2(z[compIdx]));
     }
     BOOST_CHECK(solvedFromSplit<PhFlashF2>(fs, hSpec, departureConfigF2()));
-    BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+    BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
 }
 
 BOOST_AUTO_TEST_CASE(StartOutsideIntervalF2)
@@ -1402,7 +1429,7 @@ BOOST_AUTO_TEST_CASE(StartOutsideIntervalF2)
             const double L0 = Opm::getValue(fs.L());
             BOOST_REQUIRE(L0 > 0. && L0 < 1.);
             BOOST_CHECK(solvedFromSplit<PhFlashF2>(fs, hSpec, cfg));
-            BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+            BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
         }
     }
 }
@@ -1426,7 +1453,7 @@ BOOST_AUTO_TEST_CASE(TightEnthalpyToleranceF2)
                 = EnthalpyF2::mixtureEnthalpy(fs, cfg.cpTable, /*eosRegionIdx=*/0, cfg.model)
                   - hSpec;
             BOOST_CHECK_SMALL(residual, cfg.enthalpyTolerance);
-            BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+            BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
         }
     }
 }
@@ -1444,7 +1471,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         BOOST_REQUIRE(PhFlashF1::solve(fs, hDeparture, newtonConfigF1(EnthalpyModel::eos_departure),
                                        PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
-        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
 
     // The caloric model searches without a flash anyway.
@@ -1455,7 +1482,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         BOOST_REQUIRE(PhFlashF1::solve(fs, hCaloric, newtonConfigF1(EnthalpyModel::caloric),
                                        PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
-        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
 
     // A replacement provider defines its own enthalpy: from a split carried
@@ -1468,7 +1495,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         BOOST_REQUIRE(Flash::solve(fs, hDeparture, newtonConfigF1(EnthalpyModel::eos_departure),
                                    PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0));
         BOOST_CHECK_EQUAL(PassThroughEnthalpyF1::calls, 4);
-        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
 
     // By default the bracket search alone runs.
@@ -1478,7 +1505,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         BOOST_REQUIRE(PhFlashF1::solve(fs, hDeparture, makeConfigF1(EnthalpyModel::eos_departure),
                                        PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
-        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
+        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
 
     // A split without one of the components: the later stages solve it.
@@ -1492,7 +1519,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         BOOST_REQUIRE(PhFlashF2::solve(fs, enthalpyF2(50e5, TstarF2, z), departureConfigF2(),
                                        PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
-        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - TstarF2, roundTripTolerance);
+        BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - TstarF2, stageTolerance);
     }
 }
 

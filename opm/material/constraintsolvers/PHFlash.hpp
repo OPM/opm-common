@@ -183,8 +183,9 @@ struct PHFlash {
      *        solution.
      *
      * The stages run in this order. A stage's solution is accepted once the
-     * state flashed there meets cfg.enthalpyTolerance. Each stage falls back
-     * to the next if it does not converge or if its solution is not accepted.
+     * state flashed there meets cfg.enthalpyTolerance and, for stage 1, has
+     * the number of phases the stage solved for. Each stage falls back to the
+     * next if it does not converge or if its solution is not accepted.
      *
      *   1. With cfg.newtonStart and the built-in eos_departure model, Newton's
      *      method from the incoming phase split (fromIncomingSplit()): on the
@@ -193,8 +194,8 @@ struct PHFlash {
      *      is by AD, with the temperature derivative of the residual enthalpy
      *      as a central difference (MixtureEnthalpy::departurePhaseEnthalpy);
      *      the single-phase slope is taken as in stage 2. Where the flash at
-     *      the solution does not confirm it, the stage runs once more from
-     *      the state that flash left.
+     *      the solution finds another number of phases or misses the
+     *      tolerance, the stage runs once more from the state that flash left.
      *   2. With cfg.newtonStart and the built-in provider, or a replacement
      *      that declares newtonStage, a safeguarded Newton iteration on T
      *      from the incoming temperature (newton()), one isothermal flash per
@@ -233,7 +234,8 @@ struct PHFlash {
      *        temperature that cannot be evaluated, are logged
      * \return true when a stage converged and the residual |H(T) - hSpec| of
      *         the state flashed at its solution is within
-     *         cfg.enthalpyTolerance.
+     *         cfg.enthalpyTolerance, with, for stage 1, the number of phases
+     *         the stage solved for.
      *         false for an all-zero cp table, a search interval that is empty
      *         after limiting it to the cp fit range, a failed search, a failed
      *         flash at the solution, or a final residual above the tolerance.
@@ -330,36 +332,41 @@ struct PHFlash {
 
         // Stage 1: a phase split carried by the incoming state is solved for
         // together with the temperature, without an isothermal flash; one
-        // flash at the solution verifies it. Where that flash does not
-        // confirm it, the stage runs once more, from the state that flash left.
+        // flash at the solution verifies it. That flash must also find the
+        // phases the stage solved for: just inside the two-phase region, the
+        // enthalpy of one phase can meet the tolerance away from the root.
+        // Where the flash does not confirm it, the stage runs once more, from
+        // the state that flash left.
         if constexpr (builtInProvider) {
             if (cfg.newtonStart && cfg.model == EnthalpyModel::eos_departure) {
                 Scalar from = start;
                 for (int attempt = 0; attempt < 2; ++attempt) {
-                    const auto temperature = fromIncomingSplit(fluidState, from, hSpec, tLo, tHi,
-                                                               cfg, ptTolerance, eosRegionIdx,
-                                                               verbosity);
-                    if (!temperature) {
+                    const auto solution = fromIncomingSplit(fluidState, from, hSpec, tLo, tHi,
+                                                            cfg, ptTolerance, eosRegionIdx,
+                                                            verbosity);
+                    if (!solution) {
                         break;
                     }
-                    const auto residual = residualAt(*temperature);
-                    if (withinTolerance(residual)) {
+                    const Scalar temperature = solution->temperature;
+                    const auto residual = residualAt(temperature);
+                    const Scalar L = getValue(fluidState.L());
+                    if (withinTolerance(residual) && solution->twoPhase == (L > 0.0 && L < 1.0)) {
                         if (verbosity >= 1) {
                             OpmLog::debug(fmt::format("PHFlash: solved from the incoming phase "
                                                       "split at {} K",
-                                                      *temperature));
+                                                      temperature));
                         }
                         return true;
                     }
                     if (verbosity >= 1) {
                         OpmLog::debug(fmt::format("PHFlash: the flash at {} K does not confirm "
                                                   "the solution from the incoming phase split",
-                                                  *temperature));
+                                                  temperature));
                     }
                     if (!residual) {
                         break;
                     }
-                    from = *temperature;
+                    from = temperature;
                 }
             }
         }
@@ -469,6 +476,14 @@ private:
     {
         Scalar temperature;
         Scalar liquidFraction;
+    };
+
+    //! A solution of fromIncomingSplit(): its temperature, and whether it is
+    //! a two-phase split.
+    struct IncomingSplitSolution
+    {
+        Scalar temperature;
+        bool twoPhase;
     };
 
     //! Limit on one Newton step [K]. A poor slope, at a kink of H(T) or far
@@ -806,19 +821,20 @@ private:
      * temperature. A single-phase state as PTFlash leaves it (L = 0 or 1,
      * x = y summing to one) starts singlePhaseNewton().
      *
-     * \return the temperature, or nothing for another incoming state or where
-     *         the iteration does not converge
+     * \return the temperature and whether the solution there is two-phase,
+     *         or nothing for another incoming state or where the iteration
+     *         does not converge
      */
     template <class FluidState>
-    static std::optional<Scalar> fromIncomingSplit(const FluidState& fluidState,
-                                                   const Scalar start,
-                                                   const Scalar hSpec,
-                                                   const Scalar tLo,
-                                                   const Scalar tHi,
-                                                   const Config& cfg,
-                                                   const Scalar ptTolerance,
-                                                   const unsigned eosRegionIdx,
-                                                   const int verbosity)
+    static std::optional<IncomingSplitSolution> fromIncomingSplit(const FluidState& fluidState,
+                                                                  const Scalar start,
+                                                                  const Scalar hSpec,
+                                                                  const Scalar tLo,
+                                                                  const Scalar tHi,
+                                                                  const Config& cfg,
+                                                                  const Scalar ptTolerance,
+                                                                  const unsigned eosRegionIdx,
+                                                                  const int verbosity)
     {
         const Scalar L = getValue(fluidState.L());
         std::array<Scalar, numComponents> x{};
@@ -829,6 +845,7 @@ private:
         }
 
         std::optional<Scalar> temperature;
+        bool twoPhase = false;
         if (L == 0.0 || L == 1.0) {
             // PTFlash leaves both phases of a single-phase state at the
             // overall composition; a state that was not flashed is not used.
@@ -849,18 +866,22 @@ private:
                                            ptTolerance, eosRegionIdx);
             if (split && split->liquidFraction > 0.0 && split->liquidFraction < 1.0) {
                 temperature = split->temperature;
+                twoPhase = true;
             }
             else if (split) {
                 temperature = singlePhaseNewton(fluidState, split->temperature, hSpec, tLo, tHi,
                                                 cfg, eosRegionIdx);
             }
         }
-        if (!temperature && verbosity >= 1) {
-            OpmLog::debug(fmt::format("PHFlash: the Newton stage on the incoming phase split "
-                                      "from {} K did not converge",
-                                      start));
+        if (!temperature) {
+            if (verbosity >= 1) {
+                OpmLog::debug(fmt::format("PHFlash: the Newton stage on the incoming phase split "
+                                          "from {} K did not converge",
+                                          start));
+            }
+            return std::nullopt;
         }
-        return temperature;
+        return IncomingSplitSolution{*temperature, twoPhase};
     }
 
     /*!
