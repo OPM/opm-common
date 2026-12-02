@@ -131,23 +131,9 @@ struct PHFlashDerivatives {
             checkDerivativeConvention_(fluidState);
         }
 
-        // An all-zero table makes H identically zero (see PHFlash::solve).
-        Scalar cpMagnitude = 0.0;
-        for (const auto& cp : cfg.cpTable) {
-            cpMagnitude += std::abs(cp.c0) + std::abs(cp.c1) + std::abs(cp.c2) + std::abs(cp.c3);
-        }
-        if (!(cpMagnitude > 0.0)) {
-            return false;
-        }
-
-        // The search interval: where every cp polynomial is inside its fit range.
-        Scalar tLo = cfg.tempMin;
-        Scalar tHi = cfg.tempMax;
-        for (const auto& cp : cfg.cpTable) {
-            tLo = std::max(tLo, cp.minTemperature);
-            tHi = std::min(tHi, cp.maxTemperature);
-        }
-        if (!(tLo < tHi)) {
+        // an all-zero cp table (see PHFlash::solve) or an empty interval: no solution
+        Scalar tLo = 0.0, tHi = 0.0;
+        if (!searchInterval_(cfg, tLo, tHi)) {
             return false;
         }
 
@@ -157,19 +143,9 @@ struct PHFlashDerivatives {
         }
         const Scalar h0 = getValue(hSpec);
 
-        // the temperature: the caloric solution for the caloric model; the start of the iteration for the departure model, which
-        // is the guess (a previous solution, if there is one) or else the caloric temperature
         Scalar T = 0.0;
-        const bool guessInside = temperatureGuess > tLo && temperatureGuess < tHi;
-        if (cfg.model != EnthalpyModel::caloric && guessInside) {
-            T = temperatureGuess;
-        }
-        else if (!caloricTemperature_(z, h0, cfg, tLo, tHi, temperatureGuess, T)) {
-            if (cfg.model == EnthalpyModel::caloric) {
-                return false;
-            }
-            // with the departure the caloric enthalpy need not be attained, start in the middle
-            T = 0.5 * (tLo + tHi);
+        if (!startTemperature_(z, h0, cfg, tLo, tHi, temperatureGuess, T)) {
+            return false;
         }
 
         using ValueType = typename FluidState::ValueType;
@@ -240,17 +216,7 @@ struct PHFlashDerivatives {
         }
 
         const bool seeded = haveSplit || (useSeed && cfg.model == EnthalpyModel::caloric);
-        const auto flash = [&]() {
-            try {
-                PTFlash<Scalar, FluidSystem, true>::solve(fluidState, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity);
-                return true;
-            }
-            catch (const std::runtime_error&) {
-            }
-            catch (const Dune::FMatrixError&) {
-            }
-            return false;
-        };
+        const auto flash = [&]() { return tryPtFlash_(fluidState, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity); };
         if (flash()) {
             return true;
         }
@@ -331,15 +297,8 @@ struct PHFlashDerivatives {
         }
 
         Scalar T = 0.0;
-        const bool guessInside = temperatureGuess > tLo && temperatureGuess < tHi;
-        if (cfg.model != EnthalpyModel::caloric && guessInside) {
-            T = temperatureGuess;
-        }
-        else if (!caloricTemperature_(z, h0, cfg, tLo, tHi, temperatureGuess, T)) {
-            if (cfg.model == EnthalpyModel::caloric) {
-                return std::nullopt;
-            }
-            T = 0.5 * (tLo + tHi);
+        if (!startTemperature_(z, h0, cfg, tLo, tHi, temperatureGuess, T)) {
+            return std::nullopt;
         }
 
         Solution sol;
@@ -461,6 +420,64 @@ private:
         return tLo < tHi;
     }
 
+    //! The temperature the solution starts from: the caloric temperature for the caloric model (false where h0 is not attained, which
+    //! is no solution); for the departure model the guess (a previous solution, if there is one inside the interval) or else the
+    //! caloric temperature, or the middle of the interval where the caloric enthalpy is not attained (the departure may shift H).
+    static bool startTemperature_(const std::array<Scalar, numComponents>& z, const Scalar h0, const Config& cfg, const Scalar tLo,
+                                  const Scalar tHi, const Scalar temperatureGuess, Scalar& T)
+    {
+        if (cfg.model != EnthalpyModel::caloric && temperatureGuess > tLo && temperatureGuess < tHi) {
+            T = temperatureGuess;
+            return true;
+        }
+        if (caloricTemperature_(z, h0, cfg, tLo, tHi, temperatureGuess, T)) {
+            return true;
+        }
+        if (cfg.model == EnthalpyModel::caloric) {
+            return false;
+        }
+        T = 0.5 * (tLo + tHi);
+        return true;
+    }
+
+    //! The isothermal flash of the state, with the failures that mean "no solution" (a std::runtime_error or a Dune::FMatrixError)
+    //! as false; any other exception propagates.
+    template <class State>
+    static bool tryPtFlash_(State& state, const PTFlashMethod twoPhaseMethod, const Scalar ptTolerance, const unsigned eosRegionIdx,
+                            const int verbosity)
+    {
+        try {
+            PTFlash<Scalar, FluidSystem, true>::solve(state, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity);
+            return true;
+        }
+        catch (const std::runtime_error&) {
+        }
+        catch (const Dune::FMatrixError&) {
+        }
+        return false;
+    }
+
+    //! Keeps the split of a flashed state as the start of the next flash: L, and for a two-phase state the K values, which are the
+    //! ratios of the converged compositions (K() of a flashed state is the seed of the flash, not a result). haveSplit tells whether
+    //! the state has two phases. A component that is absent in both phases (z_i = 0) keeps its K.
+    template <class State>
+    static void recordSplit_(const State& state, std::array<Scalar, numComponents>& K, Scalar& L, bool& haveSplit)
+    {
+        const Scalar Lv = getValue(state.L());
+        haveSplit = Lv > 0.0 && Lv < 1.0;
+        if (!haveSplit) {
+            return;
+        }
+        L = Lv;
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            const Scalar x = getValue(state.moleFraction(FluidSystem::oilPhaseIdx, compIdx));
+            const Scalar y = getValue(state.moleFraction(FluidSystem::gasPhaseIdx, compIdx));
+            if (x > 0.0 && std::isfinite(y / x)) {
+                K[compIdx] = y / x;
+            }
+        }
+    }
+
     //! the isothermal flash at the temperature T of the pressure and composition z of the state, for the split (values only); from
     //! the seed K, L if useSeed and haveSplit, repeated cold if that fails
     template <class FluidState>
@@ -477,17 +494,7 @@ private:
             state.setMoleFraction(compIdx, InternalEval(z[compIdx]));
         }
         state.setTemperature(InternalEval(T));
-        const auto flash = [&]() {
-            try {
-                PTFlash<Scalar, FluidSystem, true>::solve(state, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity);
-                return true;
-            }
-            catch (const std::runtime_error&) {
-            }
-            catch (const Dune::FMatrixError&) {
-            }
-            return false;
-        };
+        const auto flash = [&]() { return tryPtFlash_(state, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity); };
         bool flashed = false;
         if (useSeed && haveSplit) {
             for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
@@ -505,21 +512,8 @@ private:
                 return false;
             }
         }
-        const Scalar Lv = getValue(state.L());
-        liquidFraction = Lv;
-        haveSplit = Lv > 0.0 && Lv < 1.0;
-        if (haveSplit) {
-            L = Lv;
-            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-                // K() of a flashed state is the seed of the flash, not a result: the ratios are those of the converged compositions
-                const Scalar x = getValue(state.moleFraction(FluidSystem::oilPhaseIdx, compIdx));
-                const Scalar y = getValue(state.moleFraction(FluidSystem::gasPhaseIdx, compIdx));
-                // a component that is absent in both phases (z_i = 0) keeps its K
-                if (x > 0.0 && std::isfinite(y / x)) {
-                    K[compIdx] = y / x;
-                }
-            }
-        }
+        liquidFraction = getValue(state.L());
+        recordSplit_(state, K, L, haveSplit);
         return true;
     }
 
@@ -835,14 +829,7 @@ private:
                     state.setKvalue(compIdx, InternalEval(K[compIdx]));
                 }
                 state.setLvalue(InternalEval(L));
-                try {
-                    PTFlash<Scalar, FluidSystem, true>::solve(state, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity);
-                    flashed = true;
-                }
-                catch (const std::runtime_error&) {
-                }
-                catch (const Dune::FMatrixError&) {
-                }
+                flashed = tryPtFlash_(state, twoPhaseMethod, ptTolerance, eosRegionIdx, verbosity);
             }
             if (!flashed) {
                 seedCold();
@@ -856,23 +843,10 @@ private:
             for (int v = 0; v < numComponents + 1; ++v) {
                 sensitivity[v] = H.derivative(v);
             }
-            const Scalar Lv = getValue(state.L());
             if (liquidFraction) {
-                *liquidFraction = Lv;
+                *liquidFraction = getValue(state.L());
             }
-            haveSplit = Lv > 0.0 && Lv < 1.0;
-            if (haveSplit) {
-                L = Lv;
-                for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-                    // K() of a flashed state is the seed of the flash, not a result: the ratios are those of the converged compositions
-                    const Scalar x = getValue(state.moleFraction(FluidSystem::oilPhaseIdx, compIdx));
-                    const Scalar y = getValue(state.moleFraction(FluidSystem::gasPhaseIdx, compIdx));
-                    // a component that is absent in both phases (z_i = 0) keeps its K
-                    if (x > 0.0 && std::isfinite(y / x)) {
-                        K[compIdx] = y / x;
-                    }
-                }
-            }
+            recordSplit_(state, K, L, haveSplit);
             return r;
         }
         catch (const std::runtime_error&) {
