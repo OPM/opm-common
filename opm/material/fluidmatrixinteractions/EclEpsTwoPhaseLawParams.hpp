@@ -73,14 +73,14 @@ public:
         , unscaledPoints_(unscaledPoints)
         , scaledPoints_(scaledPoints)
     {
-        EnsureFinalized::finalize();
+        finalize();
     }
 
     /*!
      * \brief Calculate all dependent quantities once the independent
      *        quantities of the parameter object have been set.
      */
-    void finalize()
+    OPM_HOST_DEVICE void finalize()
     {
 #ifndef NDEBUG
         if (config_.enableSatScaling()) {
