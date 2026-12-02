@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <optional>
 #include <map>
+#include <string>
 
 namespace Opm {
 
@@ -44,12 +45,19 @@ enum class SourceComponent {
      NONE
 };
 
+/// The name of a SourceComponent as it is written in the deck (GAS, WATER, ...).
+std::string toString(SourceComponent component);
+
+/// Sources per cell and component (keyword SOURCE). The component is stored as the name written in the deck (upper
+/// case), because the names a run accepts depend on the simulator: the SourceComponent list for black-oil runs, the
+/// component names (CNAMES) and WATER for compositional runs. The parser does not check the name; the simulator does,
+/// with parseComponent() for the black-oil list.
 class Source
 {
 public:
     struct SourceCell
     {
-        SourceComponent component{SourceComponent::NONE};
+        std::string component{"NONE"};
         double rate{};
         std::optional<double> hrate{};
         std::optional<double> temperature{};
@@ -75,16 +83,29 @@ public:
 
     static Source serializationTestObject();
 
+    /// The SourceComponent with this name (any case), nothing if it is not one of them.
+    static std::optional<SourceComponent> parseComponent(const std::string& name);
+
     auto size() const { return this->m_cells.size(); }
     auto begin() const { return this->m_cells.begin(); }
     auto end() const { return this->m_cells.end(); }
     bool operator==(const Source& other) const;
 
-    double rate(const std::array<int, 3>& ijk, SourceComponent input ) const;
-    std::optional<double> hrate(const std::array<int, 3>& ijk, SourceComponent input ) const;
+    double rate(const std::array<int, 3>& ijk, SourceComponent input) const;
+    std::optional<double> hrate(const std::array<int, 3>& ijk, SourceComponent input) const;
     std::optional<double> temperature(const std::array<int, 3>& ijk, SourceComponent input) const;
-    bool hasSource(const std::array<int, 3>& input) const;
 
+    /// The same by the name of the component (any case).
+    double rate(const std::array<int, 3>& ijk, const std::string& component) const;
+    std::optional<double> hrate(const std::array<int, 3>& ijk, const std::string& component) const;
+    std::optional<double> temperature(const std::array<int, 3>& ijk, const std::string& component) const;
+
+    bool hasSource(const std::array<int, 3>& input) const;
+    /// All items of a cell (empty if the cell has none).
+    const std::vector<SourceCell>& cell(const std::array<int, 3>& ijk) const;
+
+    /// Add a record. A record replaces the whole earlier record of the same component in the same cell (also its
+    /// HRATE and TEMP); the other components of the cell are kept.
     void updateSource(const DeckRecord& record);
     void addSourceCell(const std::array<int,3>& ijk, const SourceCell& cell);
 
@@ -95,6 +116,8 @@ public:
     }
 
 private:
+    const SourceCell* find_(const std::array<int, 3>& ijk, const std::string& component) const;
+
     std::map<std::array<int, 3>, std::vector<SourceCell>> m_cells;
 };
 

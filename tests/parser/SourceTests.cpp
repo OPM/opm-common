@@ -92,7 +92,7 @@ SOURCE
     BOOST_CHECK_EQUAL(c1->first[0], 0);
     BOOST_CHECK_EQUAL(c1->first[1], 0);
     BOOST_CHECK_EQUAL(c1->first[2], 0);
-    BOOST_CHECK(c1->second[0].component == Opm::SourceComponent::GAS);
+    BOOST_CHECK(c1->second[0].component == "GAS");
     BOOST_CHECK_EQUAL(c1->second[0].rate,
                       deck.getActiveUnitSystem().to_si("Mass/Time", 0.01));
 
@@ -111,7 +111,7 @@ SOURCE
     BOOST_CHECK_EQUAL(c21->first[0], 0);
     BOOST_CHECK_EQUAL(c21->first[1], 0);
     BOOST_CHECK_EQUAL(c21->first[2], 0);
-    BOOST_CHECK(c21->second[0].component == Opm::SourceComponent::GAS);
+    BOOST_CHECK(c21->second[0].component == "GAS");
     BOOST_CHECK_EQUAL(c21->second[0].rate,
                       deck.getActiveUnitSystem().to_si("Mass/Time", 0.00));
 
@@ -187,7 +187,7 @@ SOURCE
     BOOST_CHECK_EQUAL(prop.size(), 1U);  // num cells
     const auto& c1 = prop.begin();
     BOOST_CHECK_EQUAL(c1->second.size(), 1U);  // num entries per cell
-    BOOST_CHECK(c1->second[0].component == Opm::SourceComponent::GAS);
+    BOOST_CHECK(c1->second[0].component == "GAS");
     BOOST_CHECK_EQUAL(c1->second[0].rate,
                       deck.getActiveUnitSystem().to_si("Mass/Time", 0.01));
 
@@ -211,7 +211,7 @@ SOURCE
     BOOST_CHECK_EQUAL(prop.size(), 1U);  // num cells
     const auto& c21 = prop.begin();
     BOOST_CHECK_EQUAL(c21->second.size(), 2U);  // num entries per cell
-    BOOST_CHECK(c21->second[0].component == Opm::SourceComponent::GAS);
+    BOOST_CHECK(c21->second[0].component == "GAS");
     BOOST_CHECK_EQUAL(c21->second[0].rate,
                       deck.getActiveUnitSystem().to_si("Mass/Time", 0.01));
 

@@ -23,19 +23,19 @@
 #include <opm/input/eclipse/Schedule/Source.hpp>
 
 #include <algorithm>
+#include <cctype>
+#include <stdexcept>
 #include <string>
-#include <unordered_map>
-
-template <typename SourceCellSequence>
-auto findInSequence(SourceCellSequence&& sequence, const Opm::SourceComponent comp)
-{
-    return std::ranges::find_if(sequence,
-                                [comp](const auto& source)
-                                { return source.component == comp; });
-}
+#include <utility>
 
 namespace Opm {
 namespace {
+
+    std::string upper(std::string s)
+    {
+        std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::toupper(c); });
+        return s;
+    }
 
     std::optional<double> optionalItemValue(const DeckItem& i)
     {
@@ -46,38 +46,38 @@ namespace {
         return i.getSIDouble(0);
     }
 
-namespace fromstring {
-
-SourceComponent component(const std::string& s)
-{
-    static const auto compMap = std::unordered_map<std::string, SourceComponent>{
-        {"GAS",     SourceComponent::GAS},
-        {"MICR",    SourceComponent::MICR},
-        {"NONE",    SourceComponent::NONE},
-        {"OIL",     SourceComponent::OIL},
-        {"OXYG",    SourceComponent::OXYG},
-        {"POLYMER", SourceComponent::POLYMER},
-        {"SOLVENT", SourceComponent::SOLVENT},
-        {"UREA",    SourceComponent::UREA},
-        {"WATER",   SourceComponent::WATER},
-    };
-
-    const auto it = compMap.find(s);
-    if (it != compMap.end()) {
-        return it->second;
+    const std::vector<std::pair<std::string, SourceComponent>>& componentNames()
+    {
+        static const std::vector<std::pair<std::string, SourceComponent>> names = {
+            {"GAS",     SourceComponent::GAS},
+            {"MICR",    SourceComponent::MICR},
+            {"NONE",    SourceComponent::NONE},
+            {"OIL",     SourceComponent::OIL},
+            {"OXYG",    SourceComponent::OXYG},
+            {"POLYMER", SourceComponent::POLYMER},
+            {"SOLVENT", SourceComponent::SOLVENT},
+            {"UREA",    SourceComponent::UREA},
+            {"WATER",   SourceComponent::WATER},
+        };
+        return names;
     }
-
-    throw std::invalid_argument("Unrecognized source component: " + s);
 }
 
-}
+std::string toString(const SourceComponent component)
+{
+    for (const auto& [name, value] : componentNames()) {
+        if (value == component) {
+            return name;
+        }
+    }
+    throw std::invalid_argument("Unknown SourceComponent");
 }
 
 // SourceCell functions
 // --------------------
 using SOURCEKEY = ParserKeywords::SOURCE;
 Source::SourceCell::SourceCell(const DeckRecord& record)
-    : component(fromstring::component(record.getItem<SOURCEKEY::COMPONENT>().get<std::string>(0)))
+    : component(upper(record.getItem<SOURCEKEY::COMPONENT>().get<std::string>(0)))
     , rate(record.getItem<SOURCEKEY::RATE>().getSIDouble(0))
     , hrate(optionalItemValue(record.getItem<SOURCEKEY::HRATE>()))
     , temperature(optionalItemValue(record.getItem<SOURCEKEY::TEMP>()))
@@ -87,7 +87,7 @@ Source::SourceCell::SourceCell(const DeckRecord& record)
 Source::SourceCell Source::SourceCell::serializationTestObject()
 {
     SourceCell result;
-    result.component = SourceComponent::GAS;
+    result.component = "GAS";
     result.rate = 101.0;
     result.hrate = 201.0;
     result.temperature = 202.0;
@@ -119,7 +119,9 @@ void Source::addSourceCell(const std::array<int,3>& ijk, const SourceCell& cell)
 {
     auto [cellPos, inserted] = this->m_cells.try_emplace(ijk, std::vector { cell });
     if (! inserted) {
-        auto sourcePos = findInSequence(cellPos->second, cell.component);
+        auto sourcePos = std::ranges::find_if(cellPos->second,
+                                              [&cell](const auto& source)
+                                              { return source.component == cell.component; });
 
         if (sourcePos != cellPos->second.end()) {
             *sourcePos = cell;
@@ -144,43 +146,66 @@ bool Source::hasSource(const std::array<int, 3>& input) const
     return m_cells.find(input) != m_cells.end();
 }
 
-double Source::rate(const std::array<int, 3>& ijk, SourceComponent input) const
+std::optional<SourceComponent> Source::parseComponent(const std::string& name)
 {
-    const auto it = m_cells.find(ijk);
-    if (it != m_cells.end()) {
-        const auto it2 = findInSequence(it->second, input);
-
-        return (it2 != it->second.end()) ? it2->rate : 0.0;
+    const auto key = upper(name);
+    for (const auto& [candidate, value] : componentNames()) {
+        if (candidate == key) {
+            return value;
+        }
     }
-    else {
-        return 0.0;
-    }
+    return std::nullopt;
 }
 
-std::optional<double> Source::hrate(const std::array<int, 3>& ijk, SourceComponent input) const
+const std::vector<Source::SourceCell>& Source::cell(const std::array<int, 3>& ijk) const
 {
+    static const std::vector<SourceCell> none;
     const auto it = m_cells.find(ijk);
-    if (it != m_cells.end()) {
-        const auto it2 = findInSequence(it->second, input);
-
-        return (it2 != it->second.end()) ? it2->hrate : std::nullopt;
-    }
-    else {
-        return std::nullopt;
-    }
+    return it != m_cells.end() ? it->second : none;
 }
 
-std::optional<double> Source::temperature(const std::array<int, 3>& ijk, SourceComponent input) const
+const Source::SourceCell* Source::find_(const std::array<int, 3>& ijk, const std::string& component) const
 {
-    const auto it = m_cells.find(ijk);
-    if (it != m_cells.end()) {
-        const auto it2 = findInSequence(it->second, input);
+    const auto name = upper(component);
+    for (const auto& c : cell(ijk)) {
+        if (c.component == name) {
+            return &c;
+        }
+    }
+    return nullptr;
+}
 
-        return (it2 != it->second.end()) ? it2->temperature : std::nullopt;
-    }
-    else {
-        return std::nullopt;
-    }
+double Source::rate(const std::array<int, 3>& ijk, const std::string& component) const
+{
+    const auto* c = find_(ijk, component);
+    return c ? c->rate : 0.0;
+}
+
+std::optional<double> Source::hrate(const std::array<int, 3>& ijk, const std::string& component) const
+{
+    const auto* c = find_(ijk, component);
+    return c ? c->hrate : std::nullopt;
+}
+
+std::optional<double> Source::temperature(const std::array<int, 3>& ijk, const std::string& component) const
+{
+    const auto* c = find_(ijk, component);
+    return c ? c->temperature : std::nullopt;
+}
+
+double Source::rate(const std::array<int, 3>& ijk, const SourceComponent input) const
+{
+    return rate(ijk, toString(input));
+}
+
+std::optional<double> Source::hrate(const std::array<int, 3>& ijk, const SourceComponent input) const
+{
+    return hrate(ijk, toString(input));
+}
+
+std::optional<double> Source::temperature(const std::array<int, 3>& ijk, const SourceComponent input) const
+{
+    return temperature(ijk, toString(input));
 }
 
 bool Source::operator==(const Source& other) const

@@ -120,11 +120,10 @@ namespace {
         return UnitSystem::newMETRIC().to_si(UnitSystem::measure::transmissibility, 1.0);
     }
 
-    Schedule make_schedule(const std::string& deck_string)
+    Schedule make_schedule(const std::string& deck_string, EclipseGrid grid = EclipseGrid(10, 10, 10))
     {
         const auto deck = Parser{}.parseString(deck_string);
 
-        EclipseGrid grid(10, 10, 10);
         const TableManager table (deck);
         const FieldPropsManager fp(deck, Phases{true, true, true}, grid, table);
         const Runspec runspec (deck);
@@ -8715,6 +8714,92 @@ SOURCE
         BOOST_CHECK_EQUAL(rate23,
                       schedule.getUnits().to_si("Mass/Time", 0.01));
     }
+}
+
+BOOST_AUTO_TEST_CASE(createDeckWithSourceByName) {
+    std::string input = R"(
+START             -- 0
+19 JUN 2007 /
+
+SOLUTION
+
+SCHEDULE
+
+SOURCE
+ 1 1 1 CO2 0.01 /
+ 1 1 1 water 0.02 1.0E6 /
+  1 1 1 C1 -0.03 1* 350 /
+/
+
+DATES             -- 1
+ 10  OKT 2008 /
+/
+SOURCE
+ 1 1 1 CO2 0.05 /
+ 1 1 2 WATER 0.01 /
+/
+
+DATES             -- 2
+ 10  OKT 2009 /
+/
+SOURCE
+ 1 1 1 WATER 0.04 /
+/
+)";
+
+    const auto& schedule = make_schedule(input);
+    const auto to_si = [&schedule](double x) { return schedule.getUnits().to_si("Mass/Time", x); };
+    {
+        const auto& source = schedule[0].source();
+        BOOST_CHECK_EQUAL(source.size(), 1);
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "CO2"), to_si(0.01));
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "WATER"), to_si(0.02));
+        BOOST_CHECK(source.hrate({0,0,0}, "WATER").has_value());
+        BOOST_CHECK(!source.hrate({0,0,0}, "CO2").has_value());
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "C1"), to_si(-0.03));
+        BOOST_CHECK_CLOSE(source.temperature({0,0,0}, "C1").value(), 350.0 + 273.15, 1e-8);
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "C2"), 0.0);
+        BOOST_CHECK(!source.hasSource({0,0,1}));
+    }
+    {
+        const auto& source = schedule[1].source();
+        BOOST_CHECK_EQUAL(source.size(), 2);
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "CO2"), to_si(0.05));
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "WATER"), to_si(0.02)); // kept from the first step
+        BOOST_CHECK_EQUAL(source.rate({0,0,1}, "WATER"), to_si(0.01));
+    }
+    {
+        // a later record replaces the whole record of the component: the HRATE of the first step is not kept
+        const auto& source = schedule[2].source();
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "WATER"), to_si(0.04));
+        BOOST_CHECK(!source.hrate({0,0,0}, "WATER").has_value());
+        BOOST_CHECK_EQUAL(source.rate({0,0,0}, "CO2"), to_si(0.05)); // other components are kept
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SourceOutsideTheGrid) {
+    // the grid of make_schedule has 10 x 10 x 10 cells
+    const auto deck = [](const std::string& cell) {
+        return "START\n19 JUN 2007 /\nSOLUTION\nSCHEDULE\nSOURCE\n " + cell + " CO2 0.01 /\n/\n";
+    };
+    BOOST_CHECK_NO_THROW(make_schedule(deck("10 10 10")));
+    BOOST_CHECK_THROW(make_schedule(deck("1 1 11")), Opm::OpmInputError);
+    BOOST_CHECK_THROW(make_schedule(deck("11 1 1")), Opm::OpmInputError);
+    BOOST_CHECK_THROW(make_schedule(deck("1 1 0")), Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(SourceInInactiveCell) {
+    // a source in an inactive cell is never applied
+    std::vector<int> actnum(10 * 10 * 10, 1);
+    actnum[0] = 0;   // the cell (1, 1, 1)
+    EclipseGrid grid(10, 10, 10);
+    grid.resetACTNUM(actnum);
+    const auto deck = [](const std::string& cell) {
+        return "START\n19 JUN 2007 /\nSOLUTION\nSCHEDULE\nSOURCE\n " + cell + " CO2 0.01 /\n/\n";
+    };
+    // a warning, not an error: black-oil decks may have such a source
+    BOOST_CHECK_NO_THROW(make_schedule(deck("1 1 1"), grid));
+    BOOST_CHECK_NO_THROW(make_schedule(deck("2 1 1"), grid));
 }
 
 BOOST_AUTO_TEST_CASE(clearEvent) {
