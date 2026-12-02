@@ -90,7 +90,7 @@ public:
     };
 
     // The association term of the cubic-plus-association equation of state
-    // (CPA, CPACOMP, CPACROSS, CPABIC). It applies to every reservoir EOS
+    // (CPA, CPACOMP, CPACROSS, CPABIC) and its ions (CPAION, CPADIEL). It applies to every reservoir EOS
     // region; component indices follow CNAMES and values are in SI units.
     struct CPAProps {
         enum class SiteFractions { Exact, Explicit };
@@ -158,10 +158,53 @@ public:
             }
         };
 
+        struct Ion {
+            std::size_t index = 0;
+            int charge = 0;
+            // The Debye-Hückel diameter and the Born radius [m].
+            double diameter = 0.0;
+            double born_radius = 0.0;
+
+            bool operator==(const Ion& other) const = default;
+
+            template<class Serializer>
+            void serializeOp(Serializer& serializer)
+            {
+                serializer(index);
+                serializer(charge);
+                serializer(diameter);
+                serializer(born_radius);
+            }
+        };
+
+        // The contribution of a component to the static permittivity.
+        struct Dielectric {
+            std::size_t index = 0;
+            // Polarizability volume alpha / (4 pi eps0) [m^3] and dipole moment
+            // in vacuum [C m].
+            double polarizability_volume = 0.0;
+            double dipole_moment = 0.0;
+            // The Kirkwood g-factor, a polynomial in T / Tc of the component.
+            std::vector<double> g_factor;
+
+            bool operator==(const Dielectric& other) const = default;
+
+            template<class Serializer>
+            void serializeOp(Serializer& serializer)
+            {
+                serializer(index);
+                serializer(polarizability_volume);
+                serializer(dipole_moment);
+                serializer(g_factor);
+            }
+        };
+
         SiteFractions site_fractions = SiteFractions::Exact;
         std::vector<Component> components;
         std::vector<Cross> cross;
         std::vector<PairPolynomial> interaction_coefficients;
+        std::vector<Ion> ions;
+        std::vector<Dielectric> dielectrics;
 
         bool operator==(const CPAProps& other) const = default;
 
@@ -172,6 +215,8 @@ public:
             serializer(components);
             serializer(cross);
             serializer(interaction_coefficients);
+            serializer(ions);
+            serializer(dielectrics);
         }
     };
 

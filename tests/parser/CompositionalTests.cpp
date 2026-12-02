@@ -1869,7 +1869,8 @@ BOOST_AUTO_TEST_CASE(FactliTest)
 }
 
 
-Deck createCpaDeck(const std::string& unit_system, const std::string& eos, const std::string& cpa)
+Deck createCpaDeck(const std::string& unit_system, const std::string& eos, const std::string& cpa,
+                   const std::string& names = "'H2O' 'CO2' 'CH4'")
 {
     return Parser{}.parseString(R"(
 RUNSPEC
@@ -1891,7 +1892,7 @@ COMPS
 PROPS
 
 CNAMES
- 'H2O' 'CO2' 'CH4' /
+ )" + names + R"( /
 
 EOS
 )" + eos + R"( /
@@ -2030,6 +2031,73 @@ BOOST_AUTO_TEST_CASE(CpaTest)
                    "CPACROSS\n 'CO2' 'H2O' ELLIOTT /\n/\n");
     rejected("PR", "CPA\n/\nCPABIC\n 'CO2' 'H2O' 0.1 /\n 'H2O' 'CO2' 0.2 /\n/\n");
     rejected("PR", "CPA\n/\nCPABIC\n 'CO2' 'CO2' 0.1 /\n/\n");
+}
+
+// Ions and the static permittivity, with the Na+ and Cl- diameters of W. Xiong
+// et al., Int. J. Hydrogen Energy 179 (2025) 151656, Table 2.
+BOOST_AUTO_TEST_CASE(CpaIonTest)
+{
+    const std::string names = "'H2O' 'NA' 'CL'";
+    const std::string ions = R"(
+CPA
+/
+
+CPAION
+ 'NA' 1 3.09 2.395 /
+ 'CL' -1 2.65 1.425 /
+/
+
+CPADIEL
+ 'H2O' 1.4497 1.855 3.185 -0.92 /
+/
+)";
+    {
+        constexpr double tolerance = 1.e-10;
+        const Deck deck = createCpaDeck("METRIC", "PR", ions, names);
+        const Runspec runspec{deck};
+        const CompositionalConfig config{deck, runspec};
+        BOOST_REQUIRE(config.cpaProps().has_value());
+        const auto& cpa = *config.cpaProps();
+
+        BOOST_REQUIRE_EQUAL(cpa.ions.size(), 2U);
+        BOOST_CHECK_EQUAL(cpa.ions[0].index, 1U);
+        BOOST_CHECK_EQUAL(cpa.ions[0].charge, 1);
+        BOOST_CHECK_CLOSE(cpa.ions[0].diameter, 3.09e-10, tolerance);
+        BOOST_CHECK_CLOSE(cpa.ions[0].born_radius, 2.395e-10, tolerance);
+        BOOST_CHECK_EQUAL(cpa.ions[1].index, 2U);
+        BOOST_CHECK_EQUAL(cpa.ions[1].charge, -1);
+        BOOST_CHECK_CLOSE(cpa.ions[1].diameter, 2.65e-10, tolerance);
+        BOOST_CHECK_CLOSE(cpa.ions[1].born_radius, 1.425e-10, tolerance);
+
+        // A^3 and 1e-21 / c C m.
+        BOOST_REQUIRE_EQUAL(cpa.dielectrics.size(), 1U);
+        const auto& water = cpa.dielectrics[0];
+        BOOST_CHECK_EQUAL(water.index, 0U);
+        BOOST_CHECK_CLOSE(water.polarizability_volume, 1.4497e-30, 1e-8);
+        BOOST_CHECK_CLOSE(water.dipole_moment, 1.855 * 3.33564095198152e-30, 1e-8);
+        check_vectors_close(water.g_factor, {3.185, -0.92}, tolerance);
+    }
+
+    const auto rejected = [&names](const std::string& cpa) {
+        const Deck deck = createCpaDeck("METRIC", "PR", cpa, names);
+        const Runspec runspec{deck};
+        const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
+        BOOST_CHECK_THROW(construct(), OpmInputError);
+    };
+
+    // The electrostatic keywords need CPA, and ions need CPADIEL.
+    const std::string water = "CPADIEL\n 'H2O' 1.4497 1.855 3.185 -0.92 /\n/\n";
+    rejected("CPAION\n 'NA' 1 3.09 2.395 /\n/\n" + water);
+    rejected(water);
+    rejected("CPA\n/\nCPAION\n 'NA' 1 3.09 2.395 /\n 'CL' -1 2.65 1.425 /\n/\n");
+    rejected("CPA\n/\nCPAION\n 'NA' 0 3.09 2.395 /\n/\n" + water);
+    rejected("CPA\n/\nCPAION\n 'NA' 1 -3.09 2.395 /\n/\n" + water);
+    rejected("CPA\n/\nCPAION\n 'NA' 1 3.09 0.0 /\n/\n" + water);
+    rejected("CPA\n/\nCPAION\n 'NA' 1 3.09 2.395 /\n 'NA' 1 3.09 2.395 /\n/\n" + water);
+    rejected("CPA\n/\nCPAION\n 'K' 1 2.74 2.22 /\n/\n" + water);
+    rejected("CPA\n/\nCPADIEL\n 'H2O' 1.4497 1.855 /\n/\n");
+    rejected("CPA\n/\nCPADIEL\n 'H2O' -1.4497 /\n/\n");
+    rejected("CPA\n/\nCPADIEL\n 'H2O' 1.4497 /\n 'H2O' 1.4497 /\n/\n");
 }
 
 }
