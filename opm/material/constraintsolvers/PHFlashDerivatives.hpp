@@ -406,43 +406,6 @@ struct PHFlashDerivatives {
         return h;
     }
 
-    /*!
-     * \brief The molar enthalpy H [J/mol] of the mixture of the mole fractions z at the temperature T and the pressure of the state
-     *        (the isothermal flash at T, under the model of cfg) and its sensitivities: sensitivity = {dH/dp, dH/dT, dH/dz_0, ...,
-     *        dH/dz_{n-2}} (the last mole fraction follows from the sum). The split of a two-phase result is returned in K and L
-     *        (haveSplit), the seed of the flash if useSeed and haveSplit are set. Nothing where the flash fails. This is what the Newton
-     *        iteration of solve() evaluates at every temperature; PHFlashAqueous adds an aqueous phase to it.
-     */
-    template <class FluidState>
-    static std::optional<Scalar> enthalpyAt(const FluidState& fluidState, const Scalar T, const std::array<Scalar, numComponents>& z,
-                                            const Config& cfg, const PTFlashMethod twoPhaseMethod, const Scalar ptTolerance,
-                                            const unsigned eosRegionIdx, const bool useSeed, std::array<Scalar, numComponents>& K,
-                                            Scalar& L, bool& haveSplit, std::array<Scalar, numComponents + 2>& sensitivity,
-                                            const int verbosity = 0, Scalar* liquidFraction = nullptr)
-    {
-        return evaluate_(fluidState, T, z, Scalar(0), cfg, twoPhaseMethod, ptTolerance, eosRegionIdx, useSeed, K, L, haveSplit,
-                         sensitivity, verbosity, liquidFraction);
-    }
-
-    /*!
-     * \brief The split of the mixture of the mole fractions z at the temperature T and the pressure of the state (values only): the liquid
-     *        fraction (1 liquid, 0 gas, in between two phases) in liquidFraction, and K and L, haveSplit for a two-phase result. The seed
-     *        of the flash is K and L if useSeed and haveSplit are set. False where the flash fails.
-     */
-    template <class FluidState>
-    static bool isothermalSplit(const FluidState& fluidState, const Scalar T, const std::array<Scalar, numComponents>& z,
-                                const PTFlashMethod twoPhaseMethod, const Scalar ptTolerance, const unsigned eosRegionIdx,
-                                const bool useSeed, std::array<Scalar, numComponents>& K, Scalar& L, bool& haveSplit,
-                                Scalar& liquidFraction, const int verbosity = 0)
-    {
-        return flashSplit_(fluidState, T, z, twoPhaseMethod, ptTolerance, eosRegionIdx, useSeed, K, L, haveSplit, liquidFraction,
-                           verbosity);
-    }
-
-    //! the phase index (oil: the liquid root, gas: the vapour root) of the cubic root of lower Gibbs energy of a single phase of composition w
-    static unsigned stableRootPhase(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w, const unsigned eosRegionIdx)
-    { return stableRoot_(T, p, w, eosRegionIdx); }
-
 private:
     // the internal state of the Newton iteration: the AD variables are p (slot 0), T (slot 1) and z_0 .. z_{n-2}
     using InternalEval = DenseAd::Evaluation<Scalar, numComponents + 1>;
