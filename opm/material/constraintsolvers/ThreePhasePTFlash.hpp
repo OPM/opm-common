@@ -128,27 +128,46 @@ public:
     {
     }
 
+    //! A split with the derivatives of its phase fractions and compositions.
+    template <class Evaluation>
+    struct Split
+    {
+        Result result;
+        std::array<Evaluation, numPhases> fractions {};
+        std::array<std::array<Evaluation, numComponents>, numPhases> compositions {};
+    };
+
     /*!
      * \brief The stable split of a feed at temperature \p T [K] and pressure
      *        \p p [Pa].
      *
+     * \param start The split of a nearby feed, such as the previous one of the
+     *        same cell. With two or more phases it starts the iterations, and
+     *        the stability tests then only look for the phases it lacks.
+     *
      * \throws NumericalProblem when the first split does not converge, or
      *         when three phases without an aqueous one are found.
      */
-    Result solve(const Scalar T, const Scalar p, const ComponentVector& feed) const
+    Result solve(const Scalar T,
+                 const Scalar p,
+                 const ComponentVector& feed,
+                 const Result* start = nullptr) const
     {
         const Conditions c = conditions_(T, p, feed);
         Phases phases;
-        if (c.hasIons) {
-            phases = split_(c, ionSplitStart_(c));
-        } else {
-            Phases single {phase_(c, c.z, 1.0, false)};
-            const auto trial = unstableTrial_(c, single);
-            if (!trial) {
-                return result_(c, single);
+        if (start != nullptr) {
+            try {
+                phases = warmSplit_(c, *start);
+            } catch (const NumericalProblem&) {
+                phases.clear();
             }
-            single.push_back(phase_(c, *trial, 0.0, false));
-            phases = split_(c, std::move(single));
+        }
+        if (phases.empty()) {
+            if (c.hasIons) {
+                phases = split_(c, ionSplitStart_(c));
+            } else {
+                phases = {phase_(c, c.z, 1.0, false)};
+            }
         }
         while (static_cast<int>(phases.size()) < numPhases) {
             const auto trial = unstableTrial_(c, phases);
@@ -158,21 +177,77 @@ public:
             // The search ends when a split does not gain the trial phase,
             // which happens when the fugacities are not the gradient of a
             // Gibbs energy, as with explicit site fractions. A split that
-            // does not converge leaves the split before it.
+            // does not converge leaves the split before it, unless that is
+            // the unstable feed.
             Phases larger = phases;
             larger.push_back(phase_(c, *trial, 0.0, false));
             try {
                 larger = split_(c, std::move(larger));
             } catch (const NumericalProblem&) {
+                if (phases.size() == 1) {
+                    throw;
+                }
                 break;
             }
-            if (larger.size() <= phases.size()) {
-                phases = std::move(larger);
-                break;
-            }
+            const bool gained = larger.size() > phases.size();
             phases = std::move(larger);
+            if (!gained) {
+                break;
+            }
         }
         return result_(c, phases);
+    }
+
+    /*!
+     * \brief The stable split of a feed whose pressure and mole fractions
+     *        carry derivatives.
+     *
+     * The phase fractions and compositions take their derivatives from the
+     * conditions of equilibrium, equal fugacities and the material balance,
+     * differentiated at the split. A phase that is not present has a zero
+     * fraction and composition.
+     *
+     * \copydetails solve(const Scalar, const Scalar, const ComponentVector&, const Result*)
+     */
+    template <class Evaluation>
+    Split<Evaluation> solve(const Scalar T,
+                            const Evaluation& p,
+                            const std::array<Evaluation, numComponents>& feed,
+                            const Result* start = nullptr) const
+    {
+        ComponentVector z {};
+        Scalar total = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            z[i] = getValue(feed[i]);
+            total += z[i];
+        }
+        Split<Evaluation> split;
+        split.result = solve(T, getValue(p), z, start);
+        const auto d = sensitivities_(conditions_(T, getValue(p), z), split.result);
+
+        // The derivatives are those in the mole numbers of the feed, whose
+        // total scales them.
+        const auto chain = [&](const Scalar value, const Parameters& derivatives) {
+            Evaluation result = derivatives[0] * p;
+            for (int k = 0; k < numComponents; ++k) {
+                result += derivatives[k + 1] / total * feed[k];
+            }
+            result.setValue(value);
+            return result;
+        };
+        for (int j = 0; j < numPhases; ++j) {
+            if (!split.result.present[j]) {
+                split.fractions[j] = 0.0;
+                split.compositions[j].fill(0.0);
+                continue;
+            }
+            split.fractions[j] = chain(split.result.fractions[j], d.fractions[j]);
+            for (int i = 0; i < numComponents; ++i) {
+                split.compositions[j][i]
+                    = chain(split.result.compositions[j][i], d.compositions[j][i]);
+            }
+        }
+        return split;
     }
 
 private:
@@ -219,6 +294,16 @@ private:
         std::array<ComponentVector, numComponents> derivatives {};
         ComponentVector lnPhi {};
         Scalar molarVolume {};
+    };
+
+    //! Derivatives with respect to the pressure, then the mole number of each
+    //! component of the feed.
+    using Parameters = std::array<Scalar, numComponents + 1>;
+
+    struct Sensitivities
+    {
+        std::array<Parameters, numPhases> fractions {};
+        std::array<std::array<Parameters, numComponents>, numPhases> compositions {};
     };
 
     Conditions conditions_(const Scalar T, const Scalar p, const ComponentVector& feed) const
@@ -315,6 +400,34 @@ private:
         normalise_(aqueous);
         normalise_(other);
         return {phase_(c, aqueous, 0.5, true), phase_(c, other, 0.5, false)};
+    }
+
+    //! The split from the phases of a start that has two or more, or none when
+    //! it has fewer or lacks the aqueous phase that the ions of the feed need.
+    Phases warmSplit_(const Conditions& c, const Result& start) const
+    {
+        if (start.numPresent() < 2 || (c.hasIons && !start.present[aqueousPhaseIdx])) {
+            return {};
+        }
+        Phases phases;
+        for (int slot = 0; slot < numPhases; ++slot) {
+            if (!start.present[slot]) {
+                continue;
+            }
+            const bool holdsIons = c.hasIons && slot == aqueousPhaseIdx;
+            ComponentVector x {};
+            for (int i = 0; i < numComponents; ++i) {
+                if (c.shared[i]) {
+                    // A component new to the feed starts as a trace.
+                    x[i] = std::max(start.compositions[slot][i], Scalar {1e-30});
+                } else if (holdsIons && c.z[i] > 0.0) {
+                    x[i] = start.compositions[slot][i] > 0.0 ? start.compositions[slot][i] : c.z[i];
+                }
+            }
+            normalise_(x);
+            phases.push_back(phase_(c, x, start.fractions[slot], holdsIons));
+        }
+        return split_(c, std::move(phases));
     }
 
     static int referencePhase_(const Phases& phases)
@@ -646,6 +759,168 @@ private:
         return result;
     }
 
+    //! The logarithms of the fugacities over the pressure, and their
+    //! derivatives with respect to the mole numbers of the phase and then the
+    //! pressure.
+    std::array<Parameters, numComponents> fugacityDerivatives_(const Conditions& c,
+                                                               const ComponentVector& moles) const
+    {
+        using Eval = DenseAd::Evaluation<Scalar, numComponents + 1>;
+        std::array<Eval, numComponents> x;
+        Eval total = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            x[i] = Eval::createVariable(moles[i], i);
+            total += x[i];
+        }
+        for (auto& xi : x) {
+            xi /= total;
+        }
+        const auto properties
+            = eos_.phaseProperties(Eval(c.T), Eval::createVariable(c.p, numComponents), x);
+        std::array<Parameters, numComponents> derivatives {};
+        for (int i = 0; i < numComponents; ++i) {
+            if (moles[i] > 0.0) {
+                const Eval lnf = log(x[i]) + properties.lnFugacityCoefficients[i];
+                for (int k = 0; k <= numComponents; ++k) {
+                    derivatives[i][k] = lnf.derivative(k);
+                }
+            }
+        }
+        return derivatives;
+    }
+
+    /*!
+     * \brief The derivatives of the phase fractions and compositions of a
+     *        split with respect to the pressure and the feed.
+     *
+     * The mole numbers \f$n_{ij}\f$ of the components shared between the
+     * phases satisfy equal fugacities, \f$\ln f_{ij} = \ln f_{ir}\f$ for every
+     * phase j other than a reference r, and \f$\sum_j n_{ij} = z_i\f$; the
+     * aqueous phase holds the ions, \f$n_{ij} = z_i\f$. Differentiating these
+     * in the logarithms of the mole numbers gives a linear system for each
+     * parameter.
+     */
+    Sensitivities sensitivities_(const Conditions& c, const Result& result) const
+    {
+        constexpr int numParameters = numComponents + 1;
+        std::vector<int> slots;
+        for (int j = 0; j < numPhases; ++j) {
+            if (result.present[j]) {
+                slots.push_back(j);
+            }
+        }
+        const int m = static_cast<int>(slots.size());
+        std::vector<ComponentVector> moles(m);
+        std::vector<std::array<Parameters, numComponents>> dn(m);
+        int ionPhase = -1;
+        for (int a = 0; a < m; ++a) {
+            for (int i = 0; i < numComponents; ++i) {
+                moles[a][i] = result.fractions[slots[a]] * result.compositions[slots[a]][i];
+            }
+            if (c.hasIons && slots[a] == aqueousPhaseIdx) {
+                ionPhase = a;
+            }
+        }
+        for (int i = 0; i < numComponents; ++i) {
+            if (c.z[i] > 0.0 && !c.shared[i]) {
+                moles[ionPhase][i] = c.z[i];
+                dn[ionPhase][i][1 + i] = 1.0;
+            }
+        }
+
+        if (m == 1) {
+            for (int i = 0; i < numComponents; ++i) {
+                if (c.shared[i]) {
+                    dn[0][i][1 + i] = 1.0;
+                }
+            }
+        } else {
+            std::vector<int> shared;
+            for (int i = 0; i < numComponents; ++i) {
+                if (c.shared[i]) {
+                    shared.push_back(i);
+                }
+            }
+            const int s = static_cast<int>(shared.size());
+            const int size = s * m;
+            std::vector<std::array<Parameters, numComponents>> f(m);
+            for (int a = 0; a < m; ++a) {
+                f[a] = fugacityDerivatives_(c, moles[a]);
+            }
+            // The unknown a * s + b is the logarithm of the mole number of
+            // component shared[b] in phase a; phase 0 is the reference.
+            std::vector<Scalar> J(size * size, 0.0);
+            std::vector<Scalar> rhs(size * numParameters, 0.0);
+            int row = 0;
+            for (int b = 0; b < s; ++b) {
+                const int i = shared[b];
+                for (int a = 1; a < m; ++a, ++row) {
+                    for (int bb = 0; bb < s; ++bb) {
+                        const int k = shared[bb];
+                        J[row * size + a * s + bb] += f[a][i][k] * moles[a][k];
+                        J[row * size + bb] -= f[0][i][k] * moles[0][k];
+                    }
+                    rhs[row * numParameters] = f[0][i][numComponents] - f[a][i][numComponents];
+                    for (int k = 0; k < numComponents; ++k) {
+                        if (c.z[k] > 0.0 && !c.shared[k]) {
+                            rhs[row * numParameters + 1 + k] = (ionPhase == 0 ? f[0][i][k] : 0.0)
+                                - (ionPhase == a ? f[a][i][k] : 0.0);
+                        }
+                    }
+                }
+            }
+            for (int b = 0; b < s; ++b, ++row) {
+                const int i = shared[b];
+                for (int a = 0; a < m; ++a) {
+                    J[row * size + a * s + b] = moles[a][i];
+                }
+                rhs[row * numParameters + 1 + i] = 1.0;
+            }
+            if (!solveLinear_(J, rhs, numParameters)) {
+                OPM_THROW_NOLOG(NumericalProblem,
+                                fmt::format("Three-phase flash: singular conditions of "
+                                            "equilibrium at T = {} K and p = {} Pa.",
+                                            c.T,
+                                            c.p));
+            }
+            for (int a = 0; a < m; ++a) {
+                for (int b = 0; b < s; ++b) {
+                    const int i = shared[b];
+                    for (int q = 0; q < numParameters; ++q) {
+                        dn[a][i][q] = moles[a][i] * rhs[(a * s + b) * numParameters + q];
+                    }
+                }
+            }
+        }
+
+        // The fractions of the phases are those of the total moles.
+        Scalar total = 0.0;
+        for (const Scalar zi : c.z) {
+            total += zi;
+        }
+        Sensitivities d;
+        for (int a = 0; a < m; ++a) {
+            Scalar phaseMoles = 0.0;
+            Parameters dPhaseMoles {};
+            for (int i = 0; i < numComponents; ++i) {
+                phaseMoles += moles[a][i];
+                for (int q = 0; q < numParameters; ++q) {
+                    dPhaseMoles[q] += dn[a][i][q];
+                }
+            }
+            const int slot = slots[a];
+            for (int q = 0; q < numParameters; ++q) {
+                const Scalar dTotal = q > 0 ? 1.0 : 0.0;
+                d.fractions[slot][q] = (dPhaseMoles[q] - phaseMoles / total * dTotal) / total;
+                for (int i = 0; i < numComponents; ++i) {
+                    d.compositions[slot][i][q]
+                        = (dn[a][i][q] - moles[a][i] / phaseMoles * dPhaseMoles[q]) / phaseMoles;
+                }
+            }
+        }
+        return d;
+    }
+
     /*!
      * \brief Newton's method on the Gibbs energy, with the logarithms of the
      *        mole numbers as unknowns.
@@ -924,10 +1199,11 @@ private:
         }
     }
 
-    //! Solve A x = b in place by Gaussian elimination with partial pivoting.
-    static bool solveLinear_(std::vector<Scalar>& A, std::vector<Scalar>& b)
+    //! Solve A X = B in place by Gaussian elimination with partial pivoting,
+    //! for the \p columns columns of B, stored by rows.
+    static bool solveLinear_(std::vector<Scalar>& A, std::vector<Scalar>& B, const int columns = 1)
     {
-        const int n = static_cast<int>(b.size());
+        const int n = static_cast<int>(B.size()) / columns;
         for (int col = 0; col < n; ++col) {
             int pivot = col;
             for (int row = col + 1; row < n; ++row) {
@@ -942,23 +1218,29 @@ private:
                 for (int k = 0; k < n; ++k) {
                     std::swap(A[col * n + k], A[pivot * n + k]);
                 }
-                std::swap(b[col], b[pivot]);
+                for (int q = 0; q < columns; ++q) {
+                    std::swap(B[col * columns + q], B[pivot * columns + q]);
+                }
             }
             for (int row = col + 1; row < n; ++row) {
                 const Scalar factor = A[row * n + col] / A[col * n + col];
                 for (int k = col; k < n; ++k) {
                     A[row * n + k] -= factor * A[col * n + k];
                 }
-                b[row] -= factor * b[col];
+                for (int q = 0; q < columns; ++q) {
+                    B[row * columns + q] -= factor * B[col * columns + q];
+                }
             }
         }
         for (int row = n - 1; row >= 0; --row) {
-            for (int k = row + 1; k < n; ++k) {
-                b[row] -= A[row * n + k] * b[k];
+            for (int q = 0; q < columns; ++q) {
+                for (int k = row + 1; k < n; ++k) {
+                    B[row * columns + q] -= A[row * n + k] * B[k * columns + q];
+                }
+                B[row * columns + q] /= A[row * n + row];
             }
-            b[row] /= A[row * n + row];
         }
-        return std::all_of(b.begin(), b.end(), [](const Scalar v) { return std::isfinite(v); });
+        return std::all_of(B.begin(), B.end(), [](const Scalar v) { return std::isfinite(v); });
     }
 
     //! Trial compositions from Wilson's ratios on the feed, and one rich in
