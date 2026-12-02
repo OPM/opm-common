@@ -86,6 +86,7 @@
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
+#include <opm/material/eos/CubicEOSParams.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
 #include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
@@ -667,37 +668,6 @@ private:
         return d;
     }
 
-    //! T d ln(A_i) / dT of the attraction parameter of component i at fixed pressure: A_i is proportional to Omega_a(T) / T^2
-    template <class Eval>
-    static Eval attractionLogSlope_(const Eval& T, const int compIdx, const unsigned eosRegionIdx)
-    {
-        const auto eosType = FluidSystem::eosType(eosRegionIdx);
-        using EOSType = CompositionalConfig::EOSType;
-        if (eosType == EOSType::RK) {
-            return Eval(-2.5);   // Omega_a ~ 1/sqrt(T)
-        }
-        const Scalar Tc = FluidSystem::criticalTemperature(compIdx, eosRegionIdx);
-        const Scalar omega = FluidSystem::acentricFactor(compIdx, eosRegionIdx);
-        Scalar f = 0.0;
-        switch (eosType) {
-        case EOSType::PR:
-            f = 0.37464 + omega * (1.54226 + omega * (-0.26992));
-            break;
-        case EOSType::PRCORR:
-            f = omega <= 0.49 ? 0.37464 + omega * (1.54226 + omega * (-0.26992))
-                              : 0.379642 + omega * (1.48503 + omega * (-0.164423 + omega * 0.016666));
-            break;
-        case EOSType::SRK:
-            f = 0.48 + omega * (1.574 + omega * (-0.176));
-            break;
-        default:
-            throw std::runtime_error("PHFlashDerivatives: EOS type not implemented");
-        }
-        const Eval sqrtTr = sqrt(T / Tc);
-        const Eval u = 1.0 + f * (1.0 - sqrtTr);
-        return -f * sqrtTr / u - 2.0;
-    }
-
     //! the residual enthalpy in AD arithmetic of T, p and w (see residualEnthalpyPartials)
     template <class Eval>
     static Eval residualEnthalpyAd_(const Eval& T, const Eval& p, const std::array<Eval, numComponents>& w, const unsigned rootIdx,
@@ -724,7 +694,8 @@ private:
         // T dA/dT at fixed (p, w), with the mole fractions limited to [0, 1] as in the mixing rule of the cache
         std::array<Eval, numComponents> slope{};
         for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            slope[compIdx] = attractionLogSlope_(T, compIdx, eosRegionIdx);
+            slope[compIdx] = CubicEOSParams<Scalar, FluidSystem, FluidSystem::oilPhaseIdx>::attractionLogSlope(
+                T, compIdx, eosRegionIdx);
         }
         Eval TdAdT = 0.0;
         for (int i = 0; i < numComponents; ++i) {

@@ -45,11 +45,27 @@ public:
         return 0.4274802;
     }
 
+    //! The correlation of the acentric factor in the temperature dependence of \f$\Omega_a\f$.
+    static Scalar fOmega(Scalar omega)
+    {
+        return 0.48 + omega * (1.574 + omega * (-0.176));
+    }
+
+    //! \f$T \, d \ln \Omega_a / dT\f$ of calcOmegaA(), in the arithmetic of the temperature (an AD evaluation carries
+    //! the derivatives of the temperature).
+    template <class Eval>
+    static Eval calcOmegaALogSlope(const Eval& temperature, unsigned compIdx, unsigned eosRegionIdx)
+    {
+        const Eval sqrtTr = sqrt(temperature / FluidSystem::criticalTemperature(compIdx, eosRegionIdx));
+        const Scalar f_omega = fOmega(FluidSystem::acentricFactor(compIdx, eosRegionIdx));
+        return -f_omega * sqrtTr / (1.0 + f_omega * (1.0 - sqrtTr));
+    }
+
     static Scalar calcOmegaA(Scalar temperature, unsigned compIdx, unsigned eosRegionIdx)
     {
         Scalar Tr = temperature / FluidSystem::criticalTemperature(compIdx, eosRegionIdx);
         Scalar omega = FluidSystem::acentricFactor(compIdx, eosRegionIdx);
-        Scalar f_omega = 0.48 + omega * (1.574 + omega * (-0.176));
+        Scalar f_omega = fOmega(omega);
         Valgrind::CheckDefined(f_omega);
 
         Scalar tmp = 1 + f_omega*(1 - sqrt(Tr));
