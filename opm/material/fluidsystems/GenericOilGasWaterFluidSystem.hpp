@@ -522,6 +522,21 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         }
 
         /*!
+         * \brief Whether a component stays in the liquid phase: the ions of
+         *        the cubic-plus-association equation of state.
+         *
+         * \copydetails Doxygen::compIdxParam
+         */
+        static bool isNonVolatile(unsigned compIdx)
+        {
+            if (eos_regions_.empty()) {
+                return false;
+            }
+            const auto* eos = eos_regions_.front().cpa();
+            return eos != nullptr && eos->isIon(compIdx);
+        }
+
+        /*!
          * \brief Use the cubic-plus-association equation of state in a fluid
          *        system set up without a deck.
          *
@@ -867,6 +882,14 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             for (const auto& bic : props.interaction_coefficients) {
                 eos.setBinaryInteraction(bic.first, bic.second,
                                          polynomial(bic.first, bic.coefficients));
+            }
+
+            for (const auto& ion : props.ions) {
+                eos.setIon(ion.index, {ion.charge, ion.diameter, ion.born_radius});
+            }
+            for (const auto& d : props.dielectrics) {
+                eos.setDielectric(d.index, {d.polarizability_volume, d.dipole_moment,
+                                            polynomial(d.index, d.g_factor)});
             }
 
             eos.checkSiteFractionSolver();

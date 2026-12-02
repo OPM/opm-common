@@ -43,6 +43,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numbers>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -92,6 +93,31 @@ namespace Opm
  * (SiteFractionSolver::ExplicitSolvation). The ePR-CPA parameters of
  * W. Xiong et al., Int. J. Hydrogen Energy 179 (2025) 151656 for water and
  * gases were fitted with that approximation.
+ *
+ * Ions add the Debye-Hückel and Born terms of the ePR-CPA (DH + Born) model of
+ * W. Xiong et al., Int. J. Hydrogen Energy 179 (2025) 151656, eqs. 15-21, to
+ * the residual Helmholtz energy,
+ *
+ * \f[ A^{DH} = -\frac{k_B T V}{4\pi} \sum_i \frac{n_i z_i^2}{\sum_j n_j z_j^2} \chi_i,
+ *     \qquad \chi_i = \frac{\ln(1 + \kappa\sigma_i) - \kappa\sigma_i
+ *         + (\kappa\sigma_i)^2 / 2}{\sigma_i^3},
+ *     \qquad \kappa^2 = \frac{e^2 N_A \sum_i n_i z_i^2}{k_B T \varepsilon_0 \varepsilon_r V}, \f]
+ * \f[ A^{Born} = \frac{N_A e^2}{8 \pi \varepsilon_0} \sum_i \frac{n_i z_i^2}{r_i}
+ *     \left(\frac{1}{\varepsilon_r} - 1\right), \f]
+ *
+ * with the charge \f$z_i\f$, the diameter \f$\sigma_i\f$ and the Born
+ * radius \f$r_i\f$ of an ion. The static permittivity follows from the
+ * polarizability volumes \f$\alpha_i\f$, dipole moments \f$\mu_i\f$ and
+ * g-factors \f$g_i(T)\f$ of the components,
+ *
+ * \f[ \frac{(2\varepsilon_r + \varepsilon_\infty)(\varepsilon_r - \varepsilon_\infty)}
+ *           {\varepsilon_r (\varepsilon_\infty + 2)^2}
+ *     = \frac{N_A}{9 \varepsilon_0 k_B T V} \sum_i n_i g_i \mu_i^2, \qquad
+ *     \frac{\varepsilon_\infty - 1}{\varepsilon_\infty + 2}
+ *     = \frac{4 \pi N_A}{3 V} \sum_i n_i \alpha_i. \f]
+ *
+ * The pressure and the fugacity coefficients take these terms from
+ * derivatives of the Helmholtz energy by automatic differentiation.
  *
  * The molar volume of a phase is the root of the pressure equation with the
  * lower Gibbs energy. The volume and
@@ -202,6 +228,31 @@ public:
         TemperaturePolynomial factor {};
     };
 
+    /*!
+     * \brief The charge and size of an ion.
+     */
+    struct IonParams
+    {
+        int charge {};
+        //! Debye-Hückel diameter \f$\sigma_i\f$ [m]
+        Scalar diameter {};
+        //! Born radius \f$r_i\f$ [m]
+        Scalar bornRadius {};
+    };
+
+    /*!
+     * \brief The contribution of a component to the static permittivity.
+     */
+    struct DielectricParams
+    {
+        //! Polarizability volume \f$\alpha_i\f$ [m^3]
+        Scalar polarizabilityVolume {};
+        //! Dipole moment in vacuum \f$\mu_i\f$ [C m]
+        Scalar dipoleMoment {};
+        //! Kirkwood g-factor \f$g_i(T)\f$ [-]
+        TemperaturePolynomial gFactor {};
+    };
+
     template <class Evaluation>
     struct PhaseProperties
     {
@@ -275,6 +326,97 @@ public:
     {
         cross_.at(i).at(j) = rule;
         cross_.at(j).at(i) = rule;
+    }
+
+    void setIon(const unsigned compIdx, const IonParams& params)
+    {
+        if (params.charge == 0 || !(params.diameter > 0.0) || !(params.bornRadius > 0.0)) {
+            throw std::invalid_argument(
+                fmt::format("Invalid ion: component {}, charge {}, diameter {} m, "
+                            "Born radius {} m.",
+                            compIdx,
+                            params.charge,
+                            params.diameter,
+                            params.bornRadius));
+        }
+        ions_.at(compIdx) = params;
+        numIons_ = static_cast<int>(
+            std::ranges::count_if(ions_, [](const auto& ion) { return ion.charge != 0; }));
+    }
+
+    bool isIon(const unsigned compIdx) const
+    {
+        return ions_.at(compIdx).charge != 0;
+    }
+
+    void setDielectric(const unsigned compIdx, const DielectricParams& params)
+    {
+        // In double: the square of the dipole moment underflows in float.
+        constexpr double Na = Constants<double>::Na;
+        const double mu = params.dipoleMoment;
+        dielectric_.at(compIdx) = {
+            static_cast<Scalar>(4.0 * std::numbers::pi * Na * params.polarizabilityVolume / 3.0),
+            static_cast<Scalar>(Na * mu * mu / (9.0 * vacuumPermittivity_ * Constants<double>::kb)),
+            params.gFactor};
+    }
+
+    /*!
+     * \brief The static permittivity \f$\varepsilon_r\f$ [-] at the molar
+     *        volume \p v.
+     */
+    template <class Evaluation, class Composition>
+    Evaluation
+    staticPermittivity(const Evaluation& T, const Evaluation& v, const Composition& x) const
+    {
+        ComponentVector<Evaluation> n;
+        for (int i = 0; i < numComponents; ++i) {
+            n[i] = x[i];
+        }
+        return staticPermittivity_(T, v, n);
+    }
+
+    /*!
+     * \brief The Debye-Hückel and Born Helmholtz energy over \f$RT\f$ [mol]
+     *        of the mole numbers \p n [mol] in the volume \p V [m^3].
+     */
+    template <class Evaluation>
+    Evaluation electrostaticHelmholtz(const Evaluation& T,
+                                      const Evaluation& V,
+                                      const std::array<Evaluation, numComponents>& n) const
+    {
+        const Evaluation epsilon = staticPermittivity_(T, V, n);
+        Evaluation chargeSum = 0.0;
+        Evaluation bornSum = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            const auto& ion = ions_[i];
+            if (ion.charge != 0) {
+                const Scalar z2 = ion.charge * ion.charge;
+                chargeSum += n[i] * z2;
+                bornSum += n[i] * (z2 / ion.bornRadius);
+            }
+        }
+        constexpr Scalar Na = Constants<Scalar>::Na;
+        constexpr Scalar e2 = elementaryCharge_ * elementaryCharge_;
+        constexpr Scalar pi = std::numbers::pi_v<Scalar>;
+        Evaluation A
+            = Na * e2 / (8.0 * pi * vacuumPermittivity_ * R) / T * bornSum * (1.0 / epsilon - 1.0);
+        // The Debye-Hückel term and its first derivatives vanish without ions.
+        if (scalarValue(chargeSum) > 0.0) {
+            const Evaluation kappa
+                = sqrt(e2 * Na * chargeSum
+                       / (Constants<Scalar>::kb * vacuumPermittivity_ * T * epsilon * V));
+            Evaluation chiSum = 0.0;
+            for (int i = 0; i < numComponents; ++i) {
+                const auto& ion = ions_[i];
+                if (ion.charge != 0) {
+                    const Scalar sigma = ion.diameter;
+                    chiSum += n[i] * (ion.charge * ion.charge / (sigma * sigma * sigma))
+                        * debyeHuckelSum_(kappa * sigma);
+                }
+            }
+            A -= V * chiSum / (4.0 * pi * Na * chargeSum);
+        }
+        return A;
     }
 
     /*!
@@ -390,6 +532,20 @@ private:
         = std::max(Scalar(1e-14), 16 * std::numeric_limits<Scalar>::epsilon());
 
     static constexpr Scalar R = Constants<Scalar>::R;
+    //! [C]
+    static constexpr Scalar elementaryCharge_ = 1.602176634e-19;
+    //! [F / m]
+    static constexpr Scalar vacuumPermittivity_ = 8.8541878128e-12;
+
+    //! The terms of a component in the static permittivity.
+    struct Dielectric
+    {
+        //! \f$4 \pi N_A \alpha_i / 3\f$ [m^3 / mol]
+        Scalar polarization {};
+        //! \f$N_A \mu_i^2 / (9 \varepsilon_0 k_B)\f$ [m^3 K / mol]
+        Scalar orientation {};
+        TemperaturePolynomial gFactor {};
+    };
 
     std::pair<Scalar, Scalar> delta_() const
     {
@@ -694,6 +850,58 @@ private:
         return {groupP, groupM};
     }
 
+    template <class Evaluation>
+    Evaluation staticPermittivity_(const Evaluation& T,
+                                   const Evaluation& V,
+                                   const ComponentVector<Evaluation>& n) const
+    {
+        Evaluation polarization = 0.0;
+        Evaluation orientation = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            const auto& d = dielectric_[i];
+            if (d.polarization > 0.0) {
+                polarization += n[i] * d.polarization;
+            }
+            if (d.orientation > 0.0) {
+                orientation += n[i] * d.gFactor.evaluate(T) * d.orientation;
+            }
+        }
+        polarization /= V;
+        const Evaluation epsilonInf = (1.0 + 2.0 * polarization) / (1.0 - polarization);
+        const Evaluation w
+            = epsilonInf + (epsilonInf + 2.0) * (epsilonInf + 2.0) * orientation / (T * V);
+        return 0.25 * (w + sqrt(w * w + 8.0 * epsilonInf * epsilonInf));
+    }
+
+    //! \f$\ln(1 + y) - y + y^2/2\f$, by its series where the logarithm cancels.
+    template <class Evaluation>
+    static Evaluation debyeHuckelSum_(const Evaluation& y)
+    {
+        if (scalarValue(y) < 0.1) {
+            Evaluation s = 0.0;
+            for (int k = 20; k >= 3; --k) {
+                s = s * y + (k % 2 == 1 ? 1.0 : -1.0) / k;
+            }
+            return s * y * y * y;
+        }
+        return log(1.0 + y) - y + 0.5 * y * y;
+    }
+
+    //! \f$\partial (A^{DH} + A^{Born}) / \partial V\f$ over \f$RT\f$ at one mole of \p x.
+    template <class Evaluation, class Composition>
+    Evaluation electrostaticVolumeDerivative_(const Evaluation& T,
+                                              const Evaluation& v,
+                                              const Composition& x) const
+    {
+        using VolumeEval = DenseAd::Evaluation<Evaluation, 1>;
+        ComponentVector<VolumeEval> n;
+        for (int i = 0; i < numComponents; ++i) {
+            n[i] = VolumeEval(Evaluation(x[i]));
+        }
+        return electrostaticHelmholtz(VolumeEval(T), VolumeEval::createVariable(v, 0), n)
+            .derivative(0);
+    }
+
     template <class Evaluation, class Composition>
     Evaluation unbondedSites_(const Composition& x, const SiteVector<Evaluation>& X) const
     {
@@ -716,6 +924,9 @@ private:
         if (numSiteGroups_ > 0) {
             const Evaluation eta = mix.b / (4.0 * v);
             p -= R * T * unbondedSites_(x, X) / (2.0 * v * (1.0 - 1.9 * eta));
+        }
+        if (numIons_ > 0) {
+            p -= R * T * electrostaticVolumeDerivative_(T, v, x);
         }
         return p;
     }
@@ -748,6 +959,17 @@ private:
             }
             for (int k = 0; k < numSiteGroups_; ++k) {
                 lnPhi[groups_[k].component] += groups_[k].count * log(X[k]);
+            }
+        }
+        if (numIons_ > 0) {
+            using CompositionEval = DenseAd::Evaluation<Evaluation, numComponents>;
+            ComponentVector<CompositionEval> n;
+            for (int i = 0; i < numComponents; ++i) {
+                n[i] = CompositionEval::createVariable(Evaluation(x[i]), i);
+            }
+            const auto A = electrostaticHelmholtz(CompositionEval(T), CompositionEval(v), n);
+            for (int i = 0; i < numComponents; ++i) {
+                lnPhi[i] += A.derivative(i);
             }
         }
         return lnPhi;
@@ -866,6 +1088,9 @@ private:
     std::array<std::array<CrossAssociation, numComponents>, numComponents> cross_ {};
     std::array<SiteGroup, maxSiteGroups> groups_ {};
     int numSiteGroups_ {0};
+    std::array<IonParams, numComponents> ions_ {};
+    int numIons_ {0};
+    std::array<Dielectric, numComponents> dielectric_ {};
 };
 
 } // namespace Opm

@@ -27,7 +27,7 @@
  *
  * \brief The cubic-plus-association equation of state, and PTFlash on
  *        GenericOilGasWaterFluidSystem with it, for water with CO2, H2S, N2
- *        and CH4, set up directly and from decks.
+ *        and CH4, set up directly and from decks, and for brine with CO2.
  *
  * Water has two positive and two negative association sites; CO2 and H2S
  * have one positive site that bonds with water at a temperature-dependent
@@ -59,6 +59,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -773,4 +774,325 @@ CPA
                 6.814473017592e-02,
                 7.265613804238e-01,
                 false});
+}
+
+namespace
+{
+
+using Brine = Opm::GenericOilGasWaterFluidSystem<Scalar, 4, false>;
+
+// CO2 and the ions of the ePR-CPA (DH + Born) equation of state of W. Xiong et
+// al., Int. J. Hydrogen Energy 179 (2025) 151656: Na+ and Cl- from Table 2,
+// with the volume translation c as SSHIFT c / b, the Born radii of eq. 17, the
+// water-ion and CO2-ion interaction coefficients of Table 5 in the reduced
+// temperature of the molecule and the g-factor of water of eq. 24. Water has
+// a polarizability volume of 1.4497 A^3 and a dipole moment of 1.855 D.
+const std::string paperBrine = R"(
+CNAMES
+ H2O CO2 NA CL /
+EOS
+ PR /
+MW
+ 18.015268 44.0098 22.98977 35.453 /
+TCRIT
+ 647.096 304.1282 647.096 647.096 /
+PCRIT
+ 220.64 73.773 220.64 220.64 /
+VCRIT
+ 0.05594716 0.09411866 0.05594716 0.05594716 /
+ACF
+ 0.3442920843 0.22394 0.3442920843 0.3442920843 /
+SSHIFT
+ 0 0 0.8976081698468154 0.6144013634426928 /
+CPACOMP
+ H2O 2 2 1* 2007.0 0.0670 1.45 0.0145 0.5990 /
+ CO2 1* 1 /
+ NA 5* 5.365 0.03721 0.5990 /
+ CL 5* 5.365 0.02347 0.5990 /
+/
+CPACROSS
+ CO2 H2O SOLVATION -0.4683 0.592 /
+/
+CPABIC
+ CO2 H2O -0.7765267 1.2879732 -0.4054684 /
+ H2O NA 1.440796 -5.986945 5.7533726 /
+ H2O CL 1.440796 -5.986945 5.7533726 /
+ CO2 NA 2.206146 -3.951117 2.385086 /
+ CO2 CL 2.206146 -3.951117 2.385086 /
+/
+CPAION
+ NA 1 3.09 2.395 /
+ CL -1 2.65 1.425 /
+/
+CPADIEL
+ H2O 1.4497 1.855 3.185 -0.92 /
+/
+)";
+
+// Water with 1 mol/kg NaCl and CO2 at 323.15 K and 100 bar.
+const std::array<Scalar, 4> brine {
+    9.519795339815e-01, 1.372013314815e-02, 1.715016643519e-02, 1.715016643519e-02};
+
+} // namespace
+
+// The split of brine and CO2, against an independent implementation of the
+// same equations. The ions stay in the liquid, and with them a single phase is
+// liquid.
+BOOST_AUTO_TEST_CASE(DeckBrine)
+{
+    initFromDeck<Brine>(deckString(4, paperBrine + "CPA\n EXPLICIT /\n"));
+    BOOST_CHECK(!Brine::isNonVolatile(0) && !Brine::isNonVolatile(1));
+    BOOST_CHECK(Brine::isNonVolatile(2) && Brine::isNonVolatile(3));
+
+    // 1 mol of NaCl and 20 mol of CO2 per kg of water.
+    const auto split = flash<Brine>(
+        323.15,
+        100e5,
+        {7.161600606735e-01, 2.580363084786e-01, 1.290181542393e-02, 1.290181542393e-02});
+    checkSplit(split,
+               {7.524500212929e-01,
+                {9.505127330960e-01, 1.519444994919e-02, 1.714640847742e-02, 1.714640847742e-02},
+                {3.824417280168e-03, 9.961755827198e-01, 0.0, 0.0},
+                7.055525390089e-02,
+                4.271368217021e-01,
+                false});
+    BOOST_CHECK_EQUAL(split.y[2], 0.0);
+    BOOST_CHECK_EQUAL(split.y[3], 0.0);
+
+    // The density with the volume translation of the ions.
+    Opm::CompositionalFluidState<Scalar, Brine> fs;
+    fs.setPressure(Brine::oilPhaseIdx, 100e5);
+    fs.setTemperature(323.15);
+    Scalar molarMass = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        fs.setMoleFraction(Brine::oilPhaseIdx, i, split.x[i]);
+        molarMass += split.x[i] * Brine::molarMass(i);
+    }
+    Brine::ParameterCache<Scalar> cache(0);
+    cache.updatePhase(fs, Brine::oilPhaseIdx);
+    BOOST_CHECK_CLOSE(
+        molarMass / cache.correctedMolarVolume(Brine::oilPhaseIdx), 1.036253685384e+03, 1e-6);
+
+    // 0.3 mol of CO2 per kg of the same brine dissolves.
+    const auto single = flash<Brine>(
+        323.15,
+        100e5,
+        {9.602134441719e-01, 5.189550760188e-03, 1.729850253396e-02, 1.729850253396e-02});
+    BOOST_CHECK(single.singlePhase);
+    BOOST_CHECK_EQUAL(single.L, 1.0);
+}
+
+// The molar volume, the static permittivity and the fugacity coefficients
+// against the independent implementation, and the mean ionic activity and
+// osmotic coefficients of NaCl at 298.15 K and 1 bar. Those are 0.657 and
+// 0.936 at 1 mol/kg, and 0.714 and 1.045 at 3 mol/kg, in the measurements
+// tabulated by R.A. Robinson and R.H. Stokes, Electrolyte Solutions (1959).
+BOOST_AUTO_TEST_CASE(BrineFugacities)
+{
+    initFromDeck<Brine>(deckString(4, paperBrine + "CPA\n EXPLICIT /\n"));
+    const auto& eos = *Brine::eosRegion(0).cpa();
+    constexpr Scalar tolerance = 1e-8;
+    struct State
+    {
+        Scalar T;
+        Scalar p;
+        std::array<Scalar, 4> x;
+        Scalar v;
+        Scalar permittivity;
+        std::array<Scalar, 4> lnPhi;
+    };
+    const std::array<State, 2> states {
+        State {323.15,
+               100e5,
+               brine,
+               1.892882933690e-05,
+               6.092625154292e+01,
+               {-6.644363366657e+00, 3.716186097264e+00, -1.048979749727e+02, -1.805058337479e+02}},
+        // 4 mol/kg NaCl
+        State {373.15,
+               200e5,
+               {8.672050788025e-01, 7.811465952794e-03, 6.249172762235e-02, 6.249172762235e-02},
+               2.108888140246e-05,
+               3.901179427890e+01,
+               {-5.236471147274e+00, 4.459421072091e+00, -9.006433595151e+01, -1.549489256712e+02}},
+    };
+    for (const auto& state : states) {
+        const auto props = eos.phaseProperties(state.T, state.p, state.x);
+        BOOST_CHECK_CLOSE(props.molarVolume, state.v, 100 * tolerance);
+        BOOST_CHECK_CLOSE(eos.staticPermittivity(state.T, props.molarVolume, state.x),
+                          state.permittivity,
+                          100 * tolerance);
+        for (int i = 0; i < 4; ++i) {
+            BOOST_CHECK_CLOSE(props.lnFugacityCoefficients[i], state.lnPhi[i], 100 * tolerance);
+        }
+    }
+
+    const Scalar T = 298.15;
+    const Scalar p = 1e5;
+    const auto withSalt = [](const Scalar molality) {
+        const Scalar water = 1.0 / 0.018015268;
+        const Scalar total = water + 2.0 * molality;
+        return std::array<Scalar, 4> {water / total, 0.0, molality / total, molality / total};
+    };
+    const auto lnPhi = [&](const std::array<Scalar, 4>& x) {
+        return eos.phaseProperties(T, p, x).lnFugacityCoefficients;
+    };
+    const auto dilute = lnPhi(withSalt(1e-10));
+    const auto pureWater = lnPhi({1.0, 0.0, 0.0, 0.0});
+    for (const auto& [molality, activity, osmotic] :
+         {std::tuple {1.0, 6.567433352588e-01, 9.449084896287e-01},
+          std::tuple {3.0, 7.310603528755e-01, 1.061108968558e+00}}) {
+        const auto x = withSalt(molality);
+        const auto lnPhiSalt = lnPhi(x);
+        const Scalar lnGamma = 0.5 * (lnPhiSalt[2] - dilute[2] + lnPhiSalt[3] - dilute[3]);
+        BOOST_CHECK_CLOSE(std::exp(lnGamma + std::log(x[0])), activity, 1e-6);
+        const Scalar lnWaterActivity = std::log(x[0]) + lnPhiSalt[0] - pureWater[0];
+        BOOST_CHECK_CLOSE(-lnWaterActivity / (2.0 * molality * 0.018015268), osmotic, 1e-6);
+    }
+}
+
+// The derivatives of the fugacity coefficients of brine against central
+// differences, and the Gibbs-Duhem relations, which tie the pressure to the
+// fugacity coefficients through the Helmholtz energy of the ions. The explicit
+// site fractions do not derive from a Helmholtz energy, so the relations are
+// tested with the exact ones.
+BOOST_AUTO_TEST_CASE(BrineDerivatives)
+{
+    initFromDeck<Brine>(deckString(4, paperBrine + "CPA\n EXACT /\n"));
+    const auto& eos = *Brine::eosRegion(0).cpa();
+    constexpr int numVariables = 6;
+    using Evaluation = Opm::DenseAd::Evaluation<Scalar, numVariables>;
+    std::array<Scalar, numVariables> point {323.15, 100e5};
+    std::copy(brine.begin(), brine.end(), point.begin() + 2);
+
+    std::array<Evaluation, 4> x;
+    for (int i = 0; i < 4; ++i) {
+        x[i] = Evaluation::createVariable(point[2 + i], 2 + i);
+    }
+    const auto props = eos.phaseProperties(
+        Evaluation::createVariable(point[0], 0), Evaluation::createVariable(point[1], 1), x);
+    const auto evaluate = [&](const std::array<Scalar, numVariables>& at) {
+        const std::array<Scalar, 4> composition {at[2], at[3], at[4], at[5]};
+        return eos.phaseProperties(at[0], at[1], composition).lnFugacityCoefficients;
+    };
+    for (int var = 0; var < numVariables; ++var) {
+        const Scalar h = 1e-6 * (var < 2 ? point[var] : 1.0);
+        auto plus = point;
+        auto minus = point;
+        plus[var] += h;
+        minus[var] -= h;
+        const auto lnPhiPlus = evaluate(plus);
+        const auto lnPhiMinus = evaluate(minus);
+        for (int i = 0; i < 4; ++i) {
+            const Scalar difference = (lnPhiPlus[i] - lnPhiMinus[i]) / (2 * h);
+            const Scalar derivative = props.lnFugacityCoefficients[i].derivative(var);
+            BOOST_CHECK_MESSAGE(std::abs(derivative - difference)
+                                    <= 1e-6 * std::max(std::abs(difference), 1e-7 / h),
+                                "d ln(phi_" << i << ") / d var " << var << ": " << derivative
+                                            << " against " << difference);
+        }
+    }
+
+    const Scalar Z = point[1] * props.molarVolume.value() / (Opm::Constants<Scalar>::R * point[0]);
+    Scalar pressureSum = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        pressureSum += brine[i] * props.lnFugacityCoefficients[i].derivative(1);
+    }
+    BOOST_CHECK_CLOSE(pressureSum, (Z - 1.0) / point[1], 1e-6);
+    for (int j = 3; j < numVariables; ++j) {
+        Scalar sum = 0.0;
+        Scalar scale = 0.0;
+        for (int i = 0; i < 4; ++i) {
+            const auto& lnPhi = props.lnFugacityCoefficients[i];
+            const Scalar term = brine[i] * (lnPhi.derivative(j) - lnPhi.derivative(2));
+            sum += term;
+            scale += std::abs(term);
+        }
+        BOOST_CHECK_SMALL(sum, 1e-9 * scale);
+    }
+}
+
+// The derivatives PTFlash::solve() gives a brine split, whose vapour has no
+// ions, against central differences of the scalar flash.
+BOOST_AUTO_TEST_CASE(BrineFlashDerivatives)
+{
+    initFromDeck<Brine>(deckString(4, paperBrine + "CPA\n EXPLICIT /\n"));
+    constexpr int numVariables = 5;
+    using Evaluation = Opm::DenseAd::Evaluation<Scalar, numVariables>;
+    using FluidState = Opm::CompositionalFluidState<Evaluation, Brine>;
+    const std::array<Scalar, numVariables> point {
+        100e5, 323.15, 7.161600606735e-01, 2.580363084786e-01, 1.290181542393e-02};
+
+    FluidState fs;
+    const auto p = Evaluation::createVariable(point[0], 0);
+    fs.setPressure(Brine::oilPhaseIdx, p);
+    fs.setPressure(Brine::gasPhaseIdx, p);
+    fs.setTemperature(Evaluation::createVariable(point[1], 1));
+    Evaluation last = 1.0;
+    for (int i = 0; i < 3; ++i) {
+        const auto z = Evaluation::createVariable(point[2 + i], 2 + i);
+        fs.setMoleFraction(i, z);
+        last -= z;
+    }
+    fs.setMoleFraction(3, last);
+    for (int i = 0; i < 4; ++i) {
+        fs.setKvalue(i, fs.wilsonK_(i));
+    }
+    fs.setLvalue(-1.0);
+    const bool singlePhase = Opm::PTFlash<Scalar, Brine, /*isThermal=*/true>::solve(
+        fs, PTFlashMethod::SsiNewton, flashTolerance);
+    BOOST_REQUIRE(!singlePhase);
+
+    constexpr int numUnknowns = 9;
+    const auto unknowns = [](const Split<Brine>& split) {
+        std::array<Scalar, numUnknowns> u;
+        std::copy(split.x.begin(), split.x.end(), u.begin());
+        std::copy(split.y.begin(), split.y.end(), u.begin() + 4);
+        u[8] = split.L;
+        return u;
+    };
+    const auto scalarFlash = [&](const std::array<Scalar, numVariables>& at) {
+        return unknowns(
+            flash<Brine>(at[1], at[0], {at[2], at[3], at[4], 1.0 - at[2] - at[3] - at[4]}));
+    };
+    std::array<Evaluation, numUnknowns> computed;
+    for (int i = 0; i < 4; ++i) {
+        computed[i] = fs.moleFraction(Brine::oilPhaseIdx, i);
+        computed[4 + i] = fs.moleFraction(Brine::gasPhaseIdx, i);
+    }
+    computed[8] = fs.L();
+
+    for (int var = 0; var < numVariables; ++var) {
+        const Scalar h = var == 0 ? 1e3 : (var == 1 ? 1e-2 : 1e-5);
+        auto plus = point;
+        auto minus = point;
+        plus[var] += h;
+        minus[var] -= h;
+        const auto up = scalarFlash(plus);
+        const auto down = scalarFlash(minus);
+        for (int k = 0; k < numUnknowns; ++k) {
+            const Scalar difference = (up[k] - down[k]) / (2 * h);
+            const Scalar derivative = computed[k].derivative(var);
+            BOOST_CHECK_MESSAGE(std::abs(derivative - difference)
+                                    <= 1e-5 * std::abs(difference) + 1e-11 / h,
+                                "unknown " << k << ", variable " << var << ": " << derivative
+                                           << " against " << difference);
+        }
+    }
+}
+
+// The static permittivity of water in float, whose range does not hold the
+// square of a dipole moment in C m.
+BOOST_AUTO_TEST_CASE(PermittivityInFloat)
+{
+    const auto permittivity = []<class S>(S) {
+        Opm::CubicPlusAssociation<S, 1> eos;
+        eos.setDielectric(
+            0,
+            {S(1.4497e-30), S(1.855 * 3.33564095198152e-30), {S(647.096), {S(3.185), S(-0.92)}}});
+        return eos.staticPermittivity(S(298.15), S(1.807e-5), std::array<S, 1> {S(1.0)});
+    };
+    const Scalar reference = permittivity(Scalar {});
+    BOOST_CHECK_GT(reference, 50.0);
+    BOOST_CHECK_CLOSE(permittivity(float {}), reference, 1e-3);
 }
