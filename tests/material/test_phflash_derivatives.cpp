@@ -421,3 +421,44 @@ BOOST_AUTO_TEST_CASE(StatesThatBreakTheDerivativeConventionAreRefused)
     otherValue.setMoleFraction(1, 0.9 - Evaluation::createVariable(0.5, 2));
     BOOST_CHECK_THROW(attempt(otherValue), std::logic_error);
 }
+
+// ---- a near-pure feed in its latent-heat window
+
+BOOST_AUTO_TEST_CASE(NearPureFeedInTheLatentHeatWindow)
+{
+    // Almost pure heavy component at a subcritical pressure: with the departure model H(T) rises by the latent heat over a very
+    // small temperature range, so a small Newton step does not show that the enthalpy is matched. solve() has to agree with PHFlash
+    // on whether there is a solution, and give the same temperature and liquid fraction where there is one.
+    const double p = 1e5;
+    const auto model = EnthalpyModel::eos_departure;
+    for (const double z0 : {1e-4, 1e-8}) {
+        // the enthalpies of the last all-liquid and the first all-vapour state, found by a temperature scan
+        double hLiquid = 0.0, hVapour = 0.0;
+        bool vapour = false;
+        for (double T = 445.0; T < 447.5 && !vapour; T += 0.05) {
+            Opm::FlashTest::FlashCase<2> probe{"latent heat window", p, T, {z0, 1.0 - z0}};
+            const auto o = runFlash<FluidSystem, Evaluation>(probe);
+            const double h = Enthalpy::mixtureEnthalpy(o.state, Opm::FlashTest::f1CpTable(), 0u, model);
+            if (Opm::getValue(o.state.L()) >= 1.0) {
+                hLiquid = h;
+            }
+            else if (Opm::getValue(o.state.L()) <= 0.0) {
+                hVapour = h;
+                vapour = true;
+            }
+        }
+        BOOST_REQUIRE(vapour && hVapour > hLiquid);
+
+        for (int k = 1; k < 10; ++k) {
+            const double h = hLiquid + (hVapour - hLiquid) * k / 10.0;
+            const auto out = solveWithDerivatives(p, h, z0, false, -1.0, model);
+            auto fs = makeInitialState<FluidSystem, Evaluation>(p, 300.0, {z0, 1.0 - z0});
+            const bool referenceOk = PhFlash::solve(fs, h, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u);
+            BOOST_CHECK_MESSAGE(out.ok == referenceOk, "z0 " << z0 << ", h " << h << ": solve " << out.ok << ", PHFlash " << referenceOk);
+            if (out.ok && referenceOk) {
+                BOOST_CHECK_SMALL(Opm::getValue(out.state.temperature(0)) - Opm::getValue(fs.temperature(0)), 1e-4);
+                BOOST_CHECK_SMALL(Opm::getValue(out.state.L()) - Opm::getValue(fs.L()), 1e-4);
+            }
+        }
+    }
+}
