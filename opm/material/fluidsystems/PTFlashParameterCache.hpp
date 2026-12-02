@@ -94,12 +94,11 @@ public:
         // Rejects a region the fluid system does not have.
         const auto eos_type = FluidSystem::eosRegion(eosRegionIdx).eosType();
 
-        VmUpToDate_[oilPhaseIdx] = false;
-        Valgrind::SetUndefined(Vm_[oilPhaseIdx]);
-        Valgrind::SetUndefined(volumeShift_[oilPhaseIdx]);
-        VmUpToDate_[gasPhaseIdx] = false;
-        Valgrind::SetUndefined(Vm_[gasPhaseIdx]);
-        Valgrind::SetUndefined(volumeShift_[gasPhaseIdx]);
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            VmUpToDate_[phaseIdx] = false;
+            Valgrind::SetUndefined(Vm_[phaseIdx]);
+            Valgrind::SetUndefined(volumeShift_[phaseIdx]);
+        }
 
         oilPhaseParams_.setEOSType(eos_type);
         gasPhaseParams_.setEOSType(eos_type);
@@ -143,15 +142,16 @@ public:
             return;
         }
 
-        assert ((phaseIdx == static_cast<unsigned int>(oilPhaseIdx)) ||
-                (phaseIdx == static_cast<unsigned int>(gasPhaseIdx)));
-
+        // Every phase, the aqueous one of the three-phase flash included.
         if constexpr (hasCpa) {
             if (const auto* cpa = eosRegion().cpa()) {
                 updateCpa_(*cpa, fluidState, phaseIdx);
                 return;
             }
         }
+
+        assert ((phaseIdx == static_cast<unsigned int>(oilPhaseIdx)) ||
+                (phaseIdx == static_cast<unsigned int>(gasPhaseIdx)));
 
         updateEosParams(fluidState, phaseIdx, exceptQuantities);
 

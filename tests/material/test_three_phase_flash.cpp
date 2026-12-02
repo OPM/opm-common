@@ -37,6 +37,7 @@
 #include <opm/material/Constants.hpp>
 #include <opm/material/constraintsolvers/ThreePhasePTFlash.hpp>
 #include <opm/material/eos/CubicPlusAssociation.hpp>
+#include <opm/material/fluidstates/CompositionalFluidState.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
@@ -594,4 +595,56 @@ BOOST_AUTO_TEST_CASE(WarmStart)
             }
         }
     }
+}
+
+// With a compositional water phase, the water slot of the fluid system holds the
+// aqueous phase of the flash, whose density comes from the equation of state
+// and whose viscosity is that of water.
+BOOST_AUTO_TEST_CASE(CompositionalWaterPhase)
+{
+    using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 5, true, true>;
+    static_assert(FluidSystem::numPhases == 3);
+    static_assert(!FluidSystem::waterEnabled);
+    auto deck = deckString(5, brineDeck(true, "EXACT") + "PVTW\n 1.0 1.0 4.0e-5 0.55 0 /\n");
+    deck.replace(deck.find("GAS\n"), 4, "GAS\nWATER\n");
+    initFromDeck<FluidSystem>(deck);
+    BOOST_CHECK_EQUAL(FluidSystem::waterComponentIndex(), 0u);
+
+    using F = Flash<5>;
+    const auto flash = FluidSystem::threePhaseFlash(0, 1e-10);
+    const Scalar T = 323.15;
+    const Scalar p = 50e5;
+    const Scalar ions = 0.5 * 0.018015268;
+    const auto result = flash.solve(T, p, {0.5, 0.3, 0.2, ions, ions});
+    BOOST_REQUIRE_EQUAL(result.numPresent(), 3);
+
+    Opm::CompositionalFluidState<Scalar, FluidSystem> fs;
+    fs.setTemperature(T);
+    FluidSystem::ParameterCache<Scalar> paramCache(0);
+    for (int phaseIdx :
+         {FluidSystem::oilPhaseIdx, FluidSystem::gasPhaseIdx, FluidSystem::waterPhaseIdx}) {
+        fs.setPressure(phaseIdx, p);
+        for (int i = 0; i < 5; ++i) {
+            fs.setMoleFraction(phaseIdx, i, result.compositions[phaseIdx][i]);
+        }
+        paramCache.updatePhase(fs, phaseIdx);
+        BOOST_CHECK_CLOSE(paramCache.molarVolume(phaseIdx), result.molarVolumes[phaseIdx], 1e-8);
+    }
+    const auto& region = FluidSystem::eosRegion(0);
+    const auto& water = result.compositions[F::aqueousPhaseIdx];
+    Scalar molarMass = 0.0;
+    Scalar shift = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        molarMass += water[i] * FluidSystem::molarMass(i);
+        shift += water[i] * region.volumeShift(i) * region.cpa()->component(i).b;
+    }
+    BOOST_CHECK_CLOSE(FluidSystem::density(fs, paramCache, FluidSystem::waterPhaseIdx),
+                      molarMass / (result.molarVolumes[F::aqueousPhaseIdx] - shift),
+                      1e-8);
+    // PVTW without viscosibility.
+    BOOST_CHECK_CLOSE(
+        FluidSystem::viscosity(fs, paramCache, FluidSystem::waterPhaseIdx), 0.55e-3, 1e-8);
+    const Scalar phi
+        = FluidSystem::fugacityCoefficient(fs, paramCache, FluidSystem::waterPhaseIdx, 1);
+    BOOST_CHECK_GT(phi, 0.0);
 }
