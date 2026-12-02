@@ -397,3 +397,27 @@ BOOST_AUTO_TEST_CASE(AnalyticResidualEnthalpyPartialsAgreeWithTheFiniteDifferenc
         }
     }
 }
+
+// ---- the derivative convention of the eos_departure model is checked
+
+BOOST_AUTO_TEST_CASE(StatesThatBreakTheDerivativeConventionAreRefused)
+{
+    const auto cfg = makeConfig(EnthalpyModel::eos_departure);
+    const Evaluation h = Evaluation::createVariable(2.0e3, 1);
+    const auto attempt = [&](State& fs) {
+        return PhFlashAD::solve(fs, h, cfg, PTFlashMethod::Ssi, ptTolerance, 0u);
+    };
+
+    // the gas pressure is another variable than the oil pressure
+    State otherGasPressure = makeInput(50e5, 0.5);
+    otherGasPressure.setPressure(gas, Evaluation(50e5));
+    BOOST_CHECK_THROW(attempt(otherGasPressure), std::logic_error);
+
+    // the last mole fraction is not 1 - z0 in its derivatives (nor in its value)
+    State otherDerivatives = makeInput(50e5, 0.5);
+    otherDerivatives.setMoleFraction(1, Evaluation(0.5));
+    BOOST_CHECK_THROW(attempt(otherDerivatives), std::logic_error);
+    State otherValue = makeInput(50e5, 0.5);
+    otherValue.setMoleFraction(1, 0.9 - Evaluation::createVariable(0.5, 2));
+    BOOST_CHECK_THROW(attempt(otherValue), std::logic_error);
+}

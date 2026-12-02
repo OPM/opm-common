@@ -67,7 +67,8 @@
  *    z_0 ... z_(n-2) only. The last component is the dependent one, z_(n-1) = 1 - sum of the others, so a state whose
  *    z_(n-1) carries other derivatives is not supported. The pressure of the gas phase is not used for the
  *    temperature either, so both phases need the same pressure (with its derivatives). The derivatives of the phase
- *    split, the compositions and the K values (the final isothermal flash) follow from all that the state carries.
+ *    split, the compositions and the K values (the final isothermal flash) follow from all that the state carries. Both
+ *    conditions are checked: a state that does not follow them makes solve() throw std::logic_error.
  *  - out, true: temperature (all phases), L, K and the phase compositions with derivatives.
  *    false: no solution (all-zero cp table, empty interval, h not attained inside the interval, a failed
  *    flash); the state is not valid. A std::runtime_error or Dune::FMatrixError of the isothermal flash is a
@@ -126,6 +127,10 @@ struct PHFlashDerivatives {
                       const Scalar temperatureGuess = Scalar(-1),
                       const int verbosity = 0)
     {
+        if (cfg.model == EnthalpyModel::eos_departure) {
+            checkDerivativeConvention_(fluidState);
+        }
+
         // An all-zero table makes H identically zero (see PHFlash::solve).
         Scalar cpMagnitude = 0.0;
         for (const auto& cp : cfg.cpTable) {
@@ -445,6 +450,35 @@ private:
     using InternalEval = DenseAd::Evaluation<Scalar, numComponents + 1>;
     using InternalState = CompositionalFluidState<InternalEval, FluidSystem>;
     using Enthalpy = MixtureEnthalpy<Scalar, FluidSystem>;
+
+    //! The derivatives of the temperature are built from the oil pressure and z_0 ... z_(n-2) (see the file documentation). A state
+    //! that does not follow that convention would get wrong derivatives without any message, so it is refused (std::logic_error).
+    template <class FluidState>
+    static void checkDerivativeConvention_(const FluidState& fluidState)
+    {
+        const auto negligible = [](const auto& difference) {
+            if (std::abs(getValue(difference)) > 1e-12) {
+                return false;
+            }
+            for (int i = 0; i < difference.size(); ++i) {
+                if (std::abs(difference.derivative(i)) > 1e-12) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (!negligible(fluidState.pressure(FluidSystem::gasPhaseIdx) - fluidState.pressure(FluidSystem::oilPhaseIdx))) {
+            throw std::logic_error("PHFlashDerivatives: the oil and gas pressures must be the same variable (value and derivatives)");
+        }
+        auto dependent = fluidState.moleFraction(numComponents - 1);
+        dependent -= 1.0;
+        for (int compIdx = 0; compIdx < numComponents - 1; ++compIdx) {
+            dependent += fluidState.moleFraction(compIdx);
+        }
+        if (!negligible(dependent)) {
+            throw std::logic_error("PHFlashDerivatives: the last mole fraction must be 1 - the sum of the others (value and derivatives)");
+        }
+    }
 
     //! the temperature interval of the search: where every cp polynomial is inside its fit range; false for an all-zero table or
     //! an empty interval
