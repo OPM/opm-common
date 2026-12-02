@@ -754,6 +754,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_rachford_rice.cpp
   tests/material/test_saturation_pressure.cpp
   tests/material/test_tabulation.cpp
+  tests/material/test_three_phase_flash.cpp
   tests/material/test_threecomponents_ptflash.cpp
   tests/material/test_twocomponents_ptflash.cpp
   tests/material/test_volume_shift.cpp
@@ -1434,6 +1435,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/constraintsolvers/saturationpressure/EnvelopeTracer.hpp
   opm/material/constraintsolvers/saturationpressure/PressureSearch.hpp
   opm/material/constraintsolvers/saturationpressure/StationaryTrial.hpp
+  opm/material/constraintsolvers/ThreePhasePTFlash.hpp
   opm/material/densead/DynamicEvaluation.hpp
   opm/material/densead/Evaluation.hpp
   opm/material/densead/Evaluation1.hpp
