@@ -211,6 +211,38 @@ public:
 
 protected:
     static constexpr std::size_t numFlashUnknowns = numMisciblePhases * numMiscibleComponents + 1;
+
+    //! Whether a component stays in the liquid phase, with an equilibrium
+    //! ratio of zero.
+    static bool isNonVolatile_(const unsigned compIdx)
+    {
+        if constexpr (requires { FluidSystem::isNonVolatile(compIdx); }) {
+            return FluidSystem::isNonVolatile(compIdx);
+        } else {
+            return false;
+        }
+    }
+
+    //! A non-volatile component keeps K = 0 even when absent from both phases.
+    template <class Evaluation>
+    static Evaluation equilibriumRatio_(const unsigned compIdx,
+                                        const Evaluation& liquid,
+                                        const Evaluation& vapour)
+    {
+        return isNonVolatile_(compIdx) ? Evaluation(0.0) : vapour / liquid;
+    }
+
+    //! Whether the mixture has a non-volatile component, and so a liquid phase.
+    template <class ComponentVector>
+    static bool hasNonVolatile_(const ComponentVector& z)
+    {
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            if (isNonVolatile_(compIdx) && Opm::getValue(z[compIdx]) > 0.) {
+                return true;
+            }
+        }
+        return false;
+    }
     // x, y and L, then both phase pressures and the temperature.
     using JacobianState = std::array<Scalar, numFlashUnknowns + 3>;
 
@@ -247,7 +279,7 @@ protected:
         using ScalarVector = Dune::FieldVector<Scalar, numComponents>;
         ScalarVector K_scalar, z_scalar;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            K_scalar[compIdx] = fluid_state.K(compIdx);
+            K_scalar[compIdx] = isNonVolatile_(compIdx) ? 0.0 : fluid_state.K(compIdx);
             z_scalar[compIdx] = fluid_state.moleFraction(compIdx);
         }
 
@@ -342,7 +374,9 @@ protected:
                 // stability trials. Restart from Wilson estimates to obtain an
                 // independent test.
                 for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                    K_scalar[compIdx] = fluid_state.wilsonK_(compIdx);
+                    K_scalar[compIdx] = isNonVolatile_(compIdx)
+                        ? 0.0
+                        : fluid_state.wilsonK_(compIdx);
                 }
                 phaseStabilityTest_(is_single_phase, K_scalar, fluid_state, z_scalar, verbosity);
                 if (!is_single_phase) {
@@ -432,7 +466,9 @@ protected:
         const auto phasesSwapped = [&phaseTemperature] {
             return phaseTemperature(gasPhaseIdx) > phaseTemperature(oilPhaseIdx);
         };
-        if (!(L > 0 && L < 1) || phasesCoincide_(fluid_state) || !phasesSwapped()) {
+        // Non-volatile components fix the liquid phase in the oil slot.
+        if (!(L > 0 && L < 1) || hasNonVolatile_(z) || phasesCoincide_(fluid_state)
+            || !phasesSwapped()) {
             return;
         }
         for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
@@ -479,7 +515,14 @@ protected:
 
         // If temperature is below estimated critical temperature --> phase = liquid; else vapor
         typename Vector::field_type L;
-        if (T < Tc_est) {
+        if (hasNonVolatile_(z)) {
+            L = 1.0;
+            if (verbosity >= 1) {
+                OpmLog::debug("Cell is single-phase, liquid (L = 1.0) as it holds a "
+                              "non-volatile component.");
+            }
+        }
+        else if (T < Tc_est) {
             // Liquid
             L = 1.0;
 
@@ -542,20 +585,28 @@ protected:
         const bool vapour_trial_finds_no_instability
             = (vapour_trial_sum < (1.0 + stabilityTolerance)) || vapour_trial_is_trivial;
 
-        // Grow a liquid-like trial from a vapour reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for liquid phase:");
+        // Grow a liquid-like trial from a vapour reference state. A mixture
+        // with a non-volatile component is a liquid that can only split off a
+        // vapour, so it takes the vapour-like trial alone.
+        const bool vapour_trial_only = hasNonVolatile_(z);
+        bool liquid_trial_finds_no_instability = true;
+        if (vapour_trial_only) {
+            liquid_trial_composition = z;
+        } else {
+            if (verbosity == 3 || verbosity == 4) {
+                OpmLog::debug("Stability test for liquid phase:");
+            }
+            checkStability_(fluid_state,
+                            liquid_trial_is_trivial,
+                            liquid_trial_k,
+                            liquid_trial_composition,
+                            liquid_trial_sum,
+                            z,
+                            /*is_vapour_trial=*/false,
+                            verbosity);
+            liquid_trial_finds_no_instability
+                = (liquid_trial_sum < (1.0 + stabilityTolerance)) || liquid_trial_is_trivial;
         }
-        checkStability_(fluid_state,
-                        liquid_trial_is_trivial,
-                        liquid_trial_k,
-                        liquid_trial_composition,
-                        liquid_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/false,
-                        verbosity);
-        const bool liquid_trial_finds_no_instability
-            = (liquid_trial_sum < (1.0 + stabilityTolerance)) || liquid_trial_is_trivial;
 
         // Neither trial phase found a negative tangent-plane distance.
         isStable = liquid_trial_finds_no_instability && vapour_trial_finds_no_instability;
@@ -584,6 +635,9 @@ protected:
     {
         Scalar measure = 0.;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            if (isNonVolatile_(compIdx)) {
+                continue;
+            }
             const Scalar equilibrium_ratio = Opm::getValue(equilibrium_ratios[compIdx]);
             if (!(equilibrium_ratio > 0.) || !std::isfinite(equilibrium_ratio)) {
                 return std::numeric_limits<Scalar>::infinity();
@@ -652,10 +706,13 @@ protected:
         trial_state.setPressure(trial_phase_idx, fluid_state.pressure(reference_phase_idx));
 
         // An absent component has no fugacity ratio. Setting its undefined K
-        // to one excludes it from both convergence measures below.
+        // to one excludes it from both convergence measures below. A
+        // non-volatile component stays out of the vapour-like trial.
         for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
             if (!(Opm::getValue(z[compIdx]) > 0.)) {
                 K[compIdx] = 1.;
+            } else if (isNonVolatile_(compIdx)) {
+                K[compIdx] = 0.;
             }
         }
 
@@ -708,7 +765,7 @@ protected:
             // The substitution factors R_i of the brief.
             ComponentVector substitution_factor;
             for (int compIdx=0; compIdx<numComponents; ++compIdx){
-                if (!(Opm::getValue(z[compIdx]) > 0.)) {
+                if (!(Opm::getValue(z[compIdx]) > 0.) || isNonVolatile_(compIdx)) {
                     substitution_factor[compIdx] = 1.;
                     continue;
                 }
@@ -725,7 +782,7 @@ protected:
             }
             Scalar substitution_residual = 0.0;
             for (int compIdx=0; compIdx<numComponents; ++compIdx){
-                if (!(Opm::getValue(z[compIdx]) > 0.)) {
+                if (!(Opm::getValue(z[compIdx]) > 0.) || isNonVolatile_(compIdx)) {
                     continue;
                 }
                 const auto substitution_error = Opm::getValue(substitution_factor[compIdx]) - 1.0;
@@ -971,6 +1028,7 @@ protected:
      *     f_i^{L} - f_i^{V} = 0, \qquad
      *     \sum_i x_i - \sum_i y_i = 0. \f]
      *
+     * A non-volatile component has \f$y_i = 0\f$ in place of equal fugacities.
      * The Jacobian comes from automatic differentiation of the residuals in
      * the unknowns. The convergence test follows its assembly, so the
      * Jacobian returned belongs to the converged state.
@@ -1041,7 +1099,8 @@ protected:
             newton_state.setMoleFraction(
                 FluidSystem::gasPhaseIdx, compIdx, vapour_composition[compIdx]);
             newton_state.setKvalue(compIdx,
-                                   vapour_composition[compIdx] / liquid_composition[compIdx]);
+                                   equilibriumRatio_(compIdx, liquid_composition[compIdx],
+                                                     vapour_composition[compIdx]));
         }
         newton_state.setLvalue(liquid_fraction);
         newton_state.setPressure(FluidSystem::oilPhaseIdx,
@@ -1099,6 +1158,13 @@ protected:
                 liquid_composition[compIdx] -= newton_step[compIdx] * damping_factor;
                 vapour_composition[compIdx]
                     -= newton_step[compIdx + numComponents] * damping_factor;
+                // Remove round-off on y = 0 and, for an absent ion, on x = 0.
+                if (isNonVolatile_(compIdx)) {
+                    vapour_composition[compIdx].setValue(0.0);
+                    if (z[compIdx] == 0.0) {
+                        liquid_composition[compIdx].setValue(0.0);
+                    }
+                }
             }
             liquid_fraction -= newton_step[num_equations - 1] * damping_factor;
 
@@ -1108,7 +1174,8 @@ protected:
                 newton_state.setMoleFraction(
                     FluidSystem::gasPhaseIdx, compIdx, vapour_composition[compIdx]);
                 newton_state.setKvalue(compIdx,
-                                       vapour_composition[compIdx] / liquid_composition[compIdx]);
+                                       equilibriumRatio_(compIdx, liquid_composition[compIdx],
+                                                         vapour_composition[compIdx]));
             }
             newton_state.setLvalue(liquid_fraction);
 
@@ -1207,7 +1274,14 @@ protected:
                 }
             }
 
-            {
+            if (isNonVolatile_(compIdx)) {
+                // y = 0
+                residual[compIdx + numComponents] = Opm::getValue(vapour_composition[compIdx]);
+                for (unsigned unknown_idx = 0; unknown_idx < num_unknowns; ++unknown_idx) {
+                    jacobian[compIdx + numComponents][unknown_idx]
+                        = vapour_composition[compIdx].derivative(unknown_idx);
+                }
+            } else {
                 // (f_liquid - f_vapor) / max(|f_liquid|, |f_vapor|) = 0
                 const double fugacity_scale = Opm::getValue(overall_composition[compIdx]) > 0
                     ? std::max(std::abs(Opm::getValue(fluid_state.fugacity(oilPhaseIdx, compIdx))),
@@ -1286,8 +1360,8 @@ protected:
             const auto vapour_mole_fraction
                 = UnknownEval(fluid_state_scalar.moleFraction(gasPhaseIdx, comp_idx), idx);
             unknown_derivative_state.setMoleFraction(gasPhaseIdx, comp_idx, vapour_mole_fraction);
-            unknown_derivative_state.setKvalue(comp_idx,
-                                               vapour_mole_fraction / liquid_mole_fraction);
+            unknown_derivative_state.setKvalue(
+                comp_idx, equilibriumRatio_(comp_idx, liquid_mole_fraction, vapour_mole_fraction));
         }
         const auto liquid_fraction = UnknownEval(fluid_state_scalar.L(), num_flash_unknowns - 1);
         unknown_derivative_state.setLvalue(liquid_fraction);
@@ -1594,10 +1668,10 @@ protected:
             ComponentVector next_K;
             const bool at_endpoint = L == 0 || L == 1;
             for (int compIdx=0; compIdx<numComponents; ++compIdx){
-                if (!(Opm::getValue(z[compIdx]) > 0.)) {
+                if (!(Opm::getValue(z[compIdx]) > 0.) || isNonVolatile_(compIdx)) {
                     fugacity_ratio[compIdx] = 1.;
                     substitution_residual[compIdx] = 0.;
-                    next_K[compIdx] = 1.;
+                    next_K[compIdx] = K[compIdx];
                     continue;
                 }
                 fugacity_ratio[compIdx] = fluid_state.fugacity(oilPhaseIdx, compIdx)
