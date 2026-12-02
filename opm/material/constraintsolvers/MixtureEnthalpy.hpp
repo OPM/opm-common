@@ -66,6 +66,8 @@
  * departurePhaseEnthalpy keeps the value type under the eos_departure model,
  * with the temperature derivative of the residual part in closed form (no
  * step size), so its derivatives in the state's own variables are complete.
+ * The cubic-plus-association equation has no closed form, and takes that
+ * derivative as a central difference.
  */
 #ifndef OPM_MIXTURE_ENTHALPY_HPP
 #define OPM_MIXTURE_ENTHALPY_HPP
@@ -303,6 +305,10 @@ struct MixtureEnthalpy {
      * model-switch phaseEnthalpy. The cubic root of the AD evaluation is that
      * of the parameter cache, so the derivatives of Z are those of the
      * isothermal flash of the same state.
+     *
+     * The cubic-plus-association equation has no closed form: its residual
+     * part is -R T^2 dS/dT with dS/dT the central difference of S over
+     * departureTemperatureStep, on its root of lower Gibbs energy.
      */
     template <class FluidState>
     static typename FluidState::ValueType
@@ -348,7 +354,9 @@ private:
     /*!
      * \brief sum_i w_i ln(phi_i) of the composition w of phase phaseIdx on the
      *        cubic root of that phase (smallest root for oil, largest for
-     *        gas), in the closed form documented at phaseResidualEnthalpy.
+     *        gas), in the closed form documented at phaseResidualEnthalpy,
+     *        or summed from the fugacity coefficients of the
+     *        cubic-plus-association equation.
      *
      * Generic in the fluid state's value type: the derivatives of an AD state
      * are carried through.
@@ -362,6 +370,19 @@ private:
 
         ParamCache paramCache(fluidState.eosRegionIndex());
         paramCache.updatePhase(fluidState, phaseIdx);
+
+        // The cubic-plus-association equation has no closed form. Its root
+        // has the lower Gibbs energy whatever phaseIdx is.
+        if constexpr (requires { paramCache.eosRegion().cpa(); }) {
+            if (paramCache.eosRegion().cpa() != nullptr) {
+                Eval sumLnPhi = 0.0;
+                for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    sumLnPhi += fluidState.moleFraction(phaseIdx, compIdx)
+                              * paramCache.lnFugacityCoefficient(phaseIdx, compIdx);
+                }
+                return sumLnPhi;
+            }
+        }
 
         const Eval& T = fluidState.temperature(phaseIdx);
         const Eval& p = fluidState.pressure(phaseIdx);
@@ -463,6 +484,11 @@ private:
                                  stableRoot_(fluidState, phaseIdx).sumLnPhi);
     }
 
+    //! Half-width [K] of the central difference of departurePhaseEnthalpy for
+    //! the cubic-plus-association equation, about where its truncation error
+    //! (step^2) and round-off (1/step) balance.
+    static constexpr Scalar departureTemperatureStep = 1e-3;
+
     //! The residual enthalpy of departurePhaseEnthalpy, in the value type of the state.
     template <class FluidState>
     static typename FluidState::ValueType
@@ -472,6 +498,21 @@ private:
     {
         using Eval = typename FluidState::ValueType;
         using ParamCache = typename FluidSystem::template ParameterCache<Eval>;
+
+        ParamCache paramCache(fluidState.eosRegionIndex());
+        if constexpr (requires { paramCache.eosRegion().cpa(); }) {
+            if (paramCache.eosRegion().cpa() != nullptr) {
+                const Eval& T = fluidState.temperature(phaseIdx);
+                FluidState above = fluidState;
+                FluidState below = fluidState;
+                above.setTemperature(T + departureTemperatureStep);
+                below.setTemperature(T - departureTemperatureStep);
+                const Eval dSdT
+                    = (phaseSumLnPhi_(above, phaseIdx) - phaseSumLnPhi_(below, phaseIdx))
+                    / (2.0 * departureTemperatureStep);
+                return -Constants<Scalar>::R * T * T * dSdT;
+            }
+        }
 
         // the phase on another root: its composition stored as the phase of that root
         FluidState onRoot;
@@ -485,7 +526,6 @@ private:
         }
         const FluidState& state = rootIdx != phaseIdx ? onRoot : fluidState;
 
-        ParamCache paramCache(fluidState.eosRegionIndex());
         paramCache.updatePhase(state, rootIdx);
 
         const Eval& T = state.temperature(rootIdx);
