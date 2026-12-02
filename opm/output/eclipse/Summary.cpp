@@ -3042,6 +3042,16 @@ double gconsump_rate(const std::string& gname,
 
 quantity gas_consumption_rate(const fn_args& args)
 {
+    // The simulator limits a group's consumption to the gas that the group
+    // and its subordinate groups produce and import.  Use that rate when
+    // it is available, and the GCONSUMP input otherwise.
+    if (const auto xgPos = args.grp_nwrk.groupData.find(args.group_name);
+        (xgPos != args.grp_nwrk.groupData.end()) &&
+        xgPos->second.gasConsumptionRate.has_value())
+    {
+        return { *xgPos->second.gasConsumptionRate, measure::gas_surface_rate };
+    }
+
     return {
         gconsump_rate(args.group_name,
                       args.schedule[args.sim_step], args.st,
