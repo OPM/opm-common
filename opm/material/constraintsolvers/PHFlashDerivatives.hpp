@@ -274,12 +274,10 @@ struct PHFlashDerivatives {
         std::array<Scalar, numComponents> dw{};
     };
 
-    //! Whether the partial derivatives of the residual enthalpy are analytic (one evaluation in AD arithmetic, the default) or central
-    //! finite differences of the closed form (the reference)
-    static inline bool analyticDeparture = true;
-
     /*!
      * \brief The residual enthalpy of the composition w on the cubic root rootIdx at (T, p) and its partial derivatives.
+     *        The flash always uses the analytic ones; `analytic` = false gives the central finite differences of the closed form
+     *        for a test to compare with.
      *
      * Analytic: with Z the compressibility factor of the root, A and B the (dimensionless) attraction and co-volume parameters of the
      * mixture, m1 and m2 the constants of the equation of state and c its volume translation,
@@ -657,7 +655,7 @@ private:
     }
 
     //! the residual enthalpy of the phase of the state, with derivatives: its partial derivatives wrt (T, p, w) at the values of the
-    //! state (analytic or by central differences, see residualEnthalpyPartials), and the chain rule through the derivatives of T, p
+    //! state (analytic, see residualEnthalpyPartials), and the chain rule through the derivatives of T, p
     //! and w of the state
     template <class State>
     static typename State::ValueType phaseResidual_(const State& state, const unsigned phaseIdx, const unsigned rootIdx,
@@ -671,7 +669,7 @@ private:
         for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
             w[compIdx] = getValue(state.moleFraction(phaseIdx, compIdx));
         }
-        const ResidualEnthalpy d = residualEnthalpyPartials(T, p, w, rootIdx, eosRegionIdx, analyticDeparture);
+        const ResidualEnthalpy d = residualEnthalpyPartials(T, p, w, rootIdx, eosRegionIdx, true);
 
         ValueType result = ValueType(d.value) + (state.temperature(phaseIdx) - T) * d.dT + (state.pressure(phaseIdx) - p) * d.dp;
         for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
