@@ -39,6 +39,8 @@
 
 #include <external/resinsight/LibGeometry/cvfBoundingBox.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <map>
 
@@ -46,10 +48,12 @@ namespace external {
 
  RigEclipseWellLogExtractor::RigEclipseWellLogExtractor( const RigWellPath* wellpath,
                                                          const Opm::EclipseGrid& grid,
-                                                         cvf::ref<cvf::BoundingBoxTree>& cellSearchTree )
+                                                         cvf::ref<cvf::BoundingBoxTree>& cellSearchTree,
+                                                         std::optional<double>& lengthThreshold )
     : RigWellLogExtractor( wellpath, "" )
       ,m_grid(grid)
       ,m_cellSearchTree(cellSearchTree)
+      ,m_lengthThreshold(lengthThreshold)
 {
     calculateIntersection();
 }
@@ -62,6 +66,12 @@ void RigEclipseWellLogExtractor::calculateIntersection()
     if ( m_wellPathGeometry->wellPathPoints().empty() ) return;
 
     buildCellSearchTree();
+
+    if ( !m_lengthThreshold.has_value() )
+    {
+        m_lengthThreshold = computeLengthThreshold();
+    }
+    const double tolerance = m_lengthThreshold.value();
 
     for ( std::size_t wpp = 0; wpp < m_wellPathGeometry->wellPathPoints().size() - 1; ++wpp )
     {
@@ -92,10 +102,37 @@ void RigEclipseWellLogExtractor::calculateIntersection()
         double md1 = m_wellPathGeometry->measuredDepths()[wpp];
         double md2 = m_wellPathGeometry->measuredDepths()[wpp + 1];
 
-        insertIntersectionsInMap( intersections, p1, md1, p2, md2, &uniqueIntersections );
+        insertIntersectionsInMap( intersections, p1, md1, p2, md2, tolerance, &uniqueIntersections );
     }
 
     this->populateReturnArrays( uniqueIntersections );
+}
+
+// Modified version of ApplicationLibCode\ReservoirDataModel\RigEclipseWellLogExtractor.cpp
+double RigEclipseWellLogExtractor::computeLengthThreshold() const
+{
+    // Default length tolerance for most common grid sizes
+    double tolerance = 0.01;
+
+    // For grids with very thin z-layers, reduce the tolerance to be able to find the intersections
+    // If not, the intersection will be considered as non-valid cell edge intersection and discarded
+    // https://github.com/OPM/ResInsight/issues/9244
+
+    const std::size_t numActive = m_grid.getNumActive();
+    if ( numActive > 0 )
+    {
+        double sumDZ = 0.0;
+        for ( std::size_t activeIndex = 0; activeIndex < numActive; ++activeIndex )
+        {
+            sumDZ += std::abs( m_grid.getCellThickness( m_grid.getGlobalIndex( activeIndex ) ) );
+        }
+        const double averageDZ = sumDZ / numActive;
+
+        const double scaleFactor = 0.05;
+        tolerance                = std::min( tolerance, averageDZ * scaleFactor );
+    }
+
+    return tolerance;
 }
 
 // Modified version of ApplicationLibCode\ReservoirDataModel\RigEclipseWellLogExtractor.cpp
