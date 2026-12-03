@@ -31,6 +31,7 @@
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/TimingMacros.hpp>
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 
 #include <opm/common/utility/gpuDecorators.hpp>
@@ -105,7 +106,7 @@ public:
         using Evaluation = typename std::remove_reference<decltype(values[0])>::type;
 
         values[Traits::wettingPhaseIdx] = 0.0; // reference phase
-        values[Traits::nonWettingPhaseIdx] = pcnw<FluidState, Evaluation>(params, fs);
+        values[Traits::nonWettingPhaseIdx] = pcnw<Evaluation>(params, fs);
     }
 
     /*!
@@ -125,14 +126,15 @@ public:
         OPM_TIMEFUNCTION_LOCAL(Subsystem::SatProps);
         using Evaluation = typename std::remove_reference<decltype(values[0])>::type;
 
-        values[Traits::wettingPhaseIdx] = krw<FluidState, Evaluation>(params, fs);
-        values[Traits::nonWettingPhaseIdx] = krn<FluidState, Evaluation>(params, fs);
+        values[Traits::wettingPhaseIdx] = krw<Evaluation>(params, fs);
+        values[Traits::nonWettingPhaseIdx] = krn<Evaluation>(params, fs);
     }
 
     /*!
      * \brief The capillary pressure-saturation curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     OPM_HOST_DEVICE static Evaluation pcnw(const Params& params, const FluidState& fs)
     {
         OPM_TIMEFUNCTION_LOCAL(Subsystem::SatProps);
@@ -159,7 +161,8 @@ public:
     /*!
      * \brief The saturation-capillary pressure curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     OPM_HOST_DEVICE static Evaluation Sw(const Params& /* params */, const FluidState& /* fs */)
     { OPM_THROW(std::logic_error, "Not implemented: Sw()"); }
 
@@ -171,9 +174,10 @@ public:
      * \brief Calculate the non-wetting phase saturations depending on
      *        the phase pressures.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     OPM_HOST_DEVICE static Evaluation Sn(const Params& params, const FluidState& fs)
-    { return 1 - Sw<FluidState, Scalar>(params, fs); }
+    { return 1 - Sw<Evaluation>(params, fs); }
 
     template <class Evaluation>
     OPM_HOST_DEVICE static Evaluation twoPhaseSatSn(const Params& params, const Evaluation& pC)
@@ -183,7 +187,8 @@ public:
      * \brief The relative permeability for the wetting phase of the
      *        porous medium
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     OPM_HOST_DEVICE static Evaluation krw(const Params& params, const FluidState& fs)
     {
         OPM_TIMEFUNCTION_LOCAL(Subsystem::SatProps);
@@ -211,7 +216,8 @@ public:
      * \brief The relative permeability for the non-wetting phase
      *        of the porous medium
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     OPM_HOST_DEVICE static Evaluation krn(const Params& params, const FluidState& fs)
     {
         OPM_TIMEFUNCTION_LOCAL(Subsystem::SatProps);
