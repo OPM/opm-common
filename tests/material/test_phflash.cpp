@@ -135,8 +135,7 @@ double enthalpyF1(const double pressure, const double temperature, const Enthalp
 {
     FlashCase<numComponentsF1> probe{"enthalpy probe", pressure, temperature, z};
     const auto outcome = runFlash<FluidSystemF1, EvaluationF1>(probe);
-    return EnthalpyF1::mixtureEnthalpy(outcome.state, Opm::FlashTest::f1CpTable(),
-                                       /*eosRegionIdx=*/0, model);
+    return EnthalpyF1::mixtureEnthalpy(outcome.state, Opm::FlashTest::f1CpTable(), model);
 }
 
 // The search with and without the Newton stage. The tests of the bracket
@@ -151,8 +150,7 @@ double recoverTemperatureF1(const double pressure, const double hSpec,
                             const double startTemperature = f1Temperature)
 {
     auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(pressure, startTemperature, z);
-    const bool ok = Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance,
-                                 /*eosRegionIdx=*/0);
+    const bool ok = Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance);
     BOOST_REQUIRE_MESSAGE(ok, "PHFlash found no solution for hSpec = " << hSpec);
     return Opm::getValue(fs.temperature(0));
 }
@@ -175,13 +173,12 @@ struct RecordingEnthalpyF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         const double T = Opm::getValue(fs.temperature(0));
         lowest = std::min(lowest, T);
         highest = std::max(highest, T);
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
     }
 };
 
@@ -195,12 +192,11 @@ struct EnthalpyUpTo420KF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         if (Opm::getValue(fs.temperature(0)) > limit)
             throw std::runtime_error("no enthalpy above 420 K");
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
     }
 };
 
@@ -217,13 +213,12 @@ struct EnthalpyFailingCallsF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         ++calls;
         if (calls >= firstFailure && calls <= lastFailure)
             throw std::runtime_error("no enthalpy at this trial");
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
     }
 };
 
@@ -238,10 +233,9 @@ struct EnthalpyStepAt350KF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
-        const double h = EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        const double h = EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
         return Opm::getValue(fs.temperature(0)) > stepTemperature ? h + step : h;
     }
 };
@@ -256,11 +250,10 @@ struct PassThroughEnthalpyF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         ++calls;
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
     }
 };
 
@@ -274,11 +267,10 @@ struct CallerStateEnthalpyF1
 
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         ++calls;
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
     }
 };
 
@@ -303,11 +295,10 @@ struct GenericCallerStateEnthalpyF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         ++calls;
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model) + fs.enthalpyShift;
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model) + fs.enthalpyShift;
     }
 };
 
@@ -331,7 +322,6 @@ struct QuarticEnthalpyF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>&,
-                                  const unsigned,
                                   const EnthalpyModel)
     {
         const double T = Opm::getValue(fs.temperature(0));
@@ -362,7 +352,6 @@ struct EnthalpyWithFailingRangeF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>&,
-                                  const unsigned,
                                   const EnthalpyModel)
     {
         const double T = Opm::getValue(fs.temperature(0));
@@ -383,7 +372,6 @@ struct LinearEnthalpyFrom365KF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>&,
-                                  const unsigned,
                                   const EnthalpyModel)
     {
         const double T = Opm::getValue(fs.temperature(0));
@@ -407,7 +395,6 @@ struct EnthalpyBadCallF1
     template <class FluidState>
     static Scalar mixtureEnthalpy(const FluidState& fs,
                                   const Opm::CpTable<Scalar, numComponentsF1>& cpTable,
-                                  const unsigned eosRegionIdx,
                                   const EnthalpyModel model)
     {
         if (++calls == badCall) {
@@ -415,7 +402,7 @@ struct EnthalpyBadCallF1
                 DUNE_THROW(Dune::FMatrixError, "singular matrix at this trial");
             return std::numeric_limits<Scalar>::quiet_NaN();
         }
-        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, eosRegionIdx, model);
+        return EnthalpyF1::mixtureEnthalpy(fs, cpTable, model);
     }
 };
 
@@ -447,7 +434,7 @@ double enthalpyF2(const double pressure, const double temperature,
 {
     return EnthalpyF2::mixtureEnthalpy(carriedState<FluidSystemF2, EvaluationF2>(pressure,
                                                                                 temperature, z),
-                                       Opm::FlashTest::f2CpTable(), /*eosRegionIdx=*/0,
+                                       Opm::FlashTest::f2CpTable(),
                                        EnthalpyModel::eos_departure);
 }
 
@@ -482,8 +469,7 @@ template <class Flash, class FluidState>
 bool solvedFromSplit(FluidState& fs, const double hSpec, const typename Flash::Config& cfg)
 {
     DebugMessages messages;
-    BOOST_REQUIRE(Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance,
-                               /*eosRegionIdx=*/0, 1));
+    BOOST_REQUIRE(Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance, 1));
     return messages.contain("solved from the incoming phase split");
 }
 
@@ -543,12 +529,11 @@ BOOST_AUTO_TEST_CASE(TernaryF2)
         cfg.model = model;
         FlashCase<numComponentsF2> probe{"F2 enthalpy probe", f2Pressure, Tstar, f2Z};
         const auto outcome = runFlash<FluidSystemF2, EvaluationF2>(probe);
-        const double hSpec = EnthalpyF2::mixtureEnthalpy(outcome.state, cfg.cpTable,
-                                                         /*eosRegionIdx=*/0, model);
+        const double hSpec = EnthalpyF2::mixtureEnthalpy(outcome.state, cfg.cpTable, model);
 
         auto fs = makeInitialState<FluidSystemF2, EvaluationF2>(f2Pressure, 350., f2Z);
         const bool ok = PhFlashF2::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                         ptTolerance, /*eosRegionIdx=*/0);
+                                         ptTolerance);
         BOOST_REQUIRE(ok);
         BOOST_CHECK_MESSAGE(std::abs(Opm::getValue(fs.temperature(0)) - Tstar) < roundTripTolerance,
                             "F2 round trip failed for model " << static_cast<int>(model));
@@ -612,16 +597,14 @@ BOOST_AUTO_TEST_CASE(OutsideCpFitRangeReturnsFalse)
     const double hSpec = enthalpyF1(f1Pressure, 300., EnthalpyModel::caloric);
 
     auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
-    BOOST_CHECK(!PhFlashF1::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance,
-                                  /*eosRegionIdx=*/0));
+    BOOST_CHECK(!PhFlashF1::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance));
 }
 
 BOOST_AUTO_TEST_CASE(UnpopulatedCpTableReturnsFalse)
 {
     PhFlashF1::Config cfg; // all-zero cp table: H(T) = 0 everywhere
     auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
-    BOOST_CHECK(!PhFlashF1::solve(fs, 0.0, cfg, PTFlashMethod::Ssi, ptTolerance,
-                                  /*eosRegionIdx=*/0));
+    BOOST_CHECK(!PhFlashF1::solve(fs, 0.0, cfg, PTFlashMethod::Ssi, ptTolerance));
 }
 
 BOOST_AUTO_TEST_CASE(EnthalpyAboveRangeReturnsFalse)
@@ -633,7 +616,7 @@ BOOST_AUTO_TEST_CASE(EnthalpyAboveRangeReturnsFalse)
         cfg.newtonStart = newtonStart;
         auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
         BOOST_CHECK_MESSAGE(!PhFlashF1::solve(fs, hAboveMax, cfg, PTFlashMethod::Ssi,
-                                              ptTolerance, /*eosRegionIdx=*/0),
+                                              ptTolerance),
                             "newtonStart " << newtonStart);
     }
 }
@@ -674,7 +657,7 @@ BOOST_AUTO_TEST_CASE(BracketSearchNeedsNoIncomingTemperature)
             }
 
             BOOST_REQUIRE(PhFlashF1::solve(fs, enthalpyF1(f1Pressure, Tstar, model), cfg,
-                                           PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0));
+                                           PTFlashMethod::Ssi, ptTolerance));
             BOOST_CHECK(!fs.readBeforeSet);
             BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
         }
@@ -719,7 +702,7 @@ BOOST_AUTO_TEST_CASE(RootBeyondEvaluableRangeReturnsFalse)
         cfg.newtonStart = newtonStart;
         auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
         BOOST_CHECK_MESSAGE(!FlashUpTo420K::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                                  ptTolerance, /*eosRegionIdx=*/0),
+                                                  ptTolerance),
                             "newtonStart " << newtonStart);
     }
 }
@@ -737,7 +720,7 @@ BOOST_AUTO_TEST_CASE(NoEvaluableTemperatureReturnsFalse)
         cfg.newtonStart = newtonStart;
         auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
         BOOST_CHECK_MESSAGE(!FlashUpTo420K::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                                  ptTolerance, /*eosRegionIdx=*/0),
+                                                  ptTolerance),
                             "newtonStart " << newtonStart);
     }
 }
@@ -842,7 +825,7 @@ BOOST_AUTO_TEST_CASE(TargetBelowEvaluableRangeReturnsFalse)
         for (const double hSpec : {364.5, 364.999}) {
             auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
             BOOST_CHECK_MESSAGE(!FlashFrom365K::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                                      ptTolerance, /*eosRegionIdx=*/0),
+                                                      ptTolerance),
                                 "newtonStart " << newtonStart << ": hSpec = " << hSpec
                                 << " accepted at " << Opm::getValue(fs.temperature(0)) << " K");
         }
@@ -981,7 +964,7 @@ BOOST_AUTO_TEST_CASE(NoEvaluableReplacementReturnsFalse)
         cfg.newtonStart = newtonStart;
         auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
         BOOST_CHECK_MESSAGE(!FlashFailingCalls::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                                      ptTolerance, /*eosRegionIdx=*/0),
+                                                      ptTolerance),
                             "newtonStart " << newtonStart);
     }
 }
@@ -1054,7 +1037,7 @@ BOOST_AUTO_TEST_CASE(MatrixErrorIsNotEvaluable)
             auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
             bool solved = true;
             BOOST_CHECK_NO_THROW(solved = FlashBadCall::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                                              ptTolerance, /*eosRegionIdx=*/0));
+                                                              ptTolerance));
             BOOST_CHECK_EQUAL(solved, newtonStart);
             if (solved) {
                 BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, roundTripTolerance);
@@ -1083,7 +1066,7 @@ BOOST_AUTO_TEST_CASE(EnthalpyStepReturnsFalse)
             cfg.newtonStart = newtonStart;
             auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, f1Temperature, f1Z);
             BOOST_CHECK(!Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi,
-                                      ptTolerance, /*eosRegionIdx=*/0));
+                                      ptTolerance));
             BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0))
                               - EnthalpyStepAt350KF1::stepTemperature,
                               cfg.temperatureTolerance);
@@ -1225,8 +1208,7 @@ void checkBracketSearchAlone()
                 CallerState fs(makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, Tstar,
                                                                              f1Z));
                 Provider::calls = 0;
-                BOOST_REQUIRE(Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance,
-                                           /*eosRegionIdx=*/0));
+                BOOST_REQUIRE(Flash::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance));
                 BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
                 calls[newtonStart] = Provider::calls;
             }
@@ -1276,7 +1258,7 @@ BOOST_AUTO_TEST_CASE(TwoPhaseSplitF2)
         const double hSpec = enthalpyF2(pressure, Tstar, z);
         auto reference = makeInitialState<FluidSystemF2, EvaluationF2>(pressure, Tstar, z);
         BOOST_REQUIRE(PhFlashF2::solve(reference, hSpec, bracketOnly, PTFlashMethod::Ssi,
-                                       ptTolerance, /*eosRegionIdx=*/0));
+                                       ptTolerance));
         for (const double start : starts) {
             BOOST_TEST_CONTEXT(pressure << " Pa, " << Tstar << " K from " << start << " K") {
                 auto fs = carriedState<FluidSystemF2, EvaluationF2>(pressure, start, z);
@@ -1363,7 +1345,7 @@ BOOST_AUTO_TEST_CASE(SinglePhaseSolutionInsideTwoPhaseRegionF1)
     bracketOnly.newtonStart = false;
     auto reference = carriedState<FluidSystemF1, EvaluationF1>(pressure, 380., f1Z);
     BOOST_REQUIRE(PhFlashF1::solve(reference, hSpec, bracketOnly, PTFlashMethod::Ssi,
-                                   ptTolerance, /*eosRegionIdx=*/0));
+                                   ptTolerance));
     auto fs = carriedState<FluidSystemF1, EvaluationF1>(pressure, 380., f1Z);
     BOOST_REQUIRE_EQUAL(Opm::getValue(fs.L()), 1.);
     BOOST_CHECK(solvedFromSplit<PhFlashF1>(fs, hSpec, cfg));
@@ -1447,11 +1429,8 @@ BOOST_AUTO_TEST_CASE(TightEnthalpyToleranceF2)
     for (const double start : {Tstar - 20., Tstar - 1., Tstar + 1., Tstar + 20.}) {
         BOOST_TEST_CONTEXT("from " << start << " K") {
             auto fs = carriedState<FluidSystemF2, EvaluationF2>(pressure, start, f2Z);
-            BOOST_REQUIRE(PhFlashF2::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance,
-                                           /*eosRegionIdx=*/0));
-            const double residual
-                = EnthalpyF2::mixtureEnthalpy(fs, cfg.cpTable, /*eosRegionIdx=*/0, cfg.model)
-                  - hSpec;
+            BOOST_REQUIRE(PhFlashF2::solve(fs, hSpec, cfg, PTFlashMethod::Ssi, ptTolerance));
+            const double residual = EnthalpyF2::mixtureEnthalpy(fs, cfg.cpTable, cfg.model) - hSpec;
             BOOST_CHECK_SMALL(residual, cfg.enthalpyTolerance);
             BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
         }
@@ -1469,7 +1448,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         DebugMessages messages;
         auto fs = makeInitialState<FluidSystemF1, EvaluationF1>(f1Pressure, 310., f1Z);
         BOOST_REQUIRE(PhFlashF1::solve(fs, hDeparture, newtonConfigF1(EnthalpyModel::eos_departure),
-                                       PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
+                                       PTFlashMethod::Ssi, ptTolerance, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
         BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
@@ -1480,7 +1459,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         const double hCaloric = enthalpyF1(f1Pressure, Tstar, EnthalpyModel::caloric);
         auto fs = carriedState<FluidSystemF1, EvaluationF1>(f1Pressure, 310., f1Z);
         BOOST_REQUIRE(PhFlashF1::solve(fs, hCaloric, newtonConfigF1(EnthalpyModel::caloric),
-                                       PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
+                                       PTFlashMethod::Ssi, ptTolerance, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
         BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
@@ -1493,7 +1472,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         auto fs = carriedState<FluidSystemF1, EvaluationF1>(f1Pressure, Tstar, f1Z);
         PassThroughEnthalpyF1::calls = 0;
         BOOST_REQUIRE(Flash::solve(fs, hDeparture, newtonConfigF1(EnthalpyModel::eos_departure),
-                                   PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0));
+                                   PTFlashMethod::Ssi, ptTolerance));
         BOOST_CHECK_EQUAL(PassThroughEnthalpyF1::calls, 4);
         BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
@@ -1503,7 +1482,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         DebugMessages messages;
         auto fs = carriedState<FluidSystemF1, EvaluationF1>(f1Pressure, 310., f1Z);
         BOOST_REQUIRE(PhFlashF1::solve(fs, hDeparture, makeConfigF1(EnthalpyModel::eos_departure),
-                                       PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
+                                       PTFlashMethod::Ssi, ptTolerance, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
         BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
     }
@@ -1517,7 +1496,7 @@ BOOST_AUTO_TEST_CASE(SplitIsNotUsed)
         const double L0 = Opm::getValue(fs.L());
         BOOST_REQUIRE(L0 > 0. && L0 < 1.);
         BOOST_REQUIRE(PhFlashF2::solve(fs, enthalpyF2(50e5, TstarF2, z), departureConfigF2(),
-                                       PTFlashMethod::Ssi, ptTolerance, /*eosRegionIdx=*/0, 1));
+                                       PTFlashMethod::Ssi, ptTolerance, 1));
         BOOST_CHECK(!messages.contain("incoming phase split"));
         BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - TstarF2, stageTolerance);
     }
