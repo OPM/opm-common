@@ -579,7 +579,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 components[compIdx] = {molarMass(compIdx),
                                        region.criticalTemperature(compIdx),
                                        region.criticalPressure(compIdx),
-                                       region.criticalVolume(compIdx),
+                                       region.criticalVolume(compIdx) * 1e-3,
                                        region.acentricFactor(compIdx)};
             }
             return Flash(*eos, components, waterComponentIndex(), tolerance);
