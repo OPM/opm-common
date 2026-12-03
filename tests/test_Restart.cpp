@@ -1497,6 +1497,41 @@ BOOST_AUTO_TEST_CASE(ReadWrite_Guide_Rate_Last_Update)
     }
 }
 
+// The gas consumption rate of a group is optional.  Both a known rate, also
+// a rate of zero, and an unknown one must be read back, and what follows in
+// the buffer must still be read correctly.
+BOOST_AUTO_TEST_CASE(ReadWrite_Group_Gas_Consumption_Rate)
+{
+    auto src = Opm::data::GroupAndNetworkValues{};
+    src.groupData["G_1"].gasConsumptionRate = 12.5;
+    src.groupData["G_2"].gasConsumptionRate = 0.0;
+    src.groupData["G_3"].gasConsumptionRate = std::nullopt;
+    src.groupData["G_4"].gasConsumptionRate = 7.25;
+    src.nodeData["N_1"].pressure = 123.0;
+    src.guideRateLastUpdate = 10.0*Opm::unit::day;
+
+    MessageBuffer buffer;
+    src.write(buffer);
+
+    auto dest = Opm::data::GroupAndNetworkValues{};
+    dest.read(buffer);
+
+    BOOST_CHECK_MESSAGE(dest == src, "Group and network values must be "
+                        "the same after writing and reading");
+    BOOST_CHECK(dest.groupData.at("G_2").gasConsumptionRate.has_value());
+    BOOST_CHECK(! dest.groupData.at("G_3").gasConsumptionRate.has_value());
+
+    // Reading an unknown rate clears a rate already in the object.
+    MessageBuffer groupBuffer;
+    Opm::data::GroupData{}.write(groupBuffer);
+
+    auto group = Opm::data::GroupData{};
+    group.gasConsumptionRate = 12.5;
+    group.read(groupBuffer);
+
+    BOOST_CHECK(! group.gasConsumptionRate.has_value());
+}
+
 namespace {
     void checkAllEntriesAre(const double x,
                             std::string_view arrayName,

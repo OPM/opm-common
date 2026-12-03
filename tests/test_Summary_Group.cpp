@@ -613,7 +613,9 @@ std::string gasConsumptionDeck(const std::string& unit_system)
 {
     return targetDeckStart(unit_system) + R"(SUMMARY
 FGCR
+FGCT
 FGSR
+FGST
 GGCR
 /
 GGIMR
@@ -670,6 +672,8 @@ BOOST_AUTO_TEST_CASE(reported_rate_wins_over_schedule)
             BOOST_CHECK_CLOSE(st.get_group_var("G_1", "GGCR"), 800.0, 1.0e-10);
             BOOST_CHECK_CLOSE(st.get_group_var("G_2", "GGCR"), 300.0, 1.0e-10);
             BOOST_CHECK_CLOSE(st.get("FGCR"), 1100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCT"), 1100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGST"), -1000.0, 1.0e-10);
 
             // Rates limited by the simulator, SI, from 0 and 100 in the
             // deck's own units.  G_1 has no gas, G_2 only its import.
@@ -692,6 +696,23 @@ BOOST_AUTO_TEST_CASE(reported_rate_wins_over_schedule)
             BOOST_CHECK_SMALL(st.get_group_var("G_1", "GGSR"), 1.0e-10);
             BOOST_CHECK_SMALL(st.get_group_var("G_2", "GGSR"), 1.0e-10);
             BOOST_CHECK_SMALL(st.get("FGSR"), 1.0e-10);
+
+            // The totals follow the limited rates.
+            BOOST_CHECK_CLOSE(st.get("FGCT"), 1200.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGST"), -1000.0, 1.0e-10);
+
+            // Groups with data, but without a reported rate: the GCONSUMP
+            // input again.
+            for (auto& groupData : cfg.grp_nwrk.groupData) {
+                groupData.second.gasConsumptionRate.reset();
+            }
+
+            writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 3.0*day, values, st);
+
+            BOOST_CHECK_CLOSE(st.get_group_var("G_1", "GGCR"), 800.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get_group_var("G_2", "GGCR"), 300.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCR"), 1100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCT"), 2300.0, 1.0e-10);
         }
     }
 }

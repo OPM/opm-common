@@ -113,9 +113,14 @@ namespace Opm { namespace data {
         GroupGuideRates  guideRates{};
 
         /// Gas consumption rate of the group and its subordinate groups,
-        /// limited to the gas the group produces and imports.  Unset when
-        /// the simulator did not compute it; the summary output then uses
-        /// the GCONSUMP input instead.
+        /// limited to the gas the group produces and imports.  SI gas surface
+        /// rate, positive for consumption.  The rates of the subordinate
+        /// groups are included times their efficiency factors (GEFAC); the
+        /// group's own factor is not applied.  The value is read for each
+        /// group, FIELD included, without summing over subordinate groups,
+        /// and must be the same on all processes.  Unset when the simulator
+        /// did not compute it; the summary output then uses the GCONSUMP
+        /// input instead.
         std::optional<double> gasConsumptionRate{};
 
         template <class MessageBufferType>
