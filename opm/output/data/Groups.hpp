@@ -112,11 +112,28 @@ namespace Opm { namespace data {
         GroupConstraints currentControl;
         GroupGuideRates  guideRates{};
 
+        /// Gas consumption rate of the group and its subordinate groups,
+        /// limited to the gas the group produces and imports.  SI gas surface
+        /// rate, positive for consumption.  The rates of the subordinate
+        /// groups are included times their efficiency factors (GEFAC); the
+        /// group's own factor is not applied.  The value is read for each
+        /// group, FIELD included, without summing over subordinate groups,
+        /// and must be the same on all processes.  Unset when the simulator
+        /// did not compute it; the summary output then uses the GCONSUMP
+        /// input instead.
+        std::optional<double> gasConsumptionRate{};
+
         template <class MessageBufferType>
         void write(MessageBufferType& buffer) const
         {
             this->currentControl.write(buffer);
             this->guideRates    .write(buffer);
+
+            const int hasGasConsumption = this->gasConsumptionRate.has_value();
+            buffer.write(hasGasConsumption);
+            if (hasGasConsumption) {
+                buffer.write(*this->gasConsumptionRate);
+            }
         }
 
         template <class MessageBufferType>
@@ -124,12 +141,24 @@ namespace Opm { namespace data {
         {
             this->currentControl.read(buffer);
             this->guideRates    .read(buffer);
+
+            int hasGasConsumption = 0;
+            buffer.read(hasGasConsumption);
+            if (hasGasConsumption) {
+                double rate = 0.0;
+                buffer.read(rate);
+                this->gasConsumptionRate = rate;
+            }
+            else {
+                this->gasConsumptionRate.reset();
+            }
         }
 
         bool operator==(const GroupData& other) const
         {
-            return this->currentControl == other.currentControl
-                && this->guideRates     == other.guideRates;
+            return this->currentControl     == other.currentControl
+                && this->guideRates         == other.guideRates
+                && this->gasConsumptionRate == other.gasConsumptionRate;
         }
 
         template<class Serializer>
@@ -137,12 +166,14 @@ namespace Opm { namespace data {
         {
             serializer(currentControl);
             serializer(guideRates);
+            serializer(gasConsumptionRate);
         }
 
         static GroupData serializationTestObject()
         {
           return GroupData{GroupConstraints::serializationTestObject(),
-                           GroupGuideRates::serializationTestObject()};
+                           GroupGuideRates::serializationTestObject(),
+                           123.4};
         }
     };
 

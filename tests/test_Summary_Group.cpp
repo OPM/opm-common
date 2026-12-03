@@ -603,3 +603,118 @@ BOOST_AUTO_TEST_CASE(reported_target_wins_over_schedule)
 }
 
 BOOST_AUTO_TEST_SUITE_END()
+
+// =====================================================================
+
+namespace {
+
+// Two groups with GCONSUMP gas consumption and import, and no wells.
+std::string gasConsumptionDeck(const std::string& unit_system)
+{
+    return targetDeckStart(unit_system) + R"(SUMMARY
+FGCR
+FGCT
+FGSR
+FGST
+GGCR
+/
+GGIMR
+/
+GGSR
+/
+SCHEDULE
+GRUPTREE
+  'G_1' 'FIELD' /
+  'G_2' 'FIELD' /
+/
+GCONSUMP
+  'G_1' 800   0 /
+  'G_2' 300 100 /
+/
+TSTEP
+ 2*1 /
+END
+)";
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_SUITE(GroupGasConsumption)
+
+// The gas consumption rate the simulator reports for a group, limited to
+// the gas the group has, is reported as that group's GGCR and enters its
+// sales rate GGSR; a group without a reported rate gets the GCONSUMP input
+// of the group and its subordinate groups.  The import rate is never
+// limited.
+//
+// Run in both METRIC and FIELD units: the reported rate is in SI and must
+// come out as a gas surface rate in the summary's own unit.
+BOOST_AUTO_TEST_CASE(reported_rate_wins_over_schedule)
+{
+    for (const auto* unit_system : { "METRIC", "FIELD" }) {
+        BOOST_TEST_CONTEXT("Unit system " << unit_system) {
+            SlaveGroupSetup cfg{"GROUP_GAS_CONSUMPTION", gasConsumptionDeck(unit_system)};
+
+            auto writer = out::Summary {
+                cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+            };
+
+            auto st = SummaryState { TimeService::now(), 0.0 };
+
+            auto values = out::Summary::DynamicSimulatorState{};
+            values.well_solution = &cfg.wells;
+            values.wbp = &cfg.wbp;
+            values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+            // No reported rates: the GCONSUMP input, summed up the tree.
+            writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+            BOOST_CHECK_CLOSE(st.get_group_var("G_1", "GGCR"), 800.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get_group_var("G_2", "GGCR"), 300.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCR"), 1100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCT"), 1100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGST"), -1000.0, 1.0e-10);
+
+            // Rates limited by the simulator, SI, from 0 and 100 in the
+            // deck's own units.  G_1 has no gas, G_2 only its import.
+            using M = UnitSystem::measure;
+            const auto& units = cfg.es.getUnits();
+            cfg.grp_nwrk.groupData["G_1"].gasConsumptionRate = 0.0;
+            cfg.grp_nwrk.groupData["G_2"].gasConsumptionRate = units.to_si(M::gas_surface_rate, 100.0);
+            cfg.grp_nwrk.groupData["FIELD"].gasConsumptionRate = units.to_si(M::gas_surface_rate, 100.0);
+
+            writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 2.0*day, values, st);
+
+            BOOST_CHECK_SMALL(st.get_group_var("G_1", "GGCR"), 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get_group_var("G_2", "GGCR"), 100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCR"), 100.0, 1.0e-10);
+
+            // The import is not limited.
+            BOOST_CHECK_CLOSE(st.get_group_var("G_2", "GGIMR"), 100.0, 1.0e-10);
+
+            // Sales: production - injection + import - consumption.
+            BOOST_CHECK_SMALL(st.get_group_var("G_1", "GGSR"), 1.0e-10);
+            BOOST_CHECK_SMALL(st.get_group_var("G_2", "GGSR"), 1.0e-10);
+            BOOST_CHECK_SMALL(st.get("FGSR"), 1.0e-10);
+
+            // The totals follow the limited rates.
+            BOOST_CHECK_CLOSE(st.get("FGCT"), 1200.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGST"), -1000.0, 1.0e-10);
+
+            // Groups with data, but without a reported rate: the GCONSUMP
+            // input again.
+            for (auto& groupData : cfg.grp_nwrk.groupData) {
+                groupData.second.gasConsumptionRate.reset();
+            }
+
+            writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 3.0*day, values, st);
+
+            BOOST_CHECK_CLOSE(st.get_group_var("G_1", "GGCR"), 800.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get_group_var("G_2", "GGCR"), 300.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCR"), 1100.0, 1.0e-10);
+            BOOST_CHECK_CLOSE(st.get("FGCT"), 2300.0, 1.0e-10);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END()
