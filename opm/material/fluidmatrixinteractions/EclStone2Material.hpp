@@ -29,6 +29,7 @@
 
 #include "EclStone2MaterialParams.hpp"
 
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 
@@ -138,9 +139,9 @@ public:
                                    const FluidState& state)
     {
         using Evaluation = typename std::remove_reference<decltype(values[0])>::type;
-        values[gasPhaseIdx] = pcgn<FluidState, Evaluation, Args...>(params, state);
+        values[gasPhaseIdx] = pcgn<Evaluation, Args...>(params, state);
         values[oilPhaseIdx] = 0;
-        values[waterPhaseIdx] = - pcnw<FluidState, Evaluation, Args...>(params, state);
+        values[waterPhaseIdx] = - pcnw<Evaluation, Args...>(params, state);
         Valgrind::CheckDefined(values[gasPhaseIdx]);
         Valgrind::CheckDefined(values[oilPhaseIdx]);
         Valgrind::CheckDefined(values[waterPhaseIdx]);
@@ -267,7 +268,7 @@ public:
      * p_{c,gn} = p_g - p_n
      * \f]
      */
-    template <class FluidState, class Evaluation, class ...Args>
+    template <class Evaluation, class ...Args, class FluidState>
     static Evaluation pcgn(const Params& params,
                            const FluidState& fs)
     {
@@ -285,7 +286,7 @@ public:
      * p_{c,nw} = p_n - p_w
      * \f]
      */
-    template <class FluidState, class Evaluation, class ...Args>
+    template <class Evaluation, class ...Args, class FluidState>
     static Evaluation pcnw(const Params& params,
                            const FluidState& fs)
     {
@@ -312,7 +313,8 @@ public:
     /*!
      * \brief The saturation of the gas phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sg(const Params& /* params */,
                          const FluidState& /* fluidState */)
     {
@@ -322,7 +324,8 @@ public:
     /*!
      * \brief The saturation of the non-wetting (i.e., oil) phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& /* params */,
                          const FluidState& /* fluidState */)
     {
@@ -332,7 +335,8 @@ public:
     /*!
      * \brief The saturation of the wetting (i.e., water) phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& /* params */,
                          const FluidState& /* fluidState */)
     {
@@ -361,15 +365,15 @@ public:
     {
         using Evaluation = typename std::remove_reference<decltype(values[0])>::type;
 
-        values[waterPhaseIdx] = krw<FluidState, Evaluation, Args...>(params, fluidState);
-        values[oilPhaseIdx] = krn<FluidState, Evaluation, Args...>(params, fluidState);
-        values[gasPhaseIdx] = krg<FluidState, Evaluation, Args...>(params, fluidState);
+        values[waterPhaseIdx] = krw<Evaluation, Args...>(params, fluidState);
+        values[oilPhaseIdx] = krn<Evaluation, Args...>(params, fluidState);
+        values[gasPhaseIdx] = krg<Evaluation, Args...>(params, fluidState);
     }
 
     /*!
      * \brief The relative permeability of the gas phase.
      */
-    template <class FluidState, class Evaluation, class ...Args>
+    template <class Evaluation, class ...Args, class FluidState>
     static Evaluation krg(const Params& params,
                           const FluidState& fluidState)
     {
@@ -381,7 +385,7 @@ public:
     /*!
      * \brief The relative permeability of the wetting phase.
      */
-    template <class FluidState, class Evaluation, class ...Args>
+    template <class Evaluation, class ...Args, class FluidState>
     static Evaluation krw(const Params& params,
                           const FluidState& fluidState)
     {
@@ -392,7 +396,7 @@ public:
     /*!
      * \brief The relative permeability of the non-wetting (i.e., oil) phase.
      */
-    template <class FluidState, class Evaluation, class ...Args>
+    template <class Evaluation, class ...Args, class FluidState>
     static Evaluation krn(const Params& params,
                           const FluidState& fluidState)
     {

@@ -29,6 +29,7 @@
 
 #include "EffToAbsLawParams.hpp"
 
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/fluidstates/SaturationOverlayFluidState.hpp>
 
 namespace Opm {
@@ -167,7 +168,8 @@ public:
      *         constitutive relation (e.g. Brooks & Corey, van
      *         Genuchten, linear...)
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& params, const FluidState& fs)
     {
         typedef SaturationOverlayFluidState<FluidState> OverlayFluidState;
@@ -184,7 +186,7 @@ public:
                                                         phaseIdx));
         }
 
-        return EffLaw::template pcnw<OverlayFluidState, Evaluation>(params, overlayFs);
+        return EffLaw::template pcnw<Evaluation>(params, overlayFs);
     }
 
     template <class Evaluation>
@@ -212,11 +214,12 @@ public:
      * \brief Calculate wetting liquid phase saturation given that
      *        the rest of the fluid state has been initialized
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& params, const FluidState& fs)
     {
         return absoluteSaturation(params,
-                                  EffLaw::template Sw<FluidState, Evaluation>(params, fs),
+                                  EffLaw::template Sw<Evaluation>(params, fs),
                                   Traits::wettingPhaseIdx);
     }
 
@@ -231,11 +234,12 @@ public:
      * \brief Calculate non-wetting liquid phase saturation given that
      *        the rest of the fluid state has been initialized
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& params, const FluidState& fs)
     {
         return absoluteSaturation(params,
-                                  EffLaw::template Sn<FluidState, Evaluation>(params, fs),
+                                  EffLaw::template Sn<Evaluation>(params, fs),
                                   Traits::nonWettingPhaseIdx);
     }
 
@@ -254,12 +258,13 @@ public:
      *
      * This method is only available for at least three fluid phases
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static typename std::enable_if< (Traits::numPhases > 2), Evaluation>::type
     Sg(const Params& params, const FluidState& fs)
     {
         return absoluteSaturation(params,
-                                  EffLaw::template Sg<FluidState, Evaluation>(params, fs),
+                                  EffLaw::template Sg<Evaluation>(params, fs),
                                   Traits::gasPhaseIdx);
     }
 
@@ -273,7 +278,8 @@ public:
      * \return          Relative permeability of the wetting phase calculated as implied by EffLaw e.g. Brooks & Corey, van Genuchten, linear... .
      *
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& params, const FluidState& fs)
     {
         typedef SaturationOverlayFluidState<FluidState> OverlayFluidState;
@@ -290,7 +296,7 @@ public:
                                                         phaseIdx));
         }
 
-        return EffLaw::template krw<OverlayFluidState, Evaluation>(params, overlayFs);
+        return EffLaw::template krw<Evaluation>(params, overlayFs);
     }
 
     template <class Evaluation>
@@ -301,7 +307,8 @@ public:
     /*!
      * \brief The relative permeability of the non-wetting phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& params, const FluidState& fs)
     {
         typedef SaturationOverlayFluidState<FluidState> OverlayFluidState;
@@ -318,7 +325,7 @@ public:
                                                         phaseIdx));
         }
 
-        return EffLaw::template krn<OverlayFluidState, Evaluation>(params, overlayFs);
+        return EffLaw::template krn<Evaluation>(params, overlayFs);
     }
 
     template <class Evaluation>
@@ -331,7 +338,8 @@ public:
      *
      * This method is only available for at least three fluid phases
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static typename std::enable_if< (Traits::numPhases > 2), Evaluation>::type
     krg(const Params& params, const FluidState& fs)
     {
@@ -349,7 +357,7 @@ public:
                                                         phaseIdx));
         }
 
-        return EffLaw::template krg<OverlayFluidState, Evaluation>(params, overlayFs);
+        return EffLaw::template krg<Evaluation>(params, overlayFs);
     }
 
     /*!
