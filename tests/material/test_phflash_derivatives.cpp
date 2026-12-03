@@ -357,6 +357,45 @@ BOOST_AUTO_TEST_CASE(ValuesOnlySolutionAgreesWithTheSolutionWithDerivatives)
     }
 }
 
+// solveValues starts the isothermal flash from the seed of the state, as solve() does, also with the caloric model. A converged
+// flash does not depend on its start, so this checks that the two agree for seeds that are not the converged split (it does not
+// show which start was used).
+BOOST_AUTO_TEST_CASE(ValuesOnlySolutionStartsFromTheSeedAsTheSolutionWithDerivativesDoes)
+{
+    const double p = Opm::FlashTest::f1Pressure, z0 = 0.5;
+    for (const auto model : {EnthalpyModel::caloric, EnthalpyModel::eos_departure}) {
+        const double h = enthalpyAt(p, Opm::FlashTest::f1Temperature, {z0, 1.0 - z0}, model);
+        const auto cold = solveWithDerivatives(p, h, z0, false, -1.0, model);
+        BOOST_REQUIRE(cold.ok);
+        const double Tcold = Opm::getValue(cold.state.temperature(0));
+        const double Lcold = Opm::getValue(cold.state.L());
+        BOOST_REQUIRE(Lcold > 0.0 && Lcold < 1.0);
+        // seeds: the converged split, a perturbed one, and one far from it
+        for (const double factor : {1.0, 1.3, 4.0}) {
+            BOOST_TEST_CONTEXT("model " << static_cast<int>(model) << ", the K values of the seed times " << factor) {
+                const auto seed = [&](State& fs) {
+                    for (int c = 0; c < 2; ++c) {
+                        fs.setKvalue(c, Evaluation(Opm::getValue(cold.state.K(c)) * (c == 0 ? factor : 1.0)));
+                    }
+                    fs.setLvalue(Evaluation(Lcold * 0.7));
+                };
+                State input = makeInput(p, z0);
+                seed(input);
+                const auto values = PhFlashAD::solveValues(input, h, makeConfig(model), PTFlashMethod::Ssi, ptTolerance, 0u, true, Tcold);
+
+                Outcome full{false, makeInput(p, z0)};
+                seed(full.state);
+                full.ok = PhFlashAD::solve(full.state, Evaluation::createVariable(h, 1), makeConfig(model), PTFlashMethod::Ssi,
+                                           ptTolerance, 0u, true, Tcold);
+                BOOST_REQUIRE(values.has_value() && full.ok);
+                BOOST_CHECK_SMALL(values->temperature - Opm::getValue(full.state.temperature(0)), 1e-6);
+                BOOST_CHECK_SMALL(values->L - Opm::getValue(full.state.L()), 1e-6);
+                BOOST_CHECK_SMALL(values->temperature - Tcold, 1e-5);
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(ValuesOnlySolutionFailsWhereTheEnthalpyIsNotAttained)
 {
     State input = makeInput(Opm::FlashTest::f1Pressure, 0.5);

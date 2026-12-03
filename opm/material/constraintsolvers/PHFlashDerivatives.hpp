@@ -296,9 +296,15 @@ struct PHFlashDerivatives {
                 }
             }
         }
-        else if (!flashSplit_(fluidState, Tsolution, z, twoPhaseMethod, ptTolerance, eosRegionIdx, useSeed, K, L, haveSplit, Lvalue,
-                              verbosity)) {
-            return std::nullopt;
+        else {
+            // the caloric model: the one isothermal flash, from the seed of the state if useSeed is set, as solve() does
+            if (useSeed) {
+                loadSeed_(fluidState, K, L, haveSplit);
+            }
+            if (!flashSplit_(fluidState, Tsolution, z, twoPhaseMethod, ptTolerance, eosRegionIdx, useSeed, K, L, haveSplit, Lvalue,
+                             verbosity)) {
+                return std::nullopt;
+            }
         }
         sol.temperature = Tsolution;
         sol.L = Lvalue;
@@ -612,6 +618,21 @@ private:
         return std::nullopt;
     }
 
+    //! The K values and L of the state as the start of the isothermal flash, if the state has two phases (0 < L < 1): what useSeed
+    //! asks for. haveSplit tells whether there is a split to start from.
+    template <class FluidState>
+    static void loadSeed_(const FluidState& fluidState, std::array<Scalar, numComponents>& K, Scalar& L, bool& haveSplit)
+    {
+        const Scalar Ls = getValue(fluidState.L());
+        haveSplit = Ls > 0.0 && Ls < 1.0;
+        if (haveSplit) {
+            L = Ls;
+            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                K[compIdx] = getValue(fluidState.K(compIdx));
+            }
+        }
+    }
+
     /*!
      * \brief Newton iteration on T for the departure model, from the temperature T (the caloric one). The step is limited, and
      *        the iterate stays inside a bracket of the root kept from the sign of the residual (bisection where the Newton step
@@ -628,15 +649,7 @@ private:
     {
         const Scalar maxStep = 0.25 * (tHi - tLo);
         if (useSeed) {
-            // the K values and L of the state, if they are a split
-            const Scalar Ls = getValue(fluidState.L());
-            haveSplit = Ls > 0.0 && Ls < 1.0;
-            if (haveSplit) {
-                L = Ls;
-                for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-                    K[compIdx] = getValue(fluidState.K(compIdx));
-                }
-            }
+            loadSeed_(fluidState, K, L, haveSplit);
         }
         // The bracket [lo, hi] of the root, kept from the sign of the residual as in caloricTemperature_: H increases with T, but
         // where T crosses a phase boundary H(T) has a kink and a Newton step can jump across it again and again.
