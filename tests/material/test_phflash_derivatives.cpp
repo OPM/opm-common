@@ -525,3 +525,127 @@ BOOST_AUTO_TEST_CASE(SeededStepAcrossABubbleOrDewPoint)
         }
     }
 }
+
+// ---- three components: the derivatives wrt p, h, z_0 and z_1 (z_2 is the dependent one)
+
+namespace {
+
+using FluidSystem3 = Opm::FlashTest::F2FluidSystem<Scalar>;   // CO2, C1, C10
+using Evaluation3 = Opm::FlashTest::FlashEvaluation<FluidSystem3>;   // p, T/h, z_0, z_1
+using State3 = Opm::CompositionalFluidState<Evaluation3, FluidSystem3>;
+using PhFlash3 = Opm::PHFlash<Scalar, FluidSystem3>;
+using PhFlashAD3 = Opm::PHFlashDerivatives<Scalar, FluidSystem3>;
+
+struct RegisterF3Components
+{
+    RegisterF3Components() { Opm::FlashTest::registerF2Components<Scalar>(); }
+};
+
+// the quantities of a solution that are compared: T, L and the compositions of both phases
+struct Quantities3
+{
+    double T, L;
+    std::array<double, 3> x, y;
+};
+
+PhFlashAD3::Config makeConfig3(const EnthalpyModel model)
+{
+    PhFlashAD3::Config cfg;
+    cfg.cpTable = Opm::FlashTest::f2CpTable();
+    cfg.model = model;
+    cfg.tempMin = 250.;
+    cfg.tempMax = 600.;
+    return cfg;
+}
+
+double enthalpyAt3(const double p, const double T, const std::array<double, 3>& z, const EnthalpyModel model)
+{
+    FlashCase<3> probe{"enthalpy probe", p, T, z};
+    const auto outcome = runFlash<FluidSystem3, Evaluation3>(probe);
+    return Opm::MixtureEnthalpy<Scalar, FluidSystem3>::mixtureEnthalpy(outcome.state, Opm::FlashTest::f2CpTable(), 0u, model);
+}
+
+// the reference: PHFlash on values
+Quantities3 referenceAt3(const double p, const double h, const std::array<double, 3>& z, const EnthalpyModel model)
+{
+    auto fs = makeInitialState<FluidSystem3, Evaluation3>(p, 300.0, z);
+    // a tight temperature tolerance: the differences of T over a step of 1e-5 in z are of the size of 1e-5 K
+    auto cfg = makeConfig3(model);
+    cfg.temperatureTolerance = 1e-10;
+    const bool ok = PhFlash3::solve(fs, h, cfg, PTFlashMethod::Ssi, ptTolerance, 0u);
+    BOOST_REQUIRE_MESSAGE(ok, "PHFlash found no solution");
+    Quantities3 q{Opm::getValue(fs.temperature(0)), Opm::getValue(fs.L()), {}, {}};
+    for (int c = 0; c < 3; ++c) {
+        q.x[c] = Opm::getValue(fs.moleFraction(FluidSystem3::oilPhaseIdx, c));
+        q.y[c] = Opm::getValue(fs.moleFraction(FluidSystem3::gasPhaseIdx, c));
+    }
+    return q;
+}
+
+} // namespace
+
+BOOST_GLOBAL_FIXTURE(RegisterF3Components);
+
+BOOST_AUTO_TEST_CASE(ThreeComponentDerivativesAgreeWithFiniteDifferences)
+{
+    struct Point { double p, T; std::array<double, 3> z; };
+    // two phases, vapour, and two phases with another feed
+    const std::array<Point, 3> points = {{{Opm::FlashTest::f2Pressure, Opm::FlashTest::f2Temperature, Opm::FlashTest::f2Z},
+                                          {Opm::FlashTest::f2Pressure, 480.0, Opm::FlashTest::f2Z},
+                                          {30e5, 350.0, {0.2, 0.5, 0.3}}}};
+    for (const auto model : {EnthalpyModel::caloric, EnthalpyModel::eos_departure}) {
+        for (const auto& pt : points) {
+            BOOST_TEST_CONTEXT("model " << static_cast<int>(model) << ", p " << pt.p << " Pa, T " << pt.T << " K") {
+                const double h = enthalpyAt3(pt.p, pt.T, pt.z, model);
+
+                // the state with the derivatives: p in slot 0, h in slot 1, z_0 and z_1 in slots 2 and 3
+                State3 fs;
+                const Evaluation3 pEv = Evaluation3::createVariable(pt.p, 0);
+                fs.setPressure(FluidSystem3::oilPhaseIdx, pEv);
+                fs.setPressure(FluidSystem3::gasPhaseIdx, pEv);
+                Evaluation3 sum = 0.0;
+                for (int c = 0; c < 2; ++c) {
+                    const Evaluation3 zi = Evaluation3::createVariable(pt.z[c], 2 + c);
+                    fs.setMoleFraction(c, zi);
+                    sum += zi;
+                }
+                fs.setMoleFraction(2, 1.0 - sum);
+                fs.setTemperature(Evaluation3(300.0));
+                BOOST_REQUIRE(PhFlashAD3::solve(fs, Evaluation3::createVariable(h, 1), makeConfig3(model), PTFlashMethod::Ssi,
+                                                ptTolerance, 0u));
+
+                const Quantities3 ref = referenceAt3(pt.p, h, pt.z, model);
+                BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - ref.T, 1e-5);
+                BOOST_CHECK_SMALL(Opm::getValue(fs.L()) - ref.L, 1e-6);
+
+                // the central differences of PHFlash wrt p, h, z_0 and z_1 (z_2 = 1 - z_0 - z_1)
+                const std::array<double, 4> steps = {1e-4 * pt.p, 20.0, 1e-5, 1e-5};
+                for (int v = 0; v < 4; ++v) {
+                    auto shifted = [&](const double sign) {
+                        double pp = pt.p, hh = h;
+                        std::array<double, 3> zz = pt.z;
+                        if (v == 0) { pp += sign * steps[v]; }
+                        if (v == 1) { hh += sign * steps[v]; }
+                        if (v >= 2) { zz[v - 2] += sign * steps[v]; zz[2] -= sign * steps[v]; }
+                        return referenceAt3(pp, hh, zz, model);
+                    };
+                    const Quantities3 up = shifted(+1.0), down = shifted(-1.0);
+                    const auto check = [&](const char* name, const double analytic, const double a, const double b) {
+                        const double numeric = (a - b) / (2.0 * steps[v]);
+                        const double tolerance = 1e-3 * std::max(std::abs(numeric), std::abs(analytic))
+                            + 1e-4 * std::abs(numeric) + 1e-9 / steps[v];
+                        BOOST_CHECK_MESSAGE(std::abs(analytic - numeric) <= tolerance,
+                                            name << " d/d" << (v == 0 ? "p" : v == 1 ? "h" : v == 2 ? "z0" : "z1") << ": analytic "
+                                                 << analytic << " finite difference " << numeric);
+                    };
+                    check("T", fs.temperature(0).derivative(v), up.T, down.T);
+                    check("L", fs.L().derivative(v), up.L, down.L);
+                    for (int c = 0; c < 3; ++c) {
+                        check("x", fs.moleFraction(FluidSystem3::oilPhaseIdx, c).derivative(v), up.x[c], down.x[c]);
+                        check("y", fs.moleFraction(FluidSystem3::gasPhaseIdx, c).derivative(v), up.y[c], down.y[c]);
+                    }
+                }
+            }
+        }
+    }
+}
