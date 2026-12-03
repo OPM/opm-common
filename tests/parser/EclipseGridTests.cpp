@@ -753,8 +753,11 @@ DY
  4*100 /
 DZ
  4*10 /
+BOX
+ 1 2 1 1 1 1 /
 TOPS
  2*2000 /
+ENDBOX
 EQUALS
  'DZ' 30 1 1 1 1 2 2 /
 /
@@ -4933,7 +4936,7 @@ BOOST_AUTO_TEST_CASE(ContinuumGridRejectsRadialGeometry) {
     const auto deck = Opm::Parser{}.parseString(
         "RUNSPEC\nOIL\nWATER\nDIMENS\n 3 2 2 /\nRADIAL\nDUALPORO\n"
         "GRID\nINRAD\n 1 /\nDRV\n 3*1 /\nDTHETAV\n 2*180 /\nDZV\n 2*10 /\n"
-        "TOPS\n 6*2000 /\n"
+        "BOX\n 1 3 1 2 1 1 /\nTOPS\n 6*2000 /\nENDBOX\n"
         "PORO\n 12*0.2 /\nPERMX\n 12*1.0 /\n");
     const Opm::EclipseGrid grid(deck);
 
