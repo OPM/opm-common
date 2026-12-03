@@ -162,11 +162,11 @@ void testTwoPhaseApi()
         const typename MaterialLaw::Params params;
 
         [[maybe_unused]] Scalar v;
-        v = MaterialLaw::template pcnw<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template Sw<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template Sn<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template krw<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template krn<FluidState, Scalar>(params, fs);
+        v = MaterialLaw::template pcnw<Scalar>(params, fs);
+        v = MaterialLaw::template Sw<Scalar>(params, fs);
+        v = MaterialLaw::template Sn<Scalar>(params, fs);
+        v = MaterialLaw::template krw<Scalar>(params, fs);
+        v = MaterialLaw::template krn<Scalar>(params, fs);
 
         [[maybe_unused]] typename FluidState::ValueType vEval;
         vEval = MaterialLaw::pcnw(params, fs);
@@ -240,23 +240,23 @@ void testThreePhaseApi()
         const typename MaterialLaw::Params params;
 
         [[maybe_unused]] Scalar v;
-        v = MaterialLaw::template pcnw<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template Sw<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template Sn<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template Sg<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template krw<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template krn<FluidState, Scalar>(params, fs);
-        v = MaterialLaw::template krg<FluidState, Scalar>(params, fs);
+        v = MaterialLaw::template pcnw<Scalar>(params, fs);
+        v = MaterialLaw::template Sw<Scalar>(params, fs);
+        v = MaterialLaw::template Sn<Scalar>(params, fs);
+        v = MaterialLaw::template Sg<Scalar>(params, fs);
+        v = MaterialLaw::template krw<Scalar>(params, fs);
+        v = MaterialLaw::template krn<Scalar>(params, fs);
+        v = MaterialLaw::template krg<Scalar>(params, fs);
 
         using Eval = typename FluidState::ValueType;
         [[maybe_unused]] Eval vEval;
-        vEval = MaterialLaw::template pcnw<FluidState, Eval>(params, fs);
-        vEval = MaterialLaw::template Sw<FluidState, Eval>(params, fs);
-        vEval = MaterialLaw::template Sn<FluidState, Eval>(params, fs);
-        vEval = MaterialLaw::template Sg<FluidState, Eval>(params, fs);
-        vEval = MaterialLaw::template krw<FluidState, Eval>(params, fs);
-        vEval = MaterialLaw::template krn<FluidState, Eval>(params, fs);
-        vEval = MaterialLaw::template krg<FluidState, Eval>(params, fs);
+        vEval = MaterialLaw::template pcnw<Eval>(params, fs);
+        vEval = MaterialLaw::template Sw<Eval>(params, fs);
+        vEval = MaterialLaw::template Sn<Eval>(params, fs);
+        vEval = MaterialLaw::template Sg<Eval>(params, fs);
+        vEval = MaterialLaw::template krw<Eval>(params, fs);
+        vEval = MaterialLaw::template krn<Eval>(params, fs);
+        vEval = MaterialLaw::template krg<Eval>(params, fs);
     }
 }
 
