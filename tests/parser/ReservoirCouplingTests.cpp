@@ -218,6 +218,10 @@ SLAVES
         /*offset=*/0
     );
     removeStringLogger();
+    // The last record is used
+    const auto& slave = schedule[0].rescoup().slave("RES-1");
+    BOOST_CHECK_EQUAL(slave.dataFilename(), "RC-01_MOD2_PRED");
+    BOOST_CHECK_EQUAL(slave.numprocs(), 1);
 }
 BOOST_AUTO_TEST_SUITE_END()
 
@@ -376,6 +380,38 @@ GRUPMAST
     assertRaisesInputErrorException(deck_string, /*slave_mode=*/false, /*exception_string=*/"Problem with keyword GRUPMAST\nIn <memory string> line 31\nGroup 'D1_M' has wells: A master group cannot contain any wells or subordinate groups.");
 }
 
+BOOST_AUTO_TEST_CASE(REDEFINE_USES_LAST_RECORD) {
+    std::string deck_string = R"(
+
+SCHEDULE
+SLAVES
+  'RES-1'  'RC-01_MOD1_PRED'   1*  '../mod1'  4 /
+/
+
+GRUPTREE
+ 'PLAT-A' 'FIELD' /
+ 'D1_M'   'PLAT-A' /
+/
+
+GRUPMAST
+  'D1_M' 'RES-1'  'MANI-D'  0.5  /
+  'D1_M' 'RES-1'  1*  1*  /
+/
+)";
+
+    std::ostringstream stream_buffer;
+    addStringLogger(stream_buffer);
+    const auto& schedule = makeSchedule(deck_string, /*slave_mode=*/false);
+    removeStringLogger();
+    BOOST_CHECK(stream_buffer.str().find("Master group 'D1_M' already defined. Redefining")
+                != std::string::npos);
+    // The last record is used as a whole: its defaulted items do not keep
+    // the values of the first record
+    const auto& master_group = schedule[0].rescoup().masterGroup("D1_M");
+    BOOST_CHECK_EQUAL(master_group.slaveGroupName(), "D1_M");
+    BOOST_CHECK_EQUAL(master_group.flowLimitFraction(), 1e+20);
+}
+
 BOOST_AUTO_TEST_CASE(SYNTAX_OK) {
     std::string deck_string = R"(
 
@@ -461,6 +497,32 @@ GRUPSLAV
 
 )";
     assertRaisesInputErrorException(deck_string, /*slave_mode=*/true, /*exception_string=*/"Problem with keyword GRUPSLAV\nIn <memory string> line 4\nGroup 'MANI-D': Not defined. Slave groups should be defined in advance by using GRUPTREE or WELSPECS before referenced in GRUPSLAV.");
+}
+
+BOOST_AUTO_TEST_CASE(REDEFINE_USES_LAST_RECORD) {
+    std::string deck_string = R"(
+
+SCHEDULE
+GRUPTREE
+ 'PLAT-A'  'FIELD' /
+ 'MANI-D'  'PLAT-A'  /
+/
+
+GRUPSLAV
+ 'MANI-D'  'D1_M' /
+ 'MANI-D'  'D2_M'  'BOTH' /
+/
+)";
+
+    std::ostringstream stream_buffer;
+    addStringLogger(stream_buffer);
+    const auto& schedule = makeSchedule(deck_string, /*slave_mode=*/true);
+    removeStringLogger();
+    BOOST_CHECK(stream_buffer.str().find("GRUPSLAV group MANI-D already defined. Redefining")
+                != std::string::npos);
+    const auto& grup_slav = schedule[0].rescoup().grupSlav("MANI-D");
+    BOOST_CHECK_EQUAL(grup_slav.masterGroupName(), "D2_M");
+    BOOST_CHECK_EQUAL(grup_slav.oilProdFlag(), Opm::ReservoirCoupling::GrupSlav::FilterFlag::BOTH);
 }
 
 BOOST_AUTO_TEST_CASE(SYNTAX_OK) {

@@ -125,7 +125,7 @@ void handleGRUPMAST(HandlerContext& handlerContext)
         ReservoirCoupling::MasterGroup master_group{
              name, slave_name, slave_group_name, flow_limit_fraction
         };
-        rescoup.masterGroups().emplace( name, std::move( master_group ));
+        rescoup.masterGroups().insert_or_assign( name, std::move( master_group ));
     }
     handlerContext.state().rescoup.update( std::move( rescoup ));
 }

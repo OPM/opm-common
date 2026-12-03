@@ -41,11 +41,6 @@ namespace {
 
 void checkValidSlaveGroupName(const std::string& name, Opm::HandlerContext& handlerContext)
 {
-    const auto& rescoup = handlerContext.state().rescoup();
-    if (rescoup.hasGrupSlav(name)) {
-        std::string msg = fmt::format("GRUPSLAV group {} already defined. Redefining", name);
-        Opm::OpmLog::warning(Opm::OpmInputError::format(msg, handlerContext.keyword.location()));
-    }
     const auto& groups = handlerContext.state().groups;
     if (!groups.has(name)) {
         std::string msg = fmt::format("Group '{}': Not defined. Slave groups should be defined in advance by using GRUPTREE or WELSPECS before referenced in GRUPSLAV.", name);
@@ -121,6 +116,10 @@ void handleGRUPSLAV(HandlerContext& handlerContext)
     for (const auto& record : keyword) {
         const std::string& group_name =
             record.getItem<ParserKeywords::GRUPSLAV::SLAVE_GROUP>().getTrimmedString(0);
+        if (rescoup.hasGrupSlav(group_name)) {
+            std::string msg = fmt::format("GRUPSLAV group {} already defined. Redefining", group_name);
+            OpmLog::warning(OpmInputError::format(msg, handlerContext.keyword.location()));
+        }
         checkValidSlaveGroupName(group_name, handlerContext);
         auto deck_item = record.getItem<ParserKeywords::GRUPSLAV::MASTER_GROUP>();
         std::string master_group_name;
@@ -148,7 +147,7 @@ void handleGRUPSLAV(HandlerContext& handlerContext)
         ReservoirCoupling::GrupSlav grupslav{ group_name, master_group_name, oil_prod_flag, liquid_prod_flag,
                            gas_prod_flag, fluid_volume_prod_flag, oil_inj_flag, water_inj_flag,
                            gas_inj_flag};
-        rescoup.grupSlavs().emplace( group_name, std::move( grupslav ));
+        rescoup.grupSlavs().insert_or_assign( group_name, std::move( grupslav ));
     }
     // TODO: - Validate that a slave group is not subordinate to another slave group
     //       - Validate that a slave group is not subject to production or injection
