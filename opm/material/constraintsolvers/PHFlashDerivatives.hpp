@@ -26,10 +26,12 @@
  *        state with derivatives wrt the variables of the fluid state it is given
  *        (pressure, enthalpy and overall composition).
  *
- * Opm::PHFlash is not changed. It returns values only: its temperature is a constant and it
- * needs a bracket search over many isothermal flashes, so it cannot be used in a Newton assembly.
- * It is used here only as a fallback for the temperature (eos_departure model, if the Newton
- * iteration does not converge). This class uses the implicit function theorem instead:
+ * Opm::PHFlash returns values only: its temperature is a constant, found by Newton stages and a
+ * bracket search over many isothermal flashes, so it cannot be used in a Newton assembly. It is
+ * used here only as a fallback for the temperature (eos_departure model, if the Newton iteration
+ * does not converge), and as the reference of the tests. PHFlash.hpp is not changed, but the residual
+ * enthalpy that its first Newton stage uses (MixtureEnthalpy::departurePhaseEnthalpy) is now in closed
+ * form, the one that this class uses. This class uses the implicit function theorem instead:
  *
  *   r(T, p, z) = H(T, p, z) - h = 0   =>   T = T* - r(T*, p, z) / H_T   (one Newton step in the arithmetic
  *                                                                        of the arguments)
