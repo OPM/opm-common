@@ -148,6 +148,10 @@ public:
      *        same cell. With two or more phases it starts the iterations, and
      *        the stability tests then only look for the phases it lacks.
      *
+     * When the split with ions does not converge, which happens when the
+     * water of the feed is too little to keep them dissolved, the feed is
+     * split without them and the ions join the phase with the most water.
+     *
      * \throws NumericalProblem when the first split does not converge, or
      *         when three phases without an aqueous one are found.
      */
@@ -156,49 +160,7 @@ public:
                  const ComponentVector& feed,
                  const Result* start = nullptr) const
     {
-        const Conditions c = conditions_(T, p, feed);
-        Phases phases;
-        if (start != nullptr) {
-            try {
-                phases = warmSplit_(c, *start);
-            } catch (const NumericalProblem&) {
-                phases.clear();
-            }
-        }
-        if (phases.empty()) {
-            if (c.hasIons) {
-                phases = split_(c, ionSplitStart_(c));
-            } else {
-                phases = {phase_(c, c.z, 1.0, false)};
-            }
-        }
-        while (static_cast<int>(phases.size()) < numPhases) {
-            const auto trial = unstableTrial_(c, phases);
-            if (!trial) {
-                break;
-            }
-            // The search ends when a split does not gain the trial phase,
-            // which happens when the fugacities are not the gradient of a
-            // Gibbs energy, as with explicit site fractions. A split that
-            // does not converge leaves the split before it, unless that is
-            // the unstable feed.
-            Phases larger = phases;
-            larger.push_back(phase_(c, *trial, 0.0, false));
-            try {
-                larger = split_(c, std::move(larger));
-            } catch (const NumericalProblem&) {
-                if (phases.size() == 1) {
-                    throw;
-                }
-                break;
-            }
-            const bool gained = larger.size() > phases.size();
-            phases = std::move(larger);
-            if (!gained) {
-                break;
-            }
-        }
-        return result_(c, phases);
+        return solution_(conditions_(T, p, feed), start).result;
     }
 
     /*!
@@ -207,8 +169,9 @@ public:
      *
      * The phase fractions and compositions take their derivatives from the
      * conditions of equilibrium, equal fugacities and the material balance,
-     * differentiated at the split. A phase that is not present has a zero
-     * fraction and composition.
+     * differentiated at the split. When the ions join a phase after the split
+     * without them, the derivatives are those of that split with the ions
+     * added. A phase that is not present has a zero fraction and composition.
      *
      * \copydetails solve(const Scalar, const Scalar, const ComponentVector&, const Result*)
      */
@@ -224,9 +187,13 @@ public:
             z[i] = getValue(feed[i]);
             total += z[i];
         }
+        const Conditions c = conditions_(T, getValue(p), z);
+        const Solution solution = solution_(c, start);
         Split<Evaluation> split;
-        split.result = solve(T, getValue(p), z, start);
-        const auto d = sensitivities_(conditions_(T, getValue(p), z), split.result);
+        split.result = solution.result;
+        const auto d = solution.withoutIons
+            ? withIonsSensitivities_(c, *solution.withoutIons, split.result)
+            : sensitivities_(c, split.result);
 
         // The derivatives are those in the mole numbers of the feed, whose
         // total scales them.
@@ -403,6 +370,123 @@ private:
         normalise_(aqueous);
         normalise_(other);
         return {phase_(c, aqueous, 0.5, true), phase_(c, other, 0.5, false)};
+    }
+
+    Result solve_(const Conditions& c, const Result* start) const
+    {
+        Phases phases;
+        if (start != nullptr) {
+            try {
+                phases = warmSplit_(c, *start);
+            } catch (const NumericalProblem&) {
+                phases.clear();
+            }
+        }
+        if (phases.empty()) {
+            if (c.hasIons) {
+                phases = split_(c, ionSplitStart_(c));
+            } else {
+                phases = {phase_(c, c.z, 1.0, false)};
+            }
+        }
+        while (static_cast<int>(phases.size()) < numPhases) {
+            const auto trial = unstableTrial_(c, phases);
+            if (!trial) {
+                break;
+            }
+            // The search ends when a split does not gain the trial phase,
+            // which happens when the fugacities are not the gradient of a
+            // Gibbs energy, as with explicit site fractions. A split that
+            // does not converge leaves the split before it, unless that is
+            // the unstable feed.
+            Phases larger = phases;
+            larger.push_back(phase_(c, *trial, 0.0, false));
+            try {
+                larger = split_(c, std::move(larger));
+            } catch (const NumericalProblem&) {
+                if (phases.size() == 1) {
+                    throw;
+                }
+                break;
+            }
+            const bool gained = larger.size() > phases.size();
+            phases = std::move(larger);
+            if (!gained) {
+                break;
+            }
+        }
+        return result_(c, phases);
+    }
+
+    //! The conditions of a feed with its ions left out.
+    Conditions withoutIons_(const Conditions& c) const
+    {
+        Conditions free = c;
+        Scalar total = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            if (eos_.isIon(i)) {
+                free.z[i] = 0.0;
+            }
+            total += free.z[i];
+        }
+        for (Scalar& zi : free.z) {
+            zi /= total;
+        }
+        free.hasIons = false;
+        return free;
+    }
+
+    //! The split of a feed without its ions, with the ions added to the phase
+    //! with the most water.
+    Result withIons_(const Conditions& c, Result split) const
+    {
+        Scalar ions = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            if (eos_.isIon(i)) {
+                ions += c.z[i];
+            }
+        }
+        int host = -1;
+        for (int slot = 0; slot < numPhases; ++slot) {
+            if (split.present[slot]
+                && (host < 0
+                    || split.compositions[slot][waterIdx_] > split.compositions[host][waterIdx_])) {
+                host = slot;
+            }
+        }
+        for (int slot = 0; slot < numPhases; ++slot) {
+            split.fractions[slot] *= 1.0 - ions;
+        }
+        ComponentVector moles {};
+        for (int i = 0; i < numComponents; ++i) {
+            moles[i] = eos_.isIon(i) ? c.z[i] : split.fractions[host] * split.compositions[host][i];
+        }
+        split.fractions[host] += ions;
+        normalise_(moles);
+        const Phase phase = phase_(c, moles, split.fractions[host], true);
+        split.compositions[host] = phase.x;
+        split.molarVolumes[host] = phase.molarVolume;
+        return split;
+    }
+
+    //! A split, and the split without the ions when the ions joined it afterwards.
+    struct Solution
+    {
+        Result result;
+        std::optional<Result> withoutIons;
+    };
+
+    Solution solution_(const Conditions& c, const Result* start) const
+    {
+        if (!c.hasIons) {
+            return {solve_(c, start), std::nullopt};
+        }
+        try {
+            return {solve_(c, start), std::nullopt};
+        } catch (const NumericalProblem&) {
+            Result split = solve_(withoutIons_(c), nullptr);
+            return {withIons_(c, split), std::move(split)};
+        }
     }
 
     //! The split from the phases of a start that has two or more, or none when
@@ -944,6 +1028,73 @@ private:
                 for (int i = 0; i < numComponents; ++i) {
                     d.compositions[slot][i][q]
                         = (dn[a][i][q] - moles[a][i] / phaseMoles * dPhaseMoles[q]) / phaseMoles;
+                }
+            }
+        }
+        return d;
+    }
+
+    /*!
+     * \brief The derivatives of a split whose ions joined the phase with the
+     *        most water of the split without them.
+     *
+     * The phases of the split without the ions keep their compositions, and
+     * their amounts follow the mole numbers of the components that are not
+     * ions. The ions add to the amount and the composition of their phase.
+     */
+    Sensitivities withIonsSensitivities_(const Conditions& c,
+                                         const Result& withoutIons,
+                                         const Result& result) const
+    {
+        constexpr int numParameters = std::tuple_size_v<Parameters>;
+        const Sensitivities free = sensitivities_(withoutIons_(c), withoutIons);
+        Scalar total = 0.0;
+        Scalar freeTotal = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            total += c.z[i];
+            if (!eos_.isIon(i)) {
+                freeTotal += c.z[i];
+            }
+        }
+        // Those of the split without the ions are in the mole numbers of its
+        // own feed, which totals one.
+        const auto scaled = [&](Parameters derivatives) {
+            for (int k = 0; k < numComponents; ++k) {
+                derivatives[1 + k] = eos_.isIon(k) ? 0.0 : derivatives[1 + k] / freeTotal;
+            }
+            return derivatives;
+        };
+        const auto isFeed = [](const int q) { return q > 0 && q <= numComponents; };
+        const int host = ionSlot_(result);
+        Sensitivities d;
+        for (int j = 0; j < numPhases; ++j) {
+            if (!result.present[j]) {
+                continue;
+            }
+            // The moles of the phase without the ions, and with them.
+            const Scalar freeMoles = withoutIons.fractions[j] * freeTotal;
+            const Scalar moles = result.fractions[j] * total;
+            const Parameters dFraction = scaled(free.fractions[j]);
+            Parameters dFreeMoles {};
+            Parameters dMoles {};
+            for (int q = 0; q < numParameters; ++q) {
+                const bool ion = isFeed(q) && eos_.isIon(q - 1);
+                dFreeMoles[q] = dFraction[q] * freeTotal
+                    + (isFeed(q) && !ion ? withoutIons.fractions[j] : 0.0);
+                dMoles[q] = dFreeMoles[q] + (j == host && ion ? 1.0 : 0.0);
+                d.fractions[j][q] = (dMoles[q] - (isFeed(q) ? result.fractions[j] : 0.0)) / total;
+            }
+            for (int i = 0; i < numComponents; ++i) {
+                const Parameters dx = scaled(free.compositions[j][i]);
+                if (j != host) {
+                    d.compositions[j][i] = dx;
+                    continue;
+                }
+                for (int q = 0; q < numParameters; ++q) {
+                    const Scalar dn = eos_.isIon(i)
+                        ? (q == 1 + i ? 1.0 : 0.0)
+                        : dFreeMoles[q] * withoutIons.compositions[j][i] + freeMoles * dx[q];
+                    d.compositions[j][i][q] = (dn - result.compositions[j][i] * dMoles[q]) / moles;
                 }
             }
         }
