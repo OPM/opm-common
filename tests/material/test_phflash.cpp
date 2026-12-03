@@ -1261,6 +1261,12 @@ BOOST_AUTO_TEST_CASE(TwoPhaseSplitF2)
         std::array<double, 3> z;
         double Tstar;
         std::vector<double> starts;
+        // Whether the combined iteration has to converge from these starts. Close to a critical point, where the two
+        // phases are nearly one, its step of L is large and unbounded and it can end in the trivial solution (x = y = z,
+        // L undefined), so it may hand over to the next stage: the state it finds is the one of the bracket search
+        // either way. (This start did converge once, because of an error of a central difference of the residual enthalpy
+        // at a change of the cubic root.)
+        bool needsStage1 = true;
     };
     constexpr std::array<double, 3> nearCO2 = {0.95, 0.045, 0.005};
     const auto around = [](const double T) {
@@ -1269,10 +1275,10 @@ BOOST_AUTO_TEST_CASE(TwoPhaseSplitF2)
     const auto cfg = departureConfigF2();
     auto bracketOnly = cfg;
     bracketOnly.newtonStart = false;
-    for (const auto& [pressure, z, Tstar, starts] : {Case{50e5, f2Z, 300., around(300.)},
+    for (const auto& [pressure, z, Tstar, starts, needsStage1] : {Case{50e5, f2Z, 300., around(300.)},
                                                      Case{50e5, f2Z, 380., around(380.)},
                                                      Case{70e5, nearCO2, 297.5, {324.75}},
-                                                     Case{70e5, nearCO2, 298.574332, {318.75}}}) {
+                                                     Case{70e5, nearCO2, 298.574332, {318.75}, false}}) {
         const double hSpec = enthalpyF2(pressure, Tstar, z);
         auto reference = makeInitialState<FluidSystemF2, EvaluationF2>(pressure, Tstar, z);
         BOOST_REQUIRE(PhFlashF2::solve(reference, hSpec, bracketOnly, PTFlashMethod::Ssi,
@@ -1282,7 +1288,10 @@ BOOST_AUTO_TEST_CASE(TwoPhaseSplitF2)
                 auto fs = carriedState<FluidSystemF2, EvaluationF2>(pressure, start, z);
                 const double L0 = Opm::getValue(fs.L());
                 BOOST_REQUIRE(L0 > 0. && L0 < 1.);
-                BOOST_CHECK(solvedFromSplit<PhFlashF2>(fs, hSpec, cfg));
+                const bool fromSplit = solvedFromSplit<PhFlashF2>(fs, hSpec, cfg);
+                if (needsStage1) {
+                    BOOST_CHECK(fromSplit);
+                }
                 BOOST_CHECK_SMALL(Opm::getValue(fs.temperature(0)) - Tstar, stageTolerance);
                 BOOST_CHECK_SMALL(Opm::getValue(fs.L()) - Opm::getValue(reference.L()), 1e-6);
                 for (int compIdx = 0; compIdx < numComponentsF2; ++compIdx) {
