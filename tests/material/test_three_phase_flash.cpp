@@ -571,14 +571,15 @@ BOOST_AUTO_TEST_CASE(Grid)
 }
 
 // The derivatives of the phase fractions and compositions agree with central
-// differences of the split in the pressure and in the mole numbers of the
-// feed, for three, two and one phases, and for brine diluted in CO2 and
-// n-decane, whose ions join a phase of the split without them.
+// differences of the split in the pressure, in the mole numbers of the feed
+// and in the temperature, for three, two and one phases, and for brine
+// diluted in CO2 and n-decane, whose ions join a phase of the split without
+// them.
 BOOST_AUTO_TEST_CASE(Derivatives)
 {
     initFromDeck<BrineOil>(deckString(5, brineDeck(true, "EXACT")));
     using F = Flash<5>;
-    using Eval = Opm::DenseAd::Evaluation<Scalar, 6>;
+    using Eval = Opm::DenseAd::Evaluation<Scalar, 7>;
     const auto& eos = *BrineOil::eosRegion(0).cpa();
     const F flash(eos, components<BrineOil>(), 0, 1e-13);
 
@@ -604,7 +605,7 @@ BOOST_AUTO_TEST_CASE(Derivatives)
             for (int k = 0; k < 5; ++k) {
                 zEval[k] = Eval::createVariable(z[k], k + 1);
             }
-            const auto split = flash.solve(T, pEval, zEval);
+            const auto split = flash.solve(Eval::createVariable(T, 6), pEval, zEval);
             BOOST_REQUIRE_EQUAL(split.result.numPresent(), phases);
             if (ionsAdded) {
                 // The ions leave the water of their phase out of equilibrium.
@@ -621,15 +622,16 @@ BOOST_AUTO_TEST_CASE(Derivatives)
                 checkEquilibrium<5>(eos, T, p, z, split.result, 0);
             }
 
-            for (int q = 0; q < 6; ++q) {
-                const Scalar parameter = q == 0 ? p : z[q - 1];
-                const Scalar h = (q == 0 ? 1e-6 : 1e-5) * parameter;
+            for (int q = 0; q < 7; ++q) {
+                const Scalar parameter = q == 0 ? p : q == 6 ? T : z[q - 1];
+                const Scalar h = (q == 0 || q == 6 ? 1e-6 : 1e-5) * parameter;
                 std::array<F::Result, 2> perturbed;
                 for (int side = 0; side < 2; ++side) {
                     auto zh = z;
                     Scalar ph = p;
-                    (q == 0 ? ph : zh[q - 1]) += side == 0 ? h : -h;
-                    perturbed[side] = flash.solve(T, ph, zh);
+                    Scalar Th = T;
+                    (q == 0 ? ph : q == 6 ? Th : zh[q - 1]) += side == 0 ? h : -h;
+                    perturbed[side] = flash.solve(Th, ph, zh);
                     BOOST_REQUIRE(perturbed[side].present == split.result.present);
                 }
                 for (int j = 0; j < F::numPhases; ++j) {

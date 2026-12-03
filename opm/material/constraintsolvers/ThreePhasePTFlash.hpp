@@ -164,8 +164,8 @@ public:
     }
 
     /*!
-     * \brief The stable split of a feed whose pressure and mole fractions
-     *        carry derivatives.
+     * \brief The stable split of a feed whose temperature, pressure and mole
+     *        fractions carry derivatives.
      *
      * The phase fractions and compositions take their derivatives from the
      * conditions of equilibrium, equal fugacities and the material balance,
@@ -176,7 +176,7 @@ public:
      * \copydetails solve(const Scalar, const Scalar, const ComponentVector&, const Result*)
      */
     template <class Evaluation>
-    Split<Evaluation> solve(const Scalar T,
+    Split<Evaluation> solve(const Evaluation& T,
                             const Evaluation& p,
                             const std::array<Evaluation, numComponents>& feed,
                             const Result* start = nullptr) const
@@ -187,7 +187,7 @@ public:
             z[i] = getValue(feed[i]);
             total += z[i];
         }
-        const Conditions c = conditions_(T, getValue(p), z);
+        const Conditions c = conditions_(getValue(T), getValue(p), z);
         const Solution solution = solution_(c, start);
         Split<Evaluation> split;
         split.result = solution.result;
@@ -198,7 +198,7 @@ public:
         // The derivatives are those in the mole numbers of the feed, whose
         // total scales them.
         const auto chain = [&](const Scalar value, const Parameters& derivatives) {
-            Evaluation result = derivatives[0] * p;
+            Evaluation result = derivatives[0] * p + derivatives[numComponents + 1] * T;
             for (int k = 0; k < numComponents; ++k) {
                 result += derivatives[k + 1] / total * feed[k];
             }
@@ -218,6 +218,16 @@ public:
             }
         }
         return split;
+    }
+
+    //! The split of a feed whose temperature carries no derivatives.
+    template <class Evaluation>
+    Split<Evaluation> solve(const Scalar T,
+                            const Evaluation& p,
+                            const std::array<Evaluation, numComponents>& feed,
+                            const Result* start = nullptr) const
+    {
+        return solve(Evaluation(T), p, feed, start);
     }
 
 private:
@@ -267,8 +277,8 @@ private:
     };
 
     //! Derivatives with respect to the pressure, then the mole number of each
-    //! component of the feed.
-    using Parameters = std::array<Scalar, numComponents + 1>;
+    //! component of the feed, then the temperature.
+    using Parameters = std::array<Scalar, numComponents + 2>;
 
     struct Sensitivities
     {
@@ -872,12 +882,12 @@ private:
     }
 
     //! The logarithms of the fugacities over the pressure, and their
-    //! derivatives with respect to the mole numbers of the phase and then the
-    //! pressure.
+    //! derivatives with respect to the mole numbers of the phase, then the
+    //! pressure and the temperature.
     std::array<Parameters, numComponents> fugacityDerivatives_(const Conditions& c,
                                                                const ComponentVector& moles) const
     {
-        using Eval = DenseAd::Evaluation<Scalar, numComponents + 1>;
+        using Eval = DenseAd::Evaluation<Scalar, numComponents + 2>;
         std::array<Eval, numComponents> x;
         Eval total = 0.0;
         for (int i = 0; i < numComponents; ++i) {
@@ -887,13 +897,14 @@ private:
         for (auto& xi : x) {
             xi /= total;
         }
-        const auto properties
-            = eos_.phaseProperties(Eval(c.T), Eval::createVariable(c.p, numComponents), x);
+        const auto properties = eos_.phaseProperties(Eval::createVariable(c.T, numComponents + 1),
+                                                     Eval::createVariable(c.p, numComponents),
+                                                     x);
         std::array<Parameters, numComponents> derivatives {};
         for (int i = 0; i < numComponents; ++i) {
             if (moles[i] > 0.0) {
                 const Eval lnf = log(x[i]) + properties.lnFugacityCoefficients[i];
-                for (int k = 0; k <= numComponents; ++k) {
+                for (int k = 0; k <= numComponents + 1; ++k) {
                     derivatives[i][k] = lnf.derivative(k);
                 }
             }
@@ -903,7 +914,7 @@ private:
 
     /*!
      * \brief The derivatives of the phase fractions and compositions of a
-     *        split with respect to the pressure and the feed.
+     *        split with respect to the pressure, the feed and the temperature.
      *
      * The mole numbers \f$n_{ij}\f$ of the components shared between the
      * phases satisfy equal fugacities, \f$\ln f_{ij} = \ln f_{ir}\f$ for every
@@ -914,7 +925,8 @@ private:
      */
     Sensitivities sensitivities_(const Conditions& c, const Result& result) const
     {
-        constexpr int numParameters = numComponents + 1;
+        constexpr int numParameters = numComponents + 2;
+        constexpr int temperatureParameter = numComponents + 1;
         std::vector<int> slots;
         for (int j = 0; j < numPhases; ++j) {
             if (result.present[j]) {
@@ -974,6 +986,8 @@ private:
                         J[row * size + bb] -= f[0][i][k] * moles[0][k];
                     }
                     rhs[row * numParameters] = f[0][i][numComponents] - f[a][i][numComponents];
+                    rhs[row * numParameters + temperatureParameter]
+                        = f[0][i][numComponents + 1] - f[a][i][numComponents + 1];
                     for (int k = 0; k < numComponents; ++k) {
                         if (c.z[k] > 0.0 && !c.shared[k]) {
                             rhs[row * numParameters + 1 + k] = (ionPhase == 0 ? f[0][i][k] : 0.0)
@@ -1023,7 +1037,7 @@ private:
             }
             const int slot = slots[a];
             for (int q = 0; q < numParameters; ++q) {
-                const Scalar dTotal = q > 0 ? 1.0 : 0.0;
+                const Scalar dTotal = q > 0 && q < temperatureParameter ? 1.0 : 0.0;
                 d.fractions[slot][q] = (dPhaseMoles[q] - phaseMoles / total * dTotal) / total;
                 for (int i = 0; i < numComponents; ++i) {
                     d.compositions[slot][i][q]
