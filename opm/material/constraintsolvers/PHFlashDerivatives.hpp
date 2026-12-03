@@ -67,6 +67,10 @@
  *    split without its stability test (PHFlash's own warm start does not do this). The solution can have another number
  *    of phases than the seed: a seeded step across a bubble or a dew point finds the single phase, with both enthalpy
  *    models (test SeededStepAcrossABubbleOrDewPoint). A state with L = 0 or L = 1 is no seed.
+ *    The K values of the seed are those of the split: K_i = y_i / x_i, set by the caller (setKvalue), as the converged
+ *    solution of an earlier call gives them. The K values that a state flashed by PTFlash carries are the ones it was seeded
+ *    with (often Wilson), not the converged ratios: for such a state set K_i = y_i / x_i of its phase compositions, as
+ *    recordSplit_ does, before it is a seed. The compositions of the state are not read.
  *  - Under the EOS departure model the derivatives of the temperature come from the oil pressure and from
  *    z_0 ... z_(n-2) only. The last component is the dependent one, z_(n-1) = 1 - sum of the others, so a state whose
  *    z_(n-1) carries other derivatives is not supported. The pressure of the gas phase is not used for the
@@ -622,7 +626,8 @@ private:
     }
 
     //! The K values and L of the state as the start of the isothermal flash, if the state has two phases (0 < L < 1): what useSeed
-    //! asks for. haveSplit tells whether there is a split to start from.
+    //! asks for. haveSplit tells whether there is a split to start from. K is taken as it is set in the state: the converged
+    //! ratios y_i / x_i, which the caller has to set (see the contract at the top of the file).
     template <class FluidState>
     static void loadSeed_(const FluidState& fluidState, std::array<Scalar, numComponents>& K, Scalar& L, bool& haveSplit)
     {
