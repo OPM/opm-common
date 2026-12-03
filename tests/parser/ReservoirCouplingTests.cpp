@@ -227,6 +227,33 @@ BOOST_AUTO_TEST_SUITE_END()
 
 BOOST_AUTO_TEST_SUITE(GrupMastTests)
 
+BOOST_AUTO_TEST_CASE(DEFAULT_SLAVE_GROUP) {
+    std::string deck_string = R"(
+
+SCHEDULE
+SLAVES
+  'RES-1'  'RC-01_MOD1_PRED'   1*  '../mod1'  4 /
+/
+
+GRUPTREE
+ 'PLAT-A' 'FIELD' /
+ 'D1_M'   'PLAT-A' /
+ 'B1_M'   'PLAT-A' /
+/
+
+GRUPMAST
+  'D1_M' 'RES-1'  1*  1*  /
+  'B1_M' 'RES-1'  'MANI-B'  1*  /
+/
+)";
+
+    const auto& schedule = makeSchedule(deck_string, /*slave_mode=*/false);
+    const auto& rescoup = schedule[0].rescoup();
+    // If defaulted, the slave group has the same name as the master group
+    BOOST_CHECK_EQUAL(rescoup.masterGroup("D1_M").slaveGroupName(), "D1_M");
+    BOOST_CHECK_EQUAL(rescoup.masterGroup("B1_M").slaveGroupName(), "MANI-B");
+}
+
 BOOST_AUTO_TEST_CASE(FAIL_MISSING_MASTER_GROUP) {
         std::string deck_string = R"(
 SCHEDULE
