@@ -1,0 +1,20 @@
+{
+  "name": "HEATVAPS",
+  "description": "Heat of vaporization of the components at the standard temperature of STCOND, per unit mass (kJ/kg or Btu/lb). It is the offset of the enthalpy of the gas given by SPECHG, so it is used only with both SPECHA and SPECHG, and never together with HEATVAP. One value per component, in the order of CNAMES. One record per reservoir EOS region.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": {
+    "keyword": "TABDIMS",
+    "item": "NUM_EOS_RES"
+  },
+  "items": [
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "Energy/Mass",
+      "default": 0
+    }
+  ]
+}
