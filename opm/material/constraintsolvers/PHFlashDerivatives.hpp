@@ -78,7 +78,6 @@
 #ifndef OPM_PH_FLASH_DERIVATIVES_HPP
 #define OPM_PH_FLASH_DERIVATIVES_HPP
 
-#include <opm/material/Constants.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/components/ComponentCp.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
@@ -88,8 +87,6 @@
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
-
-#include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
 
 #include <dune/common/fmatrix.hh>
 

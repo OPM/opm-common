@@ -38,8 +38,6 @@
 #include <opm/material/constraintsolvers/PHFlashDerivatives.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 
-#include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
-
 #include "flashTestFixtures.hpp"
 
 #include <algorithm>
@@ -49,7 +47,6 @@
 #include <utility>
 
 using Scalar = double;
-using EOSType = Opm::CompositionalConfig::EOSType;
 using Opm::EnthalpyModel;
 using Opm::PTFlashMethod;
 using Opm::FlashTest::FlashCase;
