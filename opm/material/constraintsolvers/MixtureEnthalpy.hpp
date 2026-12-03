@@ -64,8 +64,8 @@
  * their derivatives are complete. The overloads taking an EnthalpyModel return
  * a plain Scalar, because the residual part is evaluated on values only.
  * departurePhaseEnthalpy keeps the value type under the eos_departure model,
- * with the temperature derivative of the residual part taken as a central
- * difference.
+ * with the temperature derivative of the residual part in closed form (no
+ * step size), so its derivatives in the state's own variables are complete.
  */
 #ifndef OPM_MIXTURE_ENTHALPY_HPP
 #define OPM_MIXTURE_ENTHALPY_HPP
@@ -76,8 +76,10 @@
 #include <opm/material/Constants.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
+#include <opm/material/eos/CubicEOSParams.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
+#include <array>
 #include <stdexcept>
 #include <string_view>
 
@@ -286,12 +288,25 @@ struct MixtureEnthalpy {
      *        on the cubic root of that phase, with the derivatives of the
      *        fluid state's value type carried through.
      *
-     * The residual part -R T^2 dS/dT, with S = sum_i w_i ln(phi_i), takes
-     * dS/dT as the central difference of S over departureTemperatureStep. AD
-     * carries first derivatives only, so dS/dT by AD in temperature, as in
-     * phaseResidualEnthalpy, would drop the derivatives of the residual part
-     * in the state's own variables. The value is that of the model-switch
-     * phaseEnthalpy up to the error of the difference.
+     * The residual part is evaluated once in the value type of the state, in
+     * the closed form
+     *
+     *     H_res = R T [ (Z - 1) - (T dA/dT + A) / ((m1 - m2) B) ln((Z + m2 B) / (Z + m1 B)) ] - p c,
+     *
+     * with Z the compressibility factor of the root, A and B the dimensionless
+     * attraction and co-volume parameters of the mixture, m1 and m2 the
+     * constants of the equation of state and c its volume translation (zero
+     * without a volume shift). T dA/dT is the mixing rule of the parameter
+     * cache applied to the logarithmic temperature slope of the attraction
+     * parameters of the components (CubicEOSParams::attractionLogSlope). It
+     * follows from -R T^2 dS/dT, S = sum_i w_i ln(phi_i) (phaseResidualEnthalpy),
+     * and equals it, but needs no step: the AD of S in temperature gives only
+     * the first derivative, so dS/dT by AD would lose the derivatives of the
+     * residual part in the state's own variables, and a difference of S in
+     * temperature would be limited by its step. The value is that of the
+     * model-switch phaseEnthalpy. The cubic root of the AD evaluation is that
+     * of the parameter cache, so the derivatives of Z are those of the
+     * isothermal flash of the same state.
      */
     template <class FluidState>
     static typename FluidState::ValueType
@@ -300,23 +315,43 @@ struct MixtureEnthalpy {
                            const CpTable<Scalar, numComponents>& cpTable,
                            const unsigned eosRegionIdx)
     {
-        const auto& T = fluidState.temperature(phaseIdx);
-        FluidState above = fluidState;
-        FluidState below = fluidState;
-        above.setTemperature(T + departureTemperatureStep);
-        below.setTemperature(T - departureTemperatureStep);
-        const auto dSdT = (phaseSumLnPhi_(above, phaseIdx, eosRegionIdx)
-                           - phaseSumLnPhi_(below, phaseIdx, eosRegionIdx))
-                        / (2.0 * departureTemperatureStep);
+        return departurePhaseEnthalpy(fluidState, phaseIdx, phaseIdx, cpTable, eosRegionIdx);
+    }
+
+    /*!
+     * \brief The same on the cubic root of phase rootIdx: the composition,
+     *        temperature and pressure of phase phaseIdx on the root that
+     *        phase rootIdx has (smallest root for oil, largest for gas). For
+     *        the single phase of a state, rootIdx is stableRootIdx().
+     */
+    template <class FluidState>
+    static typename FluidState::ValueType
+    departurePhaseEnthalpy(const FluidState& fluidState,
+                           const unsigned phaseIdx,
+                           const unsigned rootIdx,
+                           const CpTable<Scalar, numComponents>& cpTable,
+                           const unsigned eosRegionIdx)
+    {
         return phaseEnthalpy(fluidState, phaseIdx, cpTable)
-             - Constants<Scalar>::R * T * T * dSdT;
+             + departureResidualEnthalpy_(fluidState, phaseIdx, rootIdx, eosRegionIdx);
+    }
+
+    /*!
+     * \brief The phase index of the cubic root of lower Gibbs energy of the
+     *        single phase phaseIdx: oilPhaseIdx for the liquid root,
+     *        gasPhaseIdx for the vapour root. Where the cubic has three
+     *        roots, the root of the phase label need not be this one (the
+     *        label does not look at the pressure), see mixtureEnthalpy.
+     */
+    template <class FluidState>
+    static unsigned stableRootIdx(const FluidState& fluidState,
+                                  const unsigned phaseIdx,
+                                  const unsigned eosRegionIdx)
+    {
+        return stableRoot_(fluidState, phaseIdx, eosRegionIdx).root;
     }
 
 private:
-    //! Half-width [K] of the central difference in departurePhaseEnthalpy,
-    //! about where its truncation error (step^2) and round-off (1/step) balance.
-    static constexpr Scalar departureTemperatureStep = 1e-3;
-
     /*!
      * \brief sum_i w_i ln(phi_i) of the composition w of phase phaseIdx on the
      *        cubic root of that phase (smallest root for oil, largest for
@@ -405,22 +440,94 @@ private:
         return -Constants<Scalar>::R * temperature * temperature * sumLnPhi.derivative(0);
     }
 
+    //! The cubic root of lower Gibbs energy of a single phase and its sum_i w_i ln(phi_i) with the temperature derivative.
+    struct StableRoot_
+    {
+        unsigned root;
+        DenseAd::Evaluation<Scalar, 1> sumLnPhi;
+    };
+
     /*!
-     * \brief Residual enthalpy of the single phase phaseIdx on the cubic root
-     *        with the lower Gibbs energy. At equal (T, P, w) the Gibbs energies
-     *        of the two roots differ by RT times the difference of
-     *        sum_i w_i ln(phi_i); the volume translation is the same on both.
+     * \brief The cubic root with the lower Gibbs energy of the single phase
+     *        phaseIdx. At equal (T, P, w) the Gibbs energies of the two roots
+     *        differ by RT times the difference of sum_i w_i ln(phi_i); the
+     *        volume translation is the same on both.
      */
+    template <class FluidState>
+    static StableRoot_ stableRoot_(const FluidState& fluidState,
+                                   const unsigned phaseIdx,
+                                   const unsigned eosRegionIdx)
+    {
+        const auto onLiquidRoot = sumLnPhi_(fluidState, phaseIdx, FluidSystem::oilPhaseIdx, eosRegionIdx);
+        const auto onVapourRoot = sumLnPhi_(fluidState, phaseIdx, FluidSystem::gasPhaseIdx, eosRegionIdx);
+        return onLiquidRoot.value() <= onVapourRoot.value()
+            ? StableRoot_{static_cast<unsigned>(FluidSystem::oilPhaseIdx), onLiquidRoot}
+            : StableRoot_{static_cast<unsigned>(FluidSystem::gasPhaseIdx), onVapourRoot};
+    }
+
+    //! Residual enthalpy of the single phase phaseIdx on the cubic root with the lower Gibbs energy.
     template <class FluidState>
     static Scalar stableRootResidualEnthalpy_(const FluidState& fluidState,
                                               const unsigned phaseIdx,
                                               const unsigned eosRegionIdx)
     {
-        const auto onLiquidRoot = sumLnPhi_(fluidState, phaseIdx, FluidSystem::oilPhaseIdx, eosRegionIdx);
-        const auto onVapourRoot = sumLnPhi_(fluidState, phaseIdx, FluidSystem::gasPhaseIdx, eosRegionIdx);
         return residualEnthalpy_(fluidState, phaseIdx,
-                                 onLiquidRoot.value() <= onVapourRoot.value() ? onLiquidRoot
-                                                                              : onVapourRoot);
+                                 stableRoot_(fluidState, phaseIdx, eosRegionIdx).sumLnPhi);
+    }
+
+    //! The residual enthalpy of departurePhaseEnthalpy, in the value type of the state.
+    template <class FluidState>
+    static typename FluidState::ValueType
+    departureResidualEnthalpy_(const FluidState& fluidState,
+                               const unsigned phaseIdx,
+                               const unsigned rootIdx,
+                               const unsigned eosRegionIdx)
+    {
+        using Eval = typename FluidState::ValueType;
+        using ParamCache = typename FluidSystem::template ParameterCache<Eval>;
+
+        // the phase on another root: its composition stored as the phase of that root
+        FluidState onRoot;
+        if (rootIdx != phaseIdx) {
+            onRoot = fluidState;
+            onRoot.setTemperature(fluidState.temperature(phaseIdx));
+            onRoot.setPressure(rootIdx, fluidState.pressure(phaseIdx));
+            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                onRoot.setMoleFraction(rootIdx, compIdx, fluidState.moleFraction(phaseIdx, compIdx));
+            }
+        }
+        const FluidState& state = rootIdx != phaseIdx ? onRoot : fluidState;
+
+        ParamCache paramCache(eosRegionIdx);
+        paramCache.updatePhase(state, rootIdx);
+
+        const Eval& T = state.temperature(rootIdx);
+        const Eval& p = state.pressure(rootIdx);
+        const Eval A = paramCache.A(rootIdx);
+        const Eval B = paramCache.B(rootIdx);
+        const Eval m1 = paramCache.m1(rootIdx);
+        const Eval m2 = paramCache.m2(rootIdx);
+        const Eval Z = p * paramCache.molarVolume(rootIdx) / (Constants<Scalar>::R * T);
+
+        // T dA/dT at fixed (p, w), with the mole fractions limited to [0, 1] as in the mixing rule of the cache
+        std::array<Eval, numComponents> slope{};
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            slope[compIdx] = CubicEOSParams<Scalar, FluidSystem, FluidSystem::oilPhaseIdx>::attractionLogSlope(
+                T, compIdx, eosRegionIdx);
+        }
+        Eval TdAdT = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            const Eval xi = max(0.0, min(1.0, state.moleFraction(rootIdx, i)));
+            for (int j = 0; j < numComponents; ++j) {
+                const Eval xj = max(0.0, min(1.0, state.moleFraction(rootIdx, j)));
+                TdAdT += xi * xj * paramCache.aCache(rootIdx, i, j) * 0.5 * (slope[i] + slope[j]);
+            }
+        }
+
+        Eval result = Constants<Scalar>::R * T
+            * ((Z - 1.0) - (TdAdT + A) / ((m1 - m2) * B) * log((Z + m2 * B) / (Z + m1 * B)));
+        result -= p * paramCache.phaseVolumeShift(rootIdx);
+        return result;
     }
 };
 
