@@ -369,35 +369,6 @@ BOOST_AUTO_TEST_CASE(ValuesOnlySolutionFailsWhereTheEnthalpyIsNotAttained)
     }
 }
 
-// ---- the analytic partial derivatives of the residual enthalpy
-
-BOOST_AUTO_TEST_CASE(AnalyticResidualEnthalpyPartialsAgreeWithTheFiniteDifferences)
-{
-    // single phases and two-phase compositions, on the liquid and the vapour root, for every equation of state
-    struct Point { double T, p; std::array<double, 2> w; };
-    const std::array<Point, 5> points = {{{300.0, 50e5, {0.5, 0.5}}, {300.0, 50e5, {0.05, 0.95}}, {400.0, 80e5, {0.9, 0.1}},
-                                          {350.0, 20e5, {0.99, 0.01}}, {280.0, 150e5, {0.3, 0.7}}}};
-    for (const auto eos : {EOSType::PR, EOSType::PRCORR, EOSType::SRK, EOSType::RK}) {
-        FluidSystem::setEosType(eos);
-        for (const auto& pt : points) {
-            for (const unsigned root : {static_cast<unsigned>(FluidSystem::oilPhaseIdx), static_cast<unsigned>(FluidSystem::gasPhaseIdx)}) {
-                const auto fd = PhFlashAD::residualEnthalpyPartials(pt.T, pt.p, pt.w, root, 0u, false);
-                const auto an = PhFlashAD::residualEnthalpyPartials(pt.T, pt.p, pt.w, root, 0u, true);
-                const auto close = [&](const char* name, double a, double b, double scale) {
-                    BOOST_CHECK_MESSAGE(std::abs(a - b) <= 1e-5 * std::abs(b) + 1e-7 * scale,
-                                        name << " (T " << pt.T << ", p " << pt.p << ", w0 " << pt.w[0] << ", root " << root
-                                             << ", eos " << static_cast<int>(eos) << "): analytic " << a << ", finite difference " << b);
-                };
-                close("value", an.value, fd.value, 1.0 + std::abs(fd.value));
-                close("dT", an.dT, fd.dT, 1.0 + std::abs(fd.dT));
-                close("dp", an.dp, fd.dp, 1.0e-5 + std::abs(fd.dp));
-                close("dw0", an.dw[0], fd.dw[0], 1.0 + std::abs(fd.dw[0]));
-                close("dw1", an.dw[1], fd.dw[1], 1.0 + std::abs(fd.dw[1]));
-            }
-        }
-    }
-}
-
 // ---- the derivative convention of the eos_departure model is checked
 
 BOOST_AUTO_TEST_CASE(StatesThatBreakTheDerivativeConventionAreRefused)

@@ -51,9 +51,8 @@
  * where every step flashes the state at the trial temperature with the thermal derivatives of PTFlash (an
  * internal state with p, T, z as the AD variables), so that H_T, H_p and H_z are the total derivatives of
  * the flashed enthalpy, with the split and the compositions moving with T. The caloric part of H is in AD arithmetic
- * of that state. The residual of a phase, -R T^2 d/dT sum_i w_i ln(phi_i) of Opm::MixtureEnthalpy (reproduced here, that
- * class is not changed), has its partial derivatives wrt (T, p, w) by central differences of that closed
- * form, and enters the total derivative through the derivatives of T, p and w of the state (chain rule). The start
+ * of that state. The residual of a phase is that of Opm::MixtureEnthalpy::departurePhaseEnthalpy, evaluated in the
+ * arithmetic of that state, so its derivatives wrt T, p and w are complete. The start
  * is the caloric temperature, and a warm start is the previous split. If the iteration does not converge
  * (it limits the step and stays inside the interval), PHFlash is used to find T* and one flash gives the derivatives.
  *
@@ -86,7 +85,6 @@
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
-#include <opm/material/eos/CubicEOSParams.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
 #include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
@@ -106,6 +104,7 @@ struct PHFlashDerivatives {
     static constexpr int numComponents = FluidSystem::numComponents;
 
     using Config = PHFlashConfig<Scalar, numComponents>;
+    using Enthalpy = MixtureEnthalpy<Scalar, FluidSystem>;
 
     /*!
      * \brief Solve H(p, T, z) = hSpec for T and flash the state at the solution, with derivatives.
@@ -232,33 +231,6 @@ struct PHFlashDerivatives {
         return flash();
     }
 
-    //! The residual (departure) enthalpy of one phase [J/mol] and its partial derivatives wrt T, p and the mole fractions w_i
-    struct ResidualEnthalpy
-    {
-        Scalar value = 0.0;
-        Scalar dT = 0.0;
-        Scalar dp = 0.0;
-        std::array<Scalar, numComponents> dw{};
-    };
-
-    /*!
-     * \brief The residual enthalpy of the composition w on the cubic root rootIdx at (T, p) and its partial derivatives.
-     *        The flash always uses the analytic ones; `analytic` = false gives the central finite differences of the closed form
-     *        for a test to compare with.
-     *
-     * Analytic: with Z the compressibility factor of the root, A and B the (dimensionless) attraction and co-volume parameters of the
-     * mixture, m1 and m2 the constants of the equation of state and c its volume translation,
-     *   H_res = R T [ (Z - 1) - (T dA/dT + A) / ((m1 - m2) B) ln((Z + m2 B) / (Z + m1 B)) ] - p c,
-     * evaluated once with T, p and w as the AD variables. T dA/dT follows from the temperature dependence of the attraction
-     * parameters of the components (PR, PRCORR, SRK, RK) and the mixing rule of the parameter cache. The cubic root of the AD
-     * evaluation is that of the cache, so the derivatives of Z are consistent with the isothermal flash.
-     */
-    static ResidualEnthalpy residualEnthalpyPartials(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w,
-                                                     const unsigned rootIdx, const unsigned eosRegionIdx, const bool analytic)
-    {
-        return analytic ? residualEnthalpyAnalytic_(T, p, w, rootIdx, eosRegionIdx) : residualEnthalpyFd_(T, p, w, rootIdx, eosRegionIdx);
-    }
-
     //! The solution of solveValues(): the temperature and the split (L, and K if the state has two phases)
     struct Solution
     {
@@ -346,31 +318,25 @@ struct PHFlashDerivatives {
     static typename FluidState::ValueType phaseEnthalpy(const FluidState& state, const unsigned phaseIdx, const Config& cfg,
                                                         const unsigned eosRegionIdx)
     {
-        auto h = MixtureEnthalpy<Scalar, FluidSystem>::phaseEnthalpy(state, phaseIdx, cfg.cpTable);
         if (cfg.model != EnthalpyModel::eos_departure) {
-            return h;
+            return Enthalpy::phaseEnthalpy(state, phaseIdx, cfg.cpTable);
         }
         const Scalar Lv = getValue(state.L());
         if (Lv > 0.0 && Lv < 1.0) {
-            h += phaseResidual_(state, phaseIdx, phaseIdx, eosRegionIdx);
+            return Enthalpy::departurePhaseEnthalpy(state, phaseIdx, cfg.cpTable, eosRegionIdx);
         }
-        else if ((Lv > 0.0) == (phaseIdx == static_cast<unsigned>(FluidSystem::oilPhaseIdx))) {
-            const Scalar T = getValue(state.temperature(phaseIdx));
-            const Scalar p = getValue(state.pressure(phaseIdx));
-            std::array<Scalar, numComponents> w{};
-            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-                w[compIdx] = getValue(state.moleFraction(phaseIdx, compIdx));
-            }
-            h += phaseResidual_(state, phaseIdx, stableRoot_(T, p, w, eosRegionIdx), eosRegionIdx);
+        if ((Lv > 0.0) == (phaseIdx == static_cast<unsigned>(FluidSystem::oilPhaseIdx))) {
+            // the phase of a single-phase state: on the root of lower Gibbs energy, not on that of its label
+            return Enthalpy::departurePhaseEnthalpy(state, phaseIdx, Enthalpy::stableRootIdx(state, phaseIdx, eosRegionIdx),
+                                                    cfg.cpTable, eosRegionIdx);
         }
-        return h;
+        return Enthalpy::phaseEnthalpy(state, phaseIdx, cfg.cpTable);   // the absent phase: its weight is zero
     }
 
 private:
     // the internal state of the Newton iteration: the AD variables are p (slot 0), T (slot 1) and z_0 .. z_{n-2}
     using InternalEval = DenseAd::Evaluation<Scalar, numComponents + 1>;
     using InternalState = CompositionalFluidState<InternalEval, FluidSystem>;
-    using Enthalpy = MixtureEnthalpy<Scalar, FluidSystem>;
 
     //! The derivatives of the temperature are built from the oil pressure and z_0 ... z_(n-2) (see the file documentation). A state
     //! that does not follow that convention would get wrong derivatives without any message, so it is refused (std::logic_error).
@@ -568,194 +534,14 @@ private:
         return false;
     }
 
-    // ---- the residual (departure) enthalpy of a phase and its partial derivatives ----
-
-    //! The residual enthalpy -R T^2 d/dT [sum_i w_i ln(phi_i)] [J/mol] of the composition w on the cubic root rootIdx at (T, p), and
-    //! sum_i w_i ln(phi_i), in the closed form of MixtureEnthalpy (see there), with the temperature derivative from AD.
-    static Scalar residualEnthalpy_(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w,
-                                    const unsigned rootIdx, const unsigned eosRegionIdx, Scalar& sumLnPhi)
-    {
-        using Eval1 = DenseAd::Evaluation<Scalar, 1>;
-        using ParamCache = typename FluidSystem::template ParameterCache<Eval1>;
-
-        CompositionalFluidState<Eval1, FluidSystem> seeded;
-        seeded.setTemperature(Eval1::createVariable(T, 0));
-        const Eval1 pe = Eval1::createConstant(p);
-        seeded.setPressure(FluidSystem::oilPhaseIdx, pe);
-        seeded.setPressure(FluidSystem::gasPhaseIdx, pe);
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            seeded.setMoleFraction(rootIdx, compIdx, Eval1::createConstant(w[compIdx]));
-        }
-        ParamCache paramCache(eosRegionIdx);
-        paramCache.updatePhase(seeded, rootIdx);
-
-        const Eval1& Te = seeded.temperature(rootIdx);
-        const Eval1 A = paramCache.A(rootIdx);
-        const Eval1 B = paramCache.B(rootIdx);
-        const Eval1 m1 = paramCache.m1(rootIdx);
-        const Eval1 m2 = paramCache.m2(rootIdx);
-        const Eval1 Z = pe * paramCache.molarVolume(rootIdx) / (Constants<Scalar>::R * Te);
-
-        Eval1 sum = Z - 1.0 - log(Z - B) + A / ((m1 - m2) * B) * log((Z + m2 * B) / (Z + m1 * B));
-        sum -= pe * paramCache.phaseVolumeShift(rootIdx) / (Constants<Scalar>::R * Te);
-        sumLnPhi = sum.value();
-        return -Constants<Scalar>::R * T * T * sum.derivative(0);
-    }
-
-    //! the cubic root of lower Gibbs energy of a single phase of composition w: the root with the lower sum_i w_i ln(phi_i)
-    static unsigned stableRoot_(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w,
-                                const unsigned eosRegionIdx)
-    {
-        Scalar sOil = 0.0, sGas = 0.0;
-        residualEnthalpy_(T, p, w, FluidSystem::oilPhaseIdx, eosRegionIdx, sOil);
-        residualEnthalpy_(T, p, w, FluidSystem::gasPhaseIdx, eosRegionIdx, sGas);
-        return sOil <= sGas ? FluidSystem::oilPhaseIdx : FluidSystem::gasPhaseIdx;
-    }
-
-    //! the residual enthalpy of the phase of the state, with derivatives: its partial derivatives wrt (T, p, w) at the values of the
-    //! state (analytic, see residualEnthalpyPartials), and the chain rule through the derivatives of T, p
-    //! and w of the state
-    template <class State>
-    static typename State::ValueType phaseResidual_(const State& state, const unsigned phaseIdx, const unsigned rootIdx,
-                                                    const unsigned eosRegionIdx)
-    {
-        using ValueType = typename State::ValueType;
-
-        const Scalar T = getValue(state.temperature(phaseIdx));
-        const Scalar p = getValue(state.pressure(phaseIdx));
-        std::array<Scalar, numComponents> w{};
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            w[compIdx] = getValue(state.moleFraction(phaseIdx, compIdx));
-        }
-        const ResidualEnthalpy d = residualEnthalpyPartials(T, p, w, rootIdx, eosRegionIdx, true);
-
-        ValueType result = ValueType(d.value) + (state.temperature(phaseIdx) - T) * d.dT + (state.pressure(phaseIdx) - p) * d.dp;
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            result += (state.moleFraction(phaseIdx, compIdx) - w[compIdx]) * d.dw[compIdx];
-        }
-        return result;
-    }
-
-    //! the central finite differences of the closed form (the reference of the analytic partial derivatives)
-    static ResidualEnthalpy residualEnthalpyFd_(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w,
-                                                const unsigned rootIdx, const unsigned eosRegionIdx)
-    {
-        const auto value = [&](const Scalar Tv, const Scalar pv, const std::array<Scalar, numComponents>& wv) {
-            Scalar sumLnPhi = 0.0;
-            return residualEnthalpy_(Tv, pv, wv, rootIdx, eosRegionIdx, sumLnPhi);
-        };
-        ResidualEnthalpy d;
-        d.value = value(T, p, w);
-        const Scalar dTstep = 1e-4 * T;
-        d.dT = (value(T + dTstep, p, w) - value(T - dTstep, p, w)) / (2.0 * dTstep);
-        const Scalar dpStep = 1e-4 * p;
-        d.dp = (value(T, p + dpStep, w) - value(T, p - dpStep, w)) / (2.0 * dpStep);
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            auto up = w, down = w;
-            Scalar step = 1e-4;
-            if (w[compIdx] > 1e-8) {
-                step = std::min(step, 0.5 * w[compIdx]);
-                up[compIdx] += step;
-                down[compIdx] -= step;
-                d.dw[compIdx] = (value(T, p, up) - value(T, p, down)) / (2.0 * step);
-            }
-            else {
-                step = 1e-6;
-                up[compIdx] += step;
-                d.dw[compIdx] = (value(T, p, up) - d.value) / step;
-            }
-        }
-        return d;
-    }
-
-    //! the residual enthalpy in AD arithmetic of T, p and w (see residualEnthalpyPartials)
-    template <class Eval>
-    static Eval residualEnthalpyAd_(const Eval& T, const Eval& p, const std::array<Eval, numComponents>& w, const unsigned rootIdx,
-                                    const unsigned eosRegionIdx)
-    {
-        using ParamCache = typename FluidSystem::template ParameterCache<Eval>;
-
-        CompositionalFluidState<Eval, FluidSystem> seeded;
-        seeded.setTemperature(T);
-        seeded.setPressure(FluidSystem::oilPhaseIdx, p);
-        seeded.setPressure(FluidSystem::gasPhaseIdx, p);
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            seeded.setMoleFraction(rootIdx, compIdx, w[compIdx]);
-        }
-        ParamCache paramCache(eosRegionIdx);
-        paramCache.updatePhase(seeded, rootIdx);
-
-        const Eval A = paramCache.A(rootIdx);
-        const Eval B = paramCache.B(rootIdx);
-        const Eval m1 = paramCache.m1(rootIdx);
-        const Eval m2 = paramCache.m2(rootIdx);
-        const Eval Z = p * paramCache.molarVolume(rootIdx) / (Constants<Scalar>::R * T);
-
-        // T dA/dT at fixed (p, w), with the mole fractions limited to [0, 1] as in the mixing rule of the cache
-        std::array<Eval, numComponents> slope{};
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            slope[compIdx] = CubicEOSParams<Scalar, FluidSystem, FluidSystem::oilPhaseIdx>::attractionLogSlope(
-                T, compIdx, eosRegionIdx);
-        }
-        Eval TdAdT = 0.0;
-        for (int i = 0; i < numComponents; ++i) {
-            const Eval xi = max(0.0, min(1.0, w[i]));
-            for (int j = 0; j < numComponents; ++j) {
-                const Eval xj = max(0.0, min(1.0, w[j]));
-                TdAdT += xi * xj * paramCache.aCache(rootIdx, i, j) * 0.5 * (slope[i] + slope[j]);
-            }
-        }
-
-        Eval result = Constants<Scalar>::R * T
-            * ((Z - 1.0) - (TdAdT + A) / ((m1 - m2) * B) * log((Z + m2 * B) / (Z + m1 * B)));
-        result -= p * paramCache.phaseVolumeShift(rootIdx);
-        return result;
-    }
-
-    static ResidualEnthalpy residualEnthalpyAnalytic_(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w,
-                                                      const unsigned rootIdx, const unsigned eosRegionIdx)
-    {
-        using EvalK = DenseAd::Evaluation<Scalar, numComponents + 2>;   // T, p, w_0 ...
-        std::array<EvalK, numComponents> wAd{};
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            wAd[compIdx] = EvalK::createVariable(w[compIdx], 2 + compIdx);
-        }
-        const EvalK h = residualEnthalpyAd_(EvalK::createVariable(T, 0), EvalK::createVariable(p, 1), wAd, rootIdx, eosRegionIdx);
-        ResidualEnthalpy d;
-        d.value = h.value();
-        d.dT = h.derivative(0);
-        d.dp = h.derivative(1);
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            d.dw[compIdx] = h.derivative(2 + compIdx);
-        }
-        return d;
-    }
-
-    //! the molar enthalpy of a flashed state with the departure model, with derivatives (as MixtureEnthalpy::mixtureEnthalpy, which
-    //! returns values)
+    //! the molar enthalpy of a flashed state under the model of cfg, with derivatives (as MixtureEnthalpy::mixtureEnthalpy, which
+    //! returns values): the phases weighted by L, the phase that is absent has its weight zero
     template <class State>
     static typename State::ValueType mixtureEnthalpy_(const State& state, const Config& cfg, const unsigned eosRegionIdx)
     {
         const auto& L = state.L();
-        auto hOil = Enthalpy::phaseEnthalpy(state, FluidSystem::oilPhaseIdx, cfg.cpTable);
-        auto hGas = Enthalpy::phaseEnthalpy(state, FluidSystem::gasPhaseIdx, cfg.cpTable);
-        const Scalar Lv = getValue(L);
-        if (Lv > 0.0 && Lv < 1.0) {
-            hOil += phaseResidual_(state, FluidSystem::oilPhaseIdx, FluidSystem::oilPhaseIdx, eosRegionIdx);
-            hGas += phaseResidual_(state, FluidSystem::gasPhaseIdx, FluidSystem::gasPhaseIdx, eosRegionIdx);
-        }
-        else {
-            const unsigned phaseIdx = Lv > 0.0 ? FluidSystem::oilPhaseIdx : FluidSystem::gasPhaseIdx;
-            const Scalar T = getValue(state.temperature(phaseIdx));
-            const Scalar p = getValue(state.pressure(phaseIdx));
-            std::array<Scalar, numComponents> w{};
-            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-                w[compIdx] = getValue(state.moleFraction(phaseIdx, compIdx));
-            }
-            const unsigned root = stableRoot_(T, p, w, eosRegionIdx);
-            (Lv > 0.0 ? hOil : hGas) += phaseResidual_(state, phaseIdx, root, eosRegionIdx);
-        }
-        return L * hOil + (1.0 - L) * hGas;
+        return L * phaseEnthalpy(state, FluidSystem::oilPhaseIdx, cfg, eosRegionIdx)
+            + (1.0 - L) * phaseEnthalpy(state, FluidSystem::gasPhaseIdx, cfg, eosRegionIdx);
     }
 
     /*!
