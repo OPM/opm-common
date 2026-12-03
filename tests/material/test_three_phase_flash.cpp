@@ -117,7 +117,7 @@ components()
         result[i] = {FluidSystem::molarMass(i),
                      FluidSystem::eosRegion(0).criticalTemperature(i),
                      FluidSystem::eosRegion(0).criticalPressure(i),
-                     FluidSystem::eosRegion(0).criticalVolume(i),
+                     FluidSystem::eosRegion(0).criticalVolume(i) * 1e-3,
                      FluidSystem::eosRegion(0).acentricFactor(i)};
     }
     return result;
@@ -415,6 +415,56 @@ BOOST_AUTO_TEST_CASE(BrineInCO2)
     }
 }
 
+
+// CO2 at surface conditions, below its pseudo-critical temperature, is vapour,
+// on its own and over water. Traces of water and ions stay in the gas rather
+// than make an aqueous phase of the gas, from a cold start and from a split
+// that has one.
+BOOST_AUTO_TEST_CASE(GasBelowPseudoCriticalTemperature)
+{
+    initFromDeck<BrineOil>(deckString(5, brineDeck(true, "EXACT")));
+    using F = Flash<5>;
+    const auto& eos = *BrineOil::eosRegion(0).cpa();
+    const F flash(eos, components<BrineOil>(), 0);
+
+    const Scalar T = 288.15;
+    const Scalar p = 1.01325e5;
+    const auto pure = flash.solve(T, p, {0.0, 1.0, 0.0, 0.0, 0.0});
+    BOOST_REQUIRE_EQUAL(pure.numPresent(), 1);
+    BOOST_CHECK(pure.present[F::vapourPhaseIdx]);
+
+    const std::array<Scalar, 5> water {0.5, 0.5, 0.0, 0.0, 0.0};
+    const auto overWater = flash.solve(T, p, water);
+    BOOST_REQUIRE_EQUAL(overWater.numPresent(), 2);
+    BOOST_CHECK(overWater.present[F::aqueousPhaseIdx]);
+    BOOST_CHECK(overWater.present[F::vapourPhaseIdx]);
+    checkEquilibrium<5>(eos, T, p, water, overWater);
+
+    const std::array<Scalar, 5> z {1e-10, 1.0, 1e-10, 1e-10, 1e-10};
+    const Scalar total = 1.0 + 4e-10;
+    const auto cold = flash.solve(T, p, z);
+    BOOST_REQUIRE_EQUAL(cold.numPresent(), 1);
+    BOOST_REQUIRE(cold.present[F::vapourPhaseIdx]);
+    for (int i = 0; i < 5; ++i) {
+        BOOST_CHECK_CLOSE(cold.compositions[F::vapourPhaseIdx][i], z[i] / total, 1e-8);
+    }
+
+    F::Result start;
+    start.present = {true, false, true};
+    start.fractions = {0.95, 0.0, 0.05};
+    start.compositions[F::oleicPhaseIdx] = {1e-10, 1.0, 1e-10, 0.0, 0.0};
+    start.compositions[F::aqueousPhaseIdx] = {1e-10, 1.0, 1e-10, 2e-9, 2e-9};
+    const auto warm = flash.solve(T, p, z, &start);
+    BOOST_REQUIRE(warm.present == cold.present);
+    for (int i = 0; i < 5; ++i) {
+        BOOST_CHECK_CLOSE(
+            warm.compositions[F::vapourPhaseIdx][i], cold.compositions[F::vapourPhaseIdx][i], 1e-8);
+    }
+
+    const auto dense = flash.solve(323.15, 150e5, z);
+    BOOST_REQUIRE_EQUAL(dense.numPresent(), 1);
+    BOOST_CHECK(dense.present[F::vapourPhaseIdx]);
+}
 
 // The split of brine and CO2 of the two-phase flash in test_cpa_flash, from an
 // independent implementation of the same equations, and a single aqueous phase
