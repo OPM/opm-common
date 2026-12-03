@@ -60,6 +60,36 @@ struct ComponentCp {
     //! The reference temperature T0 of the enthalpy datum [K].
     static constexpr Scalar referenceTemperature() { return 298.15; }
 
+    /*!
+     * \brief The heat capacity of the linear form of the specific-heat keywords (SPECHG and
+     *        SPECHH), cp(T) = A + B (T - Tref): c0 = A - B Tref, c1 = B and c2 = c3 = 0.
+     *
+     * The enthalpy integral keeps its datum, T0 = referenceTemperature(), whatever Tref is: it
+     * differs from A (T - Tref) + 0.5 B (T - Tref)^2 by a constant of the component. That does
+     * not change an energy balance when one heat capacity is shared by all phases, as for the
+     * ideal gas of the pressure-enthalpy formulation, where the constant cancels in the
+     * differences of the enthalpy. It would not for heat capacities of different phases
+     * (SPECHA and SPECHG): each phase would get a constant of its own, and the difference of the
+     * enthalpies of oil and gas would no longer be that of the keywords, which is HEATVAPS at the
+     * standard temperature.
+     *
+     * \param A the heat capacity at Tref [J/(mol K)]: per mole, so SPECHG of
+     *          CompositionalConfig::specificHeatGasA() [J/(kg K)] times the molar mass of the
+     *          component [kg/mol]
+     * \param B its slope [J/(mol K^2)]: SPECHH of CompositionalConfig::specificHeatGasB()
+     *          [J/(kg K^2)] times the molar mass [kg/mol]
+     * \param Tref the temperature at which cp = A [K] (the standard temperature of STCOND)
+     * \param tMin the lower end of the temperature range in which the heat capacity is used [K]
+     * \param tMax the upper end of that range [K]
+     * \return the heat capacity of the component, per mole
+     */
+    static constexpr ComponentCp fromSpecificHeat(const Scalar A,
+                                                  const Scalar B,
+                                                  const Scalar Tref,
+                                                  const Scalar tMin,
+                                                  const Scalar tMax)
+    { return {A - B * Tref, B, Scalar(0), Scalar(0), tMin, tMax}; }
+
     //! cp(T) [J/(mol K)]. Generic in the evaluation type (double or AD).
     template <class Eval>
     Eval heatCapacity(const Eval& T) const
