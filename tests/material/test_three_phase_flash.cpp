@@ -466,6 +466,38 @@ BOOST_AUTO_TEST_CASE(GasBelowPseudoCriticalTemperature)
     BOOST_CHECK(dense.present[F::vapourPhaseIdx]);
 }
 
+// Brine diluted in CO2 leaves too little water to keep the ions dissolved. Where
+// the split with the ions does not converge, the ions join the phase with the
+// most water of the split without them, which still makes up the feed.
+BOOST_AUTO_TEST_CASE(BrineDilutedInCO2)
+{
+    initFromDeck<BrineOil>(deckString(5, brineDeck(true, "EXACT")));
+    using F = Flash<5>;
+    const auto& eos = *BrineOil::eosRegion(0).cpa();
+    const F flash(eos, components<BrineOil>(), 0, 1e-6);
+
+    const Scalar m = 0.018015268;
+    for (Scalar brine = 1e-3; brine > 1e-8; brine /= 2) {
+        const Scalar ions = brine * m / (1 + 2 * m);
+        const std::array<Scalar, 5> z {brine / (1 + 2 * m), 1.0 - brine, 1e-10, ions, ions};
+        BOOST_TEST_CONTEXT("brine " << brine)
+        {
+            const auto result = flash.solve(323.15, 60e5, z);
+            Scalar total = 0.0;
+            for (const Scalar zi : z) {
+                total += zi;
+            }
+            for (int i = 0; i < 5; ++i) {
+                Scalar amount = 0.0;
+                for (int j = 0; j < F::numPhases; ++j) {
+                    amount += result.fractions[j] * result.compositions[j][i];
+                }
+                BOOST_CHECK_SMALL(amount - z[i] / total, 1e-12);
+            }
+        }
+    }
+}
+
 // The split of brine and CO2 of the two-phase flash in test_cpa_flash, from an
 // independent implementation of the same equations, and a single aqueous phase
 // below CO2 saturation.
@@ -540,7 +572,8 @@ BOOST_AUTO_TEST_CASE(Grid)
 
 // The derivatives of the phase fractions and compositions agree with central
 // differences of the split in the pressure and in the mole numbers of the
-// feed, for three, two and one phases.
+// feed, for three, two and one phases, and for brine diluted in CO2 and
+// n-decane, whose ions join a phase of the split without them.
 BOOST_AUTO_TEST_CASE(Derivatives)
 {
     initFromDeck<BrineOil>(deckString(5, brineDeck(true, "EXACT")));
@@ -556,11 +589,14 @@ BOOST_AUTO_TEST_CASE(Derivatives)
         Scalar p;
         std::array<Scalar, 5> z;
         int phases;
+        bool ionsAdded;
     };
-    for (const auto& [p, z, phases] : {State {50e5, {0.5, 0.3, 0.2, ions, ions}, 3},
-                                       State {100e5, {0.6, 0.39, 1e-4, ions, ions}, 2},
-                                       State {150e5, {0.5, 0.05, 0.45, ions, ions}, 2},
-                                       State {100e5, {0.95, 0.01, 1e-12, ions, ions}, 1}}) {
+    for (const auto& [p, z, phases, ionsAdded] :
+         {State {50e5, {0.5, 0.3, 0.2, ions, ions}, 3, false},
+          State {100e5, {0.6, 0.39, 1e-4, ions, ions}, 2, false},
+          State {150e5, {0.5, 0.05, 0.45, ions, ions}, 2, false},
+          State {100e5, {0.95, 0.01, 1e-12, ions, ions}, 1, false},
+          State {60e5, {4e-5, 0.9, 0.1, 7e-7, 7e-7}, 2, true}}) {
         BOOST_TEST_CONTEXT("p " << p << " CO2 " << z[1])
         {
             const Eval pEval = Eval::createVariable(p, 0);
@@ -570,7 +606,20 @@ BOOST_AUTO_TEST_CASE(Derivatives)
             }
             const auto split = flash.solve(T, pEval, zEval);
             BOOST_REQUIRE_EQUAL(split.result.numPresent(), phases);
-            checkEquilibrium<5>(eos, T, p, z, split.result, 0);
+            if (ionsAdded) {
+                // The ions leave the water of their phase out of equilibrium.
+                std::vector<Scalar> lnf;
+                for (int j = 0; j < F::numPhases; ++j) {
+                    if (split.result.present[j]) {
+                        const auto& x = split.result.compositions[j];
+                        lnf.push_back(std::log(x[0])
+                                      + eos.phaseProperties(T, p, x).lnFugacityCoefficients[0]);
+                    }
+                }
+                BOOST_CHECK_GT(std::abs(lnf[1] - lnf[0]), 1e-6);
+            } else {
+                checkEquilibrium<5>(eos, T, p, z, split.result, 0);
+            }
 
             for (int q = 0; q < 6; ++q) {
                 const Scalar parameter = q == 0 ? p : z[q - 1];
@@ -590,14 +639,14 @@ BOOST_AUTO_TEST_CASE(Derivatives)
                     const Scalar fraction
                         = (perturbed[0].fractions[j] - perturbed[1].fractions[j]) / (2 * h);
                     BOOST_CHECK_SMALL((split.fractions[j].derivative(q) - fraction) * parameter,
-                                      1e-7);
+                                      1e-8);
                     for (int i = 0; i < 5; ++i) {
                         const Scalar composition
                             = (perturbed[0].compositions[j][i] - perturbed[1].compositions[j][i])
                             / (2 * h);
                         BOOST_CHECK_SMALL((split.compositions[j][i].derivative(q) - composition)
                                               * parameter,
-                                          1e-7);
+                                          1e-8);
                     }
                 }
             }
