@@ -344,6 +344,23 @@ struct PHFlashDerivatives {
         return Enthalpy::phaseEnthalpy(state, phaseIdx, cfg.cpTable);   // the absent phase: its weight is zero
     }
 
+    //! The phase index (oil: the liquid root, gas: the vapour root) of the cubic root of lower Gibbs energy of a single phase of
+    //! composition w at (T, p). A single-phase state is labelled by a correlation that does not look at the pressure; the
+    //! phase enthalpy of a simulator needs the root that is stable. Where the cubic has a single root the two roots coincide and
+    //! the answer is oil.
+    static unsigned stableRootPhase(const Scalar T, const Scalar p, const std::array<Scalar, numComponents>& w, const unsigned eosRegionIdx)
+    {
+        CompositionalFluidState<Scalar, FluidSystem> state;
+        state.setEosRegionIndex(eosRegionIdx);
+        state.setTemperature(T);
+        state.setPressure(FluidSystem::oilPhaseIdx, p);
+        state.setPressure(FluidSystem::gasPhaseIdx, p);
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            state.setMoleFraction(FluidSystem::oilPhaseIdx, compIdx, w[compIdx]);
+        }
+        return Enthalpy::stableRootIdx(state, FluidSystem::oilPhaseIdx);
+    }
+
 private:
     // the internal state of the Newton iteration: the AD variables are p (slot 0), T (slot 1) and z_0 .. z_{n-2}
     using InternalEval = DenseAd::Evaluation<Scalar, numComponents + 1>;
