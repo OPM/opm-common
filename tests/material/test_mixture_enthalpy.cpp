@@ -708,42 +708,43 @@ BOOST_AUTO_TEST_CASE(DeparturePhaseEnthalpyCarriesDerivatives)
 // The derivatives of departurePhaseEnthalpy in the temperature, the pressure and the mole fractions of the phase are those
 // of the value (central differences), for every equation of state, on both cubic roots, in single-phase and two-phase
 // compositions, and on a root other than that of the phase label.
-BOOST_AUTO_TEST_CASE(DeparturePhaseEnthalpyDerivativesForEveryEquationOfState)
+template <class FS>
+void checkDeparturePhaseEnthalpyDerivatives(const Opm::CpTable<double, 2>& cpTable)
 {
+    using Enthalpy = Opm::MixtureEnthalpy<double, FS>;
     using Eval = Opm::DenseAd::Evaluation<double, 4>; // T, p, w_0, w_1
-    const auto cpTable = Opm::FlashTest::f1CpTable();
     struct Point { double T, p; std::array<double, 2> w; };
     const std::array<Point, 5> points = {{{300.0, 50e5, {0.5, 0.5}}, {300.0, 50e5, {0.05, 0.95}}, {400.0, 80e5, {0.9, 0.1}},
                                           {350.0, 20e5, {0.99, 0.01}}, {280.0, 150e5, {0.3, 0.7}}}};
-    const std::array<unsigned, 2> phases = {static_cast<unsigned>(FluidSystemF1::oilPhaseIdx),
-                                            static_cast<unsigned>(FluidSystemF1::gasPhaseIdx)};
+    const std::array<unsigned, 2> phases = {static_cast<unsigned>(FS::oilPhaseIdx),
+                                            static_cast<unsigned>(FS::gasPhaseIdx)};
 
     // the value of the phase phaseIdx on the root of phase rootIdx (the model-switch phaseEnthalpy of the phase rootIdx
     // holding the composition: its sum of the logarithms of the fugacity coefficients, with the AD temperature derivative)
     const auto valueOnRoot = [&](const double T, const double p, const std::array<double, 2>& w, const unsigned rootIdx) {
-        Opm::CompositionalFluidState<double, FluidSystemF1> fs;
+        Opm::CompositionalFluidState<double, FS> fs;
         fs.setTemperature(T);
-        fs.setPressure(FluidSystemF1::oilPhaseIdx, p);
-        fs.setPressure(FluidSystemF1::gasPhaseIdx, p);
+        fs.setPressure(FS::oilPhaseIdx, p);
+        fs.setPressure(FS::gasPhaseIdx, p);
         fs.setMoleFraction(rootIdx, 0, w[0]);
         fs.setMoleFraction(rootIdx, 1, w[1]);
-        return EnthalpyF1::phaseEnthalpy(fs, rootIdx, cpTable, /*eosRegionIdx=*/0, Opm::EnthalpyModel::eos_departure);
+        return Enthalpy::phaseEnthalpy(fs, rootIdx, cpTable, /*eosRegionIdx=*/0, Opm::EnthalpyModel::eos_departure);
     };
 
     for (const auto eos : {EOSType::PR, EOSType::PRCORR, EOSType::SRK, EOSType::RK}) {
-        FluidSystemF1::setEosType(eos);
+        FS::setEosType(eos);
         for (const auto& pt : points) {
             for (const unsigned phaseIdx : phases) {
                 for (const unsigned rootIdx : phases) {
                     BOOST_TEST_CONTEXT("eos " << static_cast<int>(eos) << ", T " << pt.T << ", p " << pt.p << ", w0 " << pt.w[0]
                                        << ", phase " << phaseIdx << ", root " << rootIdx) {
-                        Opm::CompositionalFluidState<Eval, FluidSystemF1> fs;
+                        Opm::CompositionalFluidState<Eval, FS> fs;
                         fs.setTemperature(Eval::createVariable(pt.T, 0));
-                        fs.setPressure(FluidSystemF1::oilPhaseIdx, Eval::createVariable(pt.p, 1));
-                        fs.setPressure(FluidSystemF1::gasPhaseIdx, Eval::createVariable(pt.p, 1));
+                        fs.setPressure(FS::oilPhaseIdx, Eval::createVariable(pt.p, 1));
+                        fs.setPressure(FS::gasPhaseIdx, Eval::createVariable(pt.p, 1));
                         fs.setMoleFraction(phaseIdx, 0, Eval::createVariable(pt.w[0], 2));
                         fs.setMoleFraction(phaseIdx, 1, Eval::createVariable(pt.w[1], 3));
-                        const Eval h = EnthalpyF1::departurePhaseEnthalpy(fs, phaseIdx, rootIdx, cpTable, /*eosRegionIdx=*/0);
+                        const Eval h = Enthalpy::departurePhaseEnthalpy(fs, phaseIdx, rootIdx, cpTable, /*eosRegionIdx=*/0);
 
                         const double reference = valueOnRoot(pt.T, pt.p, pt.w, rootIdx);
                         BOOST_CHECK_SMALL(h.value() - reference, 1e-6 * (1.0 + std::abs(reference)));
@@ -763,7 +764,21 @@ BOOST_AUTO_TEST_CASE(DeparturePhaseEnthalpyDerivativesForEveryEquationOfState)
             }
         }
     }
-    FluidSystemF1::setEosType(EOSType::PR);
+    FS::setEosType(EOSType::PR);
+}
+
+BOOST_AUTO_TEST_CASE(DeparturePhaseEnthalpyDerivativesForEveryEquationOfState)
+{
+    checkDeparturePhaseEnthalpyDerivatives<FluidSystemF1>(Opm::FlashTest::f1CpTable());
+}
+
+// H1 has a volume shift on both components (SSHIFT), which enters the residual enthalpy as -p c: the value agrees with the
+// model-switch phaseEnthalpy, whose sum of the logarithms of the fugacity coefficients has the term -p c / (R T), and so do
+// the derivatives. (The heat capacities are those of the F1 components: the caloric part is the same in both.)
+BOOST_AUTO_TEST_CASE(DeparturePhaseEnthalpyDerivativesWithAVolumeShift)
+{
+    BOOST_REQUIRE(FluidSystemH1::volumeShift(0, 0) != 0.0 && FluidSystemH1::volumeShift(1, 0) != 0.0);
+    checkDeparturePhaseEnthalpyDerivatives<FluidSystemH1>(Opm::FlashTest::f1CpTable());
 }
 
 // stableRootIdx is the root with the lower sum of the logarithms of the fugacity coefficients: where the cubic has one root
