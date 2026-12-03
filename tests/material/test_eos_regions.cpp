@@ -37,12 +37,21 @@
 #define BOOST_TEST_MODULE EosRegions
 #include <boost/test/unit_test.hpp>
 
+#include <opm/material/components/C1.hpp>
+#include <opm/material/components/C10.hpp>
+#include <opm/material/components/ComponentCp.hpp>
+#include <opm/material/components/SimpleCO2.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
+#include <opm/material/constraintsolvers/PHFlash.hpp>
 #include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
+
+#include <opm/common/OpmLog/LogUtil.hpp>
+#include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/OpmLog/StreamLog.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
@@ -55,6 +64,7 @@
 #include <cmath>
 #include <cstddef>
 #include <memory>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -286,6 +296,41 @@ flashWithDerivatives(const unsigned eosRegionIdx)
     return fs;
 }
 
+struct PhFlashResult
+{
+    bool solved {};
+    Scalar temperature {};
+    std::string messages;
+};
+
+/// PH flash of fs with the Newton stages, to the eos_departure enthalpy the
+/// flashWithDerivatives() feed has at 320 K. Keeps the debug messages.
+template <class System>
+PhFlashResult
+phFlash(Opm::CompositionalFluidState<Evaluation, System> fs)
+{
+    using Flash = Opm::PHFlash<Scalar, System>;
+    typename Flash::Config cfg;
+    cfg.cpTable = {Opm::SimpleCO2<Scalar>::idealGasHeatCapacityPolynomial(),
+                   Opm::C1<Scalar>::idealGasHeatCapacityPolynomial(),
+                   Opm::C10<Scalar>::idealGasHeatCapacityPolynomial()};
+    cfg.model = Opm::EnthalpyModel::eos_departure;
+    cfg.newtonStart = true;
+    const Scalar hSpec = Opm::MixtureEnthalpy<Scalar, System>::mixtureEnthalpy(
+        flashWithDerivatives<System>(fs.eosRegionIndex()), cfg.cpTable, cfg.model);
+
+    std::ostringstream messages;
+    Opm::OpmLog::addBackend("EosRegions",
+                            std::make_shared<Opm::StreamLog>(messages,
+                                                             Opm::Log::MessageType::Debug));
+    PhFlashResult result;
+    result.solved = Flash::solve(fs, hSpec, cfg, Opm::PTFlashMethod::SsiNewton, 1.0e-10, 1);
+    Opm::OpmLog::removeBackend("EosRegions");
+    result.temperature = Opm::getValue(fs.temperature(0));
+    result.messages = messages.str();
+    return result;
+}
+
 void
 checkSameEvaluation(const Evaluation& value, const Evaluation& expected)
 {
@@ -441,6 +486,44 @@ BOOST_FIXTURE_TEST_CASE(ResidualEnthalpyUsesTheRegionOfTheState, Fixture)
                             - Enthalpy::phaseResidualEnthalpy(gasState<FluidSystem>(0),
                                                               FluidSystem::gasPhaseIdx)),
                    1.0);
+}
+
+BOOST_FIXTURE_TEST_CASE(PhFlashUsesTheRegionOfTheState, Fixture)
+{
+    // The Newton stages flash states of their own. From the split at 320 K,
+    // the first stage solves for the split and the temperature together;
+    // without a split, the second iterates on the temperature alone. Each
+    // must reach 320 K before the bracket search, as in the reference.
+    const auto check = [](const auto& prepare, const bool fromSplit) {
+        auto fs = flashWithDerivatives<FluidSystem>(1);
+        auto reference = flashWithDerivatives<ReferenceSystem>(0);
+        prepare(fs);
+        prepare(reference);
+        const auto result = phFlash(fs);
+        const auto referenceResult = phFlash(reference);
+        for (const auto* r : {&result, &referenceResult}) {
+            BOOST_REQUIRE(r->solved);
+            BOOST_CHECK_SMALL(r->temperature - 320.0, 1.0e-5);
+            BOOST_CHECK_EQUAL(r->messages.find("solved from the incoming phase split")
+                                  != std::string::npos,
+                              fromSplit);
+            BOOST_CHECK(r->messages.find("bracket search goes on") == std::string::npos);
+        }
+        BOOST_CHECK_CLOSE(result.temperature, referenceResult.temperature, 1.0e-8);
+    };
+    BOOST_TEST_CONTEXT("from the split")
+    {
+        check([](auto& fs) { fs.setTemperature(330.0); }, true);
+    }
+    BOOST_TEST_CONTEXT("without a split")
+    {
+        check(
+            [](auto& fs) {
+                fs.setTemperature(330.0);
+                fs.setLvalue(-1.0);
+            },
+            false);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(BubblePressureUsesTheRegionItIsGiven, Fixture)
