@@ -1416,7 +1416,7 @@ static constexpr const char* swatinitPpcwmaxModifySwlDeckString =
     "DZ\n"
     "   2*10 /\n"
     "TOPS\n"
-    "   2000 /\n"
+    "   2000 2010 /\n"
     "PORO\n"
     "   2*0.2 /\n"
     "PROPS\n"
@@ -1428,7 +1428,7 @@ static constexpr const char* swatinitPpcwmaxModifySwlDeckString =
     "0.0  0.0  1.0  0.0\n"
     "0.8  1.0  0.0  0.0 /\n"
     "PPCWMAX\n"
-    "   1.0 YES /\n"
+    "   2.5 YES /\n"
     "SWATINIT\n"
     "   0.4 0.4 /\n";
 
@@ -1442,7 +1442,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifySwl, Scalar, Types)
 
     // Maximum capillary pressure of the table, at the connate water
     // saturation 0.2.  The table has 1 bar at SWATINIT = 0.4, so honouring
-    // SWATINIT by scaling exceeds the PPCWMAX limit (1 bar) in both cells,
+    // SWATINIT by scaling exceeds the PPCWMAX limit (2.5 bar) in both cells,
     // and PPCWMAX sets the connate saturation to SWATINIT.  In Pascal.
     const Scalar maxPc = 2.0e5;
     const Scalar swatinit = 0.4;
