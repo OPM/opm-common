@@ -1,0 +1,19 @@
+{
+  "name": "HEATVAP",
+  "description": "Heat of vaporization of the components, added to the enthalpy of the gas phase: dH = A (1 - T/Tcrit)^B, with Tcrit from TCRIT. HEATVAP is the coefficient A (HEATVAPE gives the exponent B), per unit mass (kJ/kg or Btu/lb). One value per component, in the order of CNAMES. One record per reservoir EOS region. The pressure-enthalpy formulation (ENTHALPY) does not use it: the latent heat follows from the equation of state.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": {
+    "keyword": "TABDIMS",
+    "item": "NUM_EOS_RES"
+  },
+  "items": [
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "Energy/Mass"
+    }
+  ]
+}

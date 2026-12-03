@@ -1091,6 +1091,9 @@ set( keywords
      001_Eclipse300/G/GSF
      001_Eclipse300/H/HEATCR
      001_Eclipse300/H/HEATCRT
+     001_Eclipse300/H/HEATVAP
+     001_Eclipse300/H/HEATVAPE
+     001_Eclipse300/H/HEATVAPS
      001_Eclipse300/H/HWELLS
      001_Eclipse300/L/LBCCOEF
      001_Eclipse300/L/LIVEOIL
@@ -1114,6 +1117,10 @@ set( keywords
      001_Eclipse300/R/REGION2REGION_PROBE_E300
      001_Eclipse300/S/SALINITY
      001_Eclipse300/S/SOLID
+     001_Eclipse300/S/SPECHA
+     001_Eclipse300/S/SPECHB
+     001_Eclipse300/S/SPECHG
+     001_Eclipse300/S/SPECHH
      001_Eclipse300/S/SSHIFT
      001_Eclipse300/S/SSHIFTS
      001_Eclipse300/S/STCOND

@@ -66,6 +66,13 @@ public:
         std::vector<double> omega_a;
         std::vector<double> omega_b;
         std::vector<double> parachors;
+        std::vector<double> specific_heat_oil_a;     // SPECHA
+        std::vector<double> specific_heat_oil_b;     // SPECHB
+        std::vector<double> specific_heat_gas_a;     // SPECHG
+        std::vector<double> specific_heat_gas_b;     // SPECHH
+        std::vector<double> heat_of_vaporization;           // HEATVAP
+        std::vector<double> heat_of_vaporization_exponent;  // HEATVAPE
+        std::vector<double> heat_of_vaporization_standard;  // HEATVAPS
 
         bool operator==(const EOSProps& other) const;
 
@@ -85,6 +92,13 @@ public:
             serializer(omega_a);
             serializer(omega_b);
             serializer(parachors);
+            serializer(specific_heat_oil_a);
+            serializer(specific_heat_oil_b);
+            serializer(specific_heat_gas_a);
+            serializer(specific_heat_gas_b);
+            serializer(heat_of_vaporization);
+            serializer(heat_of_vaporization_exponent);
+            serializer(heat_of_vaporization_standard);
         }
     };
 
@@ -121,6 +135,25 @@ public:
     // Component parachors (PARACHOR) of one reservoir EOS region.  Empty when
     // the keyword is absent.
     const std::vector<double>& parachors(std::size_t eos_region) const;
+
+    // Specific heats of the components (SPECHA, SPECHB, SPECHG, SPECHH) of one reservoir EOS
+    // region, one value per component, per unit mass and in SI: the heat capacity is
+    // cp = A + B (T - Tref) [J/(kg K)], A in J/(kg K) and B in J/(kg K^2), with Tref the
+    // standard temperature of STCOND (standardTemperature()); the enthalpy
+    // h = A (T - Tref) + 0.5 B (T - Tref)^2.  A is SPECHA (oil) or SPECHG (gas), B is SPECHB
+    // or SPECHH.  Empty when the keyword is absent.
+    const std::vector<double>& specificHeatOilA(std::size_t eos_region) const;
+    const std::vector<double>& specificHeatOilB(std::size_t eos_region) const;
+    const std::vector<double>& specificHeatGasA(std::size_t eos_region) const;
+    const std::vector<double>& specificHeatGasB(std::size_t eos_region) const;
+
+    // Heat of vaporization of the components of one reservoir EOS region, one value per
+    // component, empty when the keyword is absent: dH = A (1 - T/Tcrit)^B, with the coefficient
+    // A (HEATVAP) [J/kg] and the exponent B (HEATVAPE, dimensionless); and dH at the standard
+    // temperature of STCOND (HEATVAPS) [J/kg].
+    const std::vector<double>& heatOfVaporization(std::size_t eos_region) const;
+    const std::vector<double>& heatOfVaporizationExponent(std::size_t eos_region) const;
+    const std::vector<double>& heatOfVaporizationStandard(std::size_t eos_region) const;
 
     const std::array<double, 5>& lbcCoefficients() const;
 

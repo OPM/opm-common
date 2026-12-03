@@ -291,7 +291,7 @@ END
 
 // A black-oil storage run with H2STORE or CO2STORE, which nevertheless carries COMPS and CNAMES
 Deck
-createStorageDeck(const std::string& storage_keyword)
+createStorageDeck(const std::string& storage_keyword, const std::string& extra_props = "")
 {
     const std::string deck_string = std::string {R"(
 ------------------------------------------------------------------------
@@ -308,6 +308,9 @@ COMPS
 DIMENS
  4 1 1 /
 
+TABDIMS
+/
+
 GAS
 WATER
 
@@ -320,6 +323,7 @@ NCOMPS
 CNAMES
  'H2' 'H2O' /
 
+)" + extra_props + R"(
 END
 )";
 
@@ -479,6 +483,31 @@ BOOST_AUTO_TEST_CASE(StorageRunsLeaveCompositionalConfigEmpty)
             } else {
                 BOOST_CHECK(reported.find("CNAMES") != std::string::npos);
             }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(StorageRunsReportTheSpecificHeatKeywordsAsIgnored)
+{
+    // the specific-heat keywords are compositional properties as the others: a black-oil
+    // storage run ignores them and says so
+    const std::string keywords = "SPECHG\n 1.9 3.1 /\nHEATVAPS\n 520.0 360.0 /\n";
+    for (const auto* storage : {"CO2STORE", "H2STORE"}) {
+        BOOST_TEST_CONTEXT(storage)
+        {
+            const Deck deck = createStorageDeck(storage, keywords);
+            const Runspec runspec {deck};
+
+            std::ostringstream warnings;
+            OpmLog::addBackend("STREAM",
+                               std::make_shared<StreamLog>(warnings, Log::MessageType::Warning));
+            const CompositionalConfig comp_config {deck, runspec};
+            OpmLog::removeBackend("STREAM");
+
+            const auto reported = warnings.str();
+            BOOST_CHECK(reported.find("SPECHG") != std::string::npos);
+            BOOST_CHECK(reported.find("HEATVAPS") != std::string::npos);
+            BOOST_CHECK(reported.find("SPECHA") == std::string::npos);
         }
     }
 }
@@ -1731,9 +1760,9 @@ END
 )");
 }
 
-// A minimal compositional deck for the PARACHOR example in the manual.  The
-// unit system and the keyword body are supplied by the caller.
-Deck createParachorDeck(const std::string& unit_system, const std::string& parachor)
+// A minimal compositional deck with three components.  The unit system and the PROPS keywords
+// (the PARACHOR example of the manual, the specific heats) are supplied by the caller.
+Deck createPropsKeywordDeck(const std::string& unit_system, const std::string& props_keywords)
 {
     return Parser{}.parseString(R"(
 RUNSPEC
@@ -1757,7 +1786,7 @@ PROPS
 CNAMES
  'C1' 'C3' 'C10' /
 
-)" + parachor + R"(
+)" + props_keywords + R"(
 END
 )");
 }
@@ -1772,7 +1801,7 @@ BOOST_AUTO_TEST_CASE(ParachorTest)
     for (const auto* units : {"METRIC", "FIELD", "LAB", "PVT-M"}) {
         BOOST_TEST_CONTEXT(units)
         {
-            const Deck deck = createParachorDeck(units, example);
+            const Deck deck = createPropsKeywordDeck(units, example);
             const Runspec runspec{deck};
             const CompositionalConfig comp_config{deck, runspec};
 
@@ -1783,7 +1812,7 @@ BOOST_AUTO_TEST_CASE(ParachorTest)
 
     // The keyword must carry one value per component.
     {
-        const Deck deck = createParachorDeck("METRIC", "PARACHOR\n 74.92 192.74 /\n");
+        const Deck deck = createPropsKeywordDeck("METRIC", "PARACHOR\n 74.92 192.74 /\n");
         const Runspec runspec{deck};
 
         const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
@@ -1792,11 +1821,113 @@ BOOST_AUTO_TEST_CASE(ParachorTest)
 
     // Absent keyword: no parachors, and nothing defaulted in.
     {
-        const Deck deck = createParachorDeck("METRIC", "");
+        const Deck deck = createPropsKeywordDeck("METRIC", "");
         const Runspec runspec{deck};
         const CompositionalConfig comp_config{deck, runspec};
 
         BOOST_CHECK(comp_config.parachors(0).empty());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SpecificHeatTest)
+{
+    constexpr double tolerance = 1.e-10;
+    // the raw values in the unit system of the deck: per unit mass, kJ/kg/K and kJ/kg/K/K in METRIC
+    const std::vector<double> specha = {2.2, 1.9, 2.1};
+    const std::vector<double> spechb = {0.0020, 0.0010, 0.0015};
+    const std::vector<double> spechg = {1.9, 3.1, 1.6};
+    const std::vector<double> spechh = {0.0010, 0.0030, 0.0020};
+    const std::vector<double> heatvap = {510.0, 350.0, 360.0};
+    const std::vector<double> heatvape = {0.38, 0.40, 0.35};
+    const std::vector<double> heatvaps = {520.0, 360.0, 370.0};
+    const std::string example =
+        "SPECHA\n 2.2 1.9 2.1 /\n"
+        "SPECHB\n 0.0020 0.0010 0.0015 /\n"
+        "SPECHG\n 1.9 3.1 1.6 /\n"
+        "SPECHH\n 0.0010 0.0030 0.0020 /\n"
+        "HEATVAP\n 510.0 350.0 360.0 /\n"
+        "HEATVAPE\n 0.38 0.40 0.35 /\n"
+        "HEATVAPS\n 520.0 360.0 370.0 /\n";
+
+    // one value per component, converted to SI: J/(kg K), J/(kg K^2) and J/kg
+    for (const auto* units : {"METRIC", "FIELD", "LAB", "PVT-M"}) {
+        BOOST_TEST_CONTEXT(units)
+        {
+            const Deck deck = createPropsKeywordDeck(units, example);
+            const Runspec runspec{deck};
+            const CompositionalConfig comp_config{deck, runspec};
+            const auto& us = deck.getActiveUnitSystem();
+
+            const auto converted = [&us](const std::vector<double>& raw,
+                                         const std::string& dimension) {
+                std::vector<double> si;
+                for (const double v : raw) {
+                    si.push_back(us.getDimension(dimension).convertRawToSi(v));
+                }
+                return si;
+            };
+            const std::string first = "Energy/Mass*AbsoluteTemperature";
+            const std::string second = "Energy/Mass*AbsoluteTemperature*AbsoluteTemperature";
+            const std::string perMass = "Energy/Mass";
+            check_vectors_close(comp_config.specificHeatOilA(0),
+                                converted(specha, first), tolerance);
+            check_vectors_close(comp_config.specificHeatOilB(0),
+                                converted(spechb, second), tolerance);
+            check_vectors_close(comp_config.specificHeatGasA(0),
+                                converted(spechg, first), tolerance);
+            check_vectors_close(comp_config.specificHeatGasB(0),
+                                converted(spechh, second), tolerance);
+            check_vectors_close(comp_config.heatOfVaporization(0),
+                                converted(heatvap, perMass), tolerance);
+            // the exponent has no dimension: the values are those of the deck
+            check_vectors_close(comp_config.heatOfVaporizationExponent(0), heatvape, tolerance);
+            check_vectors_close(comp_config.heatOfVaporizationStandard(0),
+                                converted(heatvaps, perMass), tolerance);
+        }
+    }
+
+    // kJ/kg/K is 1000 J/(kg K), and Btu/lb/R is 4184 J/(kg K) in the unit system of OPM (and
+    // 4184 * 1.8 J/(kg K^2) per R). The tolerance of the FIELD checks (percent) is looser than the
+    // others because the Btu and the lb are defined by constants that are not exact in OPM.
+    {
+        const Deck deck = createPropsKeywordDeck("METRIC", example);
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+        BOOST_CHECK_CLOSE(comp_config.specificHeatGasA(0)[0], 1900.0, 1e-8);
+        BOOST_CHECK_CLOSE(comp_config.specificHeatGasB(0)[1], 3.0, 1e-8);
+        BOOST_CHECK_CLOSE(comp_config.heatOfVaporization(0)[0], 510.0e3, 1e-8);
+    }
+    {
+        const Deck deck = createPropsKeywordDeck("FIELD", example);
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+        BOOST_CHECK_CLOSE(comp_config.specificHeatGasA(0)[0], 1.9 * 4184.0, 1e-3);
+        BOOST_CHECK_CLOSE(comp_config.specificHeatGasB(0)[0], 0.0010 * 4184.0 * 1.8, 1e-3);
+    }
+
+    // one value for each component is needed
+    for (const std::string keyword :
+         {"SPECHA", "SPECHB", "SPECHG", "SPECHH", "HEATVAP", "HEATVAPE", "HEATVAPS"}) {
+        const Deck deck = createPropsKeywordDeck("METRIC", keyword + "\n 40.0 80.0 /\n");
+        const Runspec runspec{deck};
+
+        const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
+        BOOST_CHECK_THROW(construct(), OpmInputError);
+    }
+
+    // absent keywords: nothing defaulted in
+    {
+        const Deck deck = createPropsKeywordDeck("METRIC", "");
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+
+        BOOST_CHECK(comp_config.specificHeatOilA(0).empty());
+        BOOST_CHECK(comp_config.specificHeatOilB(0).empty());
+        BOOST_CHECK(comp_config.specificHeatGasA(0).empty());
+        BOOST_CHECK(comp_config.specificHeatGasB(0).empty());
+        BOOST_CHECK(comp_config.heatOfVaporization(0).empty());
+        BOOST_CHECK(comp_config.heatOfVaporizationExponent(0).empty());
+        BOOST_CHECK(comp_config.heatOfVaporizationStandard(0).empty());
     }
 }
 

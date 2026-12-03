@@ -1,0 +1,19 @@
+{
+  "name": "HEATVAPS",
+  "description": "Heat of vaporization of the components at the standard temperature of STCOND, per unit mass (kJ/kg or Btu/lb). One value per component, in the order of CNAMES. One record per reservoir EOS region. The pressure-enthalpy formulation (ENTHALPY) does not use it: the latent heat follows from the equation of state.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": {
+    "keyword": "TABDIMS",
+    "item": "NUM_EOS_RES"
+  },
+  "items": [
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "Energy/Mass"
+    }
+  ]
+}
