@@ -63,7 +63,10 @@
  *  - in: the pressure of the oil and gas phases and the overall mole fractions z (moleFraction(compIdx)), all
  *    with their derivatives; hSpec, the specified molar enthalpy [J/mol] on the datum of MixtureEnthalpy, with its
  *    derivatives. If useSeed is set the K values and L of the state are the start of the isothermal flash (a
- *    previous solution), otherwise Wilson K values and a cold start.
+ *    previous solution), otherwise Wilson K values and a cold start. A seed with 0 < L < 1 makes PTFlash start from that
+ *    split without its stability test (PHFlash's own warm start does not do this). The solution can have another number
+ *    of phases than the seed: a seeded step across a bubble or a dew point finds the single phase, with both enthalpy
+ *    models (test SeededStepAcrossABubbleOrDewPoint). A state with L = 0 or L = 1 is no seed.
  *  - Under the EOS departure model the derivatives of the temperature come from the oil pressure and from
  *    z_0 ... z_(n-2) only. The last component is the dependent one, z_(n-1) = 1 - sum of the others, so a state whose
  *    z_(n-1) carries other derivatives is not supported. The pressure of the gas phase is not used for the

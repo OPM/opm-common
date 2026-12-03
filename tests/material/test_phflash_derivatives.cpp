@@ -469,3 +469,59 @@ BOOST_AUTO_TEST_CASE(NearPureFeedInTheLatentHeatWindow)
         }
     }
 }
+
+// A seed with 0 < L < 1 makes the isothermal flash start from that split, without the stability test of PTFlash. A seeded step
+// across a bubble or a dew point has to find the single phase that is the solution, as the cold start does.
+BOOST_AUTO_TEST_CASE(SeededStepAcrossABubbleOrDewPoint)
+{
+    // a decane-rich feed at 10 bar: the window of two phases is inside the temperature range of the heat capacities
+    const double p = 10e5, z0 = 0.05;
+    const std::array<double, 2> z = {z0, 1.0 - z0};
+
+    // the temperatures of the bubble and the dew point, from a scan
+    double Tbubble = 0.0, Tdew = 0.0;
+    for (double T = 255.0; T < 600.0 && Tdew == 0.0; T += 0.25) {
+        Opm::FlashTest::FlashCase<2> probe{"window", p, T, z};
+        const double L = Opm::getValue(Opm::FlashTest::runFlash<FluidSystem, Evaluation>(probe).state.L());
+        if (Tbubble == 0.0 && L < 1.0) {
+            Tbubble = T;
+        }
+        if (L <= 0.0) {
+            Tdew = T;
+        }
+    }
+    BOOST_REQUIRE_MESSAGE(Tbubble > 270.0 && Tdew > Tbubble + 10.0 && Tdew < 590.0, "bubble " << Tbubble << " K, dew " << Tdew << " K");
+
+    // {the temperature of the seed, the temperature of the solution}: into the liquid, into the vapour, from the middle
+    struct Step { double from, to; };
+    const std::array<Step, 5> steps = {{{Tbubble + 0.5, Tbubble - 5.0}, {Tdew - 0.5, Tdew + 5.0}, {0.5 * (Tbubble + Tdew), Tbubble - 5.0},
+                                        {0.5 * (Tbubble + Tdew), Tdew + 5.0}, {Tbubble + 0.5, Tdew - 0.5}}};
+    for (const auto model : {EnthalpyModel::caloric, EnthalpyModel::eos_departure}) {
+        for (const auto& step : steps) {
+            BOOST_TEST_CONTEXT("model " << static_cast<int>(model) << ", from " << step.from << " K to " << step.to << " K") {
+                const double hFrom = enthalpyAt(p, step.from, z, model);
+                const double hTo = enthalpyAt(p, step.to, z, model);
+                const auto start = solveWithDerivatives(p, hFrom, z0, false, -1.0, model);
+                const auto cold = solveWithDerivatives(p, hTo, z0, false, -1.0, model);
+                BOOST_REQUIRE_MESSAGE(start.ok && cold.ok, "start " << start.ok << ", cold " << cold.ok << ", window " << Tbubble << " to " << Tdew << " K");
+                const double Lstart = Opm::getValue(start.state.L());
+                BOOST_REQUIRE_MESSAGE(Lstart > 0.0 && Lstart < 1.0, "the start is not two-phase, L = " << Lstart);
+
+                Outcome seeded{false, makeInput(p, z0)};
+                for (int c = 0; c < 2; ++c) {
+                    seeded.state.setKvalue(c, Evaluation(Opm::getValue(start.state.K(c))));
+                }
+                seeded.state.setLvalue(Evaluation(Lstart));
+                seeded.ok = PhFlashAD::solve(seeded.state, Evaluation::createVariable(hTo, 1), makeConfig(model), PTFlashMethod::Ssi,
+                                             ptTolerance, 0u, true, Opm::getValue(start.state.temperature(0)));
+                BOOST_REQUIRE(seeded.ok);
+                BOOST_CHECK_SMALL(Opm::getValue(seeded.state.temperature(0)) - Opm::getValue(cold.state.temperature(0)), 1e-5);
+                BOOST_CHECK_SMALL(Opm::getValue(seeded.state.L()) - Opm::getValue(cold.state.L()), 1e-6);
+                for (int v = 0; v < 3; ++v) {
+                    BOOST_CHECK_SMALL(seeded.state.temperature(0).derivative(v) - cold.state.temperature(0).derivative(v),
+                                      1e-4 * (1.0 + std::abs(cold.state.temperature(0).derivative(v))));
+                }
+            }
+        }
+    }
+}
