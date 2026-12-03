@@ -56,8 +56,9 @@ namespace Opm
  * \brief Isothermal flash into up to three phases, aqueous, oleic and
  *        vapour, with the cubic-plus-association equation of state.
  *
- * Ions stay in the aqueous phase: a feed with ions always has an aqueous
- * phase, which holds all of them.
+ * One phase holds all the ions of a feed. It is the aqueous phase unless the
+ * feed has too little water to make up most of the rest of it, as with
+ * traces of water and ions in a gas.
  *
  * The phases are added one at a time. The feed, and then each split, is
  * tested for stability with trial phases without ions, and an unstable trial
@@ -66,10 +67,12 @@ namespace Opm
  * (1994) 545, whose minimum gives a zero fraction to a phase that vanishes,
  * and then by Newton's method on the Gibbs energy.
  *
- * The phase with the ions, or otherwise the phase with the most water when
- * more than half of it is water, is aqueous. Of two other phases the denser is
- * oleic; a single one is vapour above Li's pseudo-critical temperature and
- * oleic below it.
+ * The phase with the ions, or otherwise the phase with the most water, is
+ * aqueous when water makes up more than half of it without the ions. Of two
+ * other phases the denser is oleic; a single one is vapour above Li's
+ * pseudo-critical temperature or above the pseudo-critical molar volume,
+ * the sum of the critical volumes weighted by the mole fractions, and oleic
+ * otherwise.
  */
 template <class Scalar, int numComponents, class EOS = CubicPlusAssociation<Scalar, numComponents>>
 class ThreePhasePTFlash
@@ -406,15 +409,25 @@ private:
     //! it has fewer or lacks the aqueous phase that the ions of the feed need.
     Phases warmSplit_(const Conditions& c, const Result& start) const
     {
-        if (start.numPresent() < 2 || (c.hasIons && !start.present[aqueousPhaseIdx])) {
+        if (start.numPresent() < 2) {
             return {};
+        }
+        int ionSlot = -1;
+        if (c.hasIons) {
+            ionSlot = ionSlot_(start);
+            if (ionSlot < 0 && start.present[aqueousPhaseIdx]) {
+                ionSlot = aqueousPhaseIdx;
+            }
+            if (ionSlot < 0) {
+                return {};
+            }
         }
         Phases phases;
         for (int slot = 0; slot < numPhases; ++slot) {
             if (!start.present[slot]) {
                 continue;
             }
-            const bool holdsIons = c.hasIons && slot == aqueousPhaseIdx;
+            const bool holdsIons = slot == ionSlot;
             ComponentVector x {};
             for (int i = 0; i < numComponents; ++i) {
                 if (c.shared[i]) {
@@ -428,6 +441,22 @@ private:
             phases.push_back(phase_(c, x, start.fractions[slot], holdsIons));
         }
         return split_(c, std::move(phases));
+    }
+
+    //! The present slot of a split whose phase holds ions, or -1.
+    int ionSlot_(const Result& result) const
+    {
+        for (int slot = 0; slot < numPhases; ++slot) {
+            if (!result.present[slot]) {
+                continue;
+            }
+            for (int i = 0; i < numComponents; ++i) {
+                if (eos_.isIon(i) && result.compositions[slot][i] > 0.0) {
+                    return slot;
+                }
+            }
+        }
+        return -1;
     }
 
     static int referencePhase_(const Phases& phases)
@@ -692,29 +721,28 @@ private:
     Phases finish_(const Conditions& c, Phases phases) const
     {
         std::erase_if(phases, [](const auto& phase) { return !(phase.fraction > 0.0); });
-        if (!c.hasIons) {
-            for (std::size_t a = 0; a < phases.size(); ++a) {
-                for (std::size_t b = a + 1; b < phases.size();) {
-                    Scalar distance = 0.0;
+        for (std::size_t a = 0; a < phases.size(); ++a) {
+            for (std::size_t b = a + 1; b < phases.size();) {
+                Scalar distance = 0.0;
+                for (int i = 0; i < numComponents; ++i) {
+                    if (c.shared[i]) {
+                        const Scalar d = std::log(phases[a].x[i]) - std::log(phases[b].x[i]);
+                        distance += d * d;
+                    }
+                }
+                if (distance < 1e-10) {
+                    const Scalar fraction = phases[a].fraction + phases[b].fraction;
                     for (int i = 0; i < numComponents; ++i) {
-                        if (c.shared[i]) {
-                            const Scalar d = std::log(phases[a].x[i]) - std::log(phases[b].x[i]);
-                            distance += d * d;
-                        }
+                        phases[a].x[i] = (phases[a].fraction * phases[a].x[i]
+                                          + phases[b].fraction * phases[b].x[i])
+                            / fraction;
                     }
-                    if (distance < 1e-10) {
-                        const Scalar fraction = phases[a].fraction + phases[b].fraction;
-                        for (int i = 0; i < numComponents; ++i) {
-                            phases[a].x[i] = (phases[a].fraction * phases[a].x[i]
-                                              + phases[b].fraction * phases[b].x[i])
-                                / fraction;
-                        }
-                        phases[a].fraction = fraction;
-                        updateProperties_(c, phases[a]);
-                        phases.erase(phases.begin() + b);
-                    } else {
-                        ++b;
-                    }
+                    phases[a].fraction = fraction;
+                    phases[a].holdsIons = phases[a].holdsIons || phases[b].holdsIons;
+                    updateProperties_(c, phases[a]);
+                    phases.erase(phases.begin() + b);
+                } else {
+                    ++b;
                 }
             }
         }
@@ -812,12 +840,13 @@ private:
         const int m = static_cast<int>(slots.size());
         std::vector<ComponentVector> moles(m);
         std::vector<std::array<Parameters, numComponents>> dn(m);
+        const int ionSlot = c.hasIons ? ionSlot_(result) : -1;
         int ionPhase = -1;
         for (int a = 0; a < m; ++a) {
             for (int i = 0; i < numComponents; ++i) {
                 moles[a][i] = result.fractions[slots[a]] * result.compositions[slots[a]][i];
             }
-            if (c.hasIons && slots[a] == aqueousPhaseIdx) {
+            if (slots[a] == ionSlot) {
                 ionPhase = a;
             }
         }
@@ -1357,6 +1386,7 @@ private:
 
     bool isVapour_(const Conditions& c, const Phase& phase) const
     {
+        Scalar amount = 0.0;
         Scalar volume = 0.0;
         Scalar weightedTemperature = 0.0;
         for (int i = 0; i < numComponents; ++i) {
@@ -1364,10 +1394,23 @@ private:
                 continue;
             }
             const Scalar share = phase.x[i] * components_[i].criticalVolume;
+            amount += phase.x[i];
             volume += share;
             weightedTemperature += share * components_[i].criticalTemperature;
         }
-        return c.T > weightedTemperature / volume;
+        return c.T > weightedTemperature / volume || phase.molarVolume > volume / amount;
+    }
+
+    //! The mole fraction of water in a phase without its ions.
+    Scalar waterShare_(const Phase& phase) const
+    {
+        Scalar ions = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            if (eos_.isIon(i)) {
+                ions += phase.x[i];
+            }
+        }
+        return phase.x[waterIdx_] / (1.0 - ions);
     }
 
     Result result_(const Conditions& c, const Phases& phases) const
@@ -1375,12 +1418,13 @@ private:
         int aqueous = -1;
         Scalar water = 0.5;
         for (int j = 0; j < static_cast<int>(phases.size()); ++j) {
-            if (phases[j].holdsIons) {
+            const Scalar share = waterShare_(phases[j]);
+            if (phases[j].holdsIons && share > 0.5) {
                 aqueous = j;
                 break;
             }
-            if (phases[j].x[waterIdx_] > water) {
-                water = phases[j].x[waterIdx_];
+            if (share > water) {
+                water = share;
                 aqueous = j;
             }
         }
