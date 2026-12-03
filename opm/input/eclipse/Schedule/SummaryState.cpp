@@ -741,6 +741,31 @@ namespace Opm
         return segPos->second;
     }
 
+    std::vector<std::size_t>
+    SummaryState::region_ids(const std::string& regSet,
+                             const std::string& var) const
+    {
+        auto ids = std::vector<std::size_t>{};
+
+        auto varPos = this->region_values.find(EclIO::SummaryNode::normalise_region_keyword(var));
+        if (varPos == this->region_values.end()) {
+            return ids;
+        }
+
+        auto regSetPos = varPos->second.find(normalise_region_set_name(regSet));
+        if (regSetPos == varPos->second.end()) {
+            return ids;
+        }
+
+        for (const auto& elm : regSetPos->second) {
+            ids.push_back(elm.first);
+        }
+
+        std::ranges::sort(ids);
+
+        return ids;
+    }
+
     double SummaryState::get_region_var(const std::string& regSet,
                                         const std::string& var,
                                         const std::size_t  region) const

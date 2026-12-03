@@ -95,8 +95,10 @@
 #include <optional>
 #include <queue>
 #include <regex>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -437,6 +439,61 @@ namespace {
         // omitted here since those are not needed at the field level for
         // simulation restart.
         makeTracerEntities('F', Cat::Field, required_tracer_vectors, "FIELD");
+
+        return entities;
+    }
+
+    // Region level vectors needed to form the restart file's REGRPT array.
+    //
+    // Only for those regions which have well connections.  The values of
+    // all other regions are always zero.  Furthermore, excludes those
+    // vectors which are requested in the SUMMARY section, irrespective of
+    // how the region set is named there (e.g., ROPT and ROPT_NUM), because
+    // a second evaluation would count the cumulative quantities twice.
+    std::vector<Opm::EclIO::SummaryNode>
+    requiredRegionVectors(const std::set<std::string>&   regionSets,
+                          const ::Opm::SummaryConfig&    sumcfg,
+                          const ::Opm::out::RegionCache& regionCache)
+    {
+        using Cat  = Opm::EclIO::SummaryNode::Category;
+        using Type = Opm::EclIO::SummaryNode::Type;
+
+        const auto vectors = std::vector<ParamCTorArgs> {
+            { "ROPR", Type::Rate }, { "ROPT", Type::Total },
+            { "RGPR", Type::Rate }, { "RGPT", Type::Total },
+            { "RWPR", Type::Rate }, { "RWPT", Type::Total },
+            { "RGIR", Type::Rate }, { "RGIT", Type::Total },
+            { "RWIR", Type::Rate }, { "RWIT", Type::Total },
+            { "ROIR", Type::Rate }, { "ROIT", Type::Total },
+        };
+
+        auto requested = std::set<std::tuple<std::string, std::string, int>>{};
+        for (const auto& node : sumcfg) {
+            if (node.category() == Cat::Region) {
+                requested.emplace(Opm::EclIO::SummaryNode::normalise_region_keyword(node.keyword()),
+                                  node.fip_region(), node.number());
+            }
+        }
+
+        auto entities = std::vector<Opm::EclIO::SummaryNode> {};
+
+        for (const auto& regionSet : regionSets) {
+            const auto suffix = (regionSet == "FIPNUM")
+                ? std::string{} : "_" + regionSet.substr(3, 3);
+
+            for (const auto& region : regionCache.regionIDs(regionSet)) {
+                for (const auto& vector : vectors) {
+                    if (requested.find({ vector.kw, regionSet, region }) != requested.end()) {
+                        continue;
+                    }
+
+                    entities.push_back({
+                        vector.kw + suffix, Cat::Region, vector.type,
+                        "", region, regionSet, {}
+                    });
+                }
+            }
+        }
 
         return entities;
     }
@@ -6537,6 +6594,7 @@ private:
                                             const AquiferConfig& aqConfig,
                                             const TracerConfig&  trConfig,
                                             const Schedule&      sched,
+                                            const std::set<std::string>& regionSets,
                                             Evaluator::Factory&  evaluatorFactory);
 
     void configureUDQ(const EclipseState& es,
@@ -6594,14 +6652,21 @@ SummaryImplementation(SummaryConfig&      sumcfg,
     this->configureSummaryInput(sumcfg,
                                 isGeomechWithFracturingRun,
                                 evaluatorFactory);
+
+    // All region sets, not only those mentioned in the SUMMARY section, since
+    // the restart file holds region level values of every region set.
+    auto regionSets = sumcfg.fip_regions();
+    regionSets.insert("FIPNUM");
+    for (const auto& regionSet : es.globalFieldProps().fip_regions()) {
+        regionSets.insert(regionSet);
+    }
+
+    this->regCache_.buildCache(regionSets, es.globalFieldProps(), grid, sched);
+
     this->configureRequiredRestartParameters(sumcfg, es.aquifer(), es.tracer(),
-                                             sched, evaluatorFactory);
+                                             sched, regionSets, evaluatorFactory);
 
     this->configureUDQ(es, sched, evaluatorFactory, sumcfg);
-
-    this->regCache_.buildCache(sumcfg.fip_regions(),
-                               es.globalFieldProps(),
-                               grid, sched);
 
     if (const auto esmryFileName = EclIO::OutputStream::outputFilePath(this->rset_, "ESMRY");
         std::filesystem::exists(esmryFileName))
@@ -7145,6 +7210,7 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
                                    const AquiferConfig& aqConfig,
                                    const TracerConfig&  trConfig,
                                    const Schedule&      sched,
+                                   const std::set<std::string>& regionSets,
                                    Evaluator::Factory&  evaluatorFactory)
 {
     auto makeEvaluator = [&sumcfg, &evaluatorFactory, this]
@@ -7174,6 +7240,10 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
     }
 
     for (const auto& node : requiredSegmentVectors(sched)) {
+        makeEvaluator(node);
+    }
+
+    for (const auto& node : requiredRegionVectors(regionSets, sumcfg, this->regCache_)) {
         makeEvaluator(node);
     }
 

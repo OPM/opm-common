@@ -420,6 +420,7 @@ list(APPEND MAIN_SOURCE_FILES
   opm/output/eclipse/AggregateConnectionData.cpp
   opm/output/eclipse/AggregateGroupData.cpp
   opm/output/eclipse/AggregateNetworkData.cpp
+  opm/output/eclipse/AggregateRegionData.cpp
   opm/output/eclipse/AggregateMSWData.cpp
   opm/output/eclipse/AggregateUDQData.cpp
   opm/output/eclipse/AggregateWellData.cpp
@@ -513,6 +514,7 @@ list(APPEND TEST_SOURCE_FILES
   tests/test_AggregateGroupData.cpp
   tests/test_AggregateMSWData.cpp
   tests/test_AggregateNetworkData.cpp
+  tests/test_AggregateRegionData.cpp
   tests/test_AggregateUDQData.cpp
   tests/test_AggregateWListData.cpp
   tests/test_AggregateWellData.cpp
@@ -1616,6 +1618,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/output/eclipse/AggregateGroupData.hpp
   opm/output/eclipse/AggregateMSWData.hpp
   opm/output/eclipse/AggregateNetworkData.hpp
+  opm/output/eclipse/AggregateRegionData.hpp
   opm/output/eclipse/AggregateUDQData.hpp
   opm/output/eclipse/AggregateWListData.hpp
   opm/output/eclipse/AggregateWellData.hpp

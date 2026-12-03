@@ -1,0 +1,318 @@
+/*
+  Copyright (c) 2026 NORCE Norwegian Research Centre AS
+
+  This file is part of the Open Porous Media project (OPM).
+
+  OPM is free software: you can redistribute it and/or modify
+  it under the terms of the GNU General Public License as published by
+  the Free Software Foundation, either version 3 of the License, or
+  (at your option) any later version.
+
+  OPM is distributed in the hope that it will be useful,
+  but WITHOUT ANY WARRANTY; without even the implied warranty of
+  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+  GNU General Public License for more details.
+
+  You should have received a copy of the GNU General Public License
+  along with OPM.  If not, see <http://www.gnu.org/licenses/>.
+*/
+
+#include <opm/output/eclipse/AggregateRegionData.hpp>
+
+#include <opm/output/eclipse/Inplace.hpp>
+
+#include <opm/io/eclipse/EclUtil.hpp>
+
+#include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
+#include <opm/input/eclipse/EclipseState/Runspec.hpp>
+#include <opm/input/eclipse/EclipseState/SimulationConfig/SimulationConfig.hpp>
+
+#include <opm/input/eclipse/Schedule/SummaryState.hpp>
+
+#include <opm/input/eclipse/Units/UnitSystem.hpp>
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <map>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+    using Columns = Opm::RestartIO::Helpers::AggregateRegionData::Columns;
+
+    // Known for oil, oil/water, and three-phase runs.  Other combinations of
+    // active phases follow the same rule: the same order, and no items for
+    // the missing ones.
+    Columns makeColumns(const Opm::EclipseState& es)
+    {
+        const auto& phases = es.runspec().phases();
+        const auto& simCfg = es.getSimulationConfig();
+
+        const auto oil = phases.active(Opm::Phase::OIL);
+        const auto gas = phases.active(Opm::Phase::GAS);
+
+        auto columns = Columns{};
+
+        // Note: Column zero is not a phase.
+        auto next = [&columns](const bool active)
+        { return active ? ++columns.numActive : -1; };
+
+        columns.water        = next(phases.active(Opm::Phase::WATER));
+        columns.gas          = next(gas);
+        columns.dissolvedGas = next(oil && gas && simCfg.hasDISGAS());
+        columns.vaporizedOil = next(oil && gas && simCfg.hasVAPOIL());
+        columns.oil          = next(oil);
+
+        return columns;
+    }
+
+    // Item 16 of REGDIMS, by number of active phase columns.  One less than
+    // the number of columns in REGRPT.
+    int regDimsItem16(const Columns& columns)
+    {
+        constexpr auto value = std::array { 5, 5, 6, 6, 7, 10 };
+
+        return value[columns.numActive];
+    }
+
+    std::vector<int> makeRegDims(const Columns&    columns,
+                                 const std::size_t numRegions,
+                                 const std::size_t numRegionSets)
+    {
+        auto regDims = std::vector<int>(40, 0);
+
+        const auto item16 = regDimsItem16(columns);
+
+        regDims[0] = item16 + 1;
+        regDims[1] = static_cast<int>(numRegions);
+        regDims[2] = -17;
+        regDims[3] = static_cast<int>(numRegionSets);
+        regDims[4] = 29;
+        regDims[5] = 1;
+
+        regDims[ 9] = 1;
+        regDims[10] = columns.numActive + 1;
+        for (auto i = 2; i <= 5; ++i) {
+            regDims[9 + i] = (i <= columns.numActive) ? i : 1;
+        }
+
+        regDims[15] = item16;
+        regDims[16] = 1;
+        regDims[17] = 1;
+
+        return regDims;
+    }
+
+    std::size_t maximumRegionID(const Opm::EclipseState&        es,
+                                const std::vector<std::string>& regionSets)
+    {
+        auto maxID = std::max(Opm::declaredMaxRegionID(es.runspec()), std::size_t{1});
+
+        for (const auto& regionSet : regionSets) {
+            const auto& regID = es.globalFieldProps().get_int(regionSet);
+            if (! regID.empty()) {
+                maxID = std::max(maxID, static_cast<std::size_t>
+                                 (std::max(*std::ranges::max_element(regID), 0)));
+            }
+        }
+
+        return maxID;
+    }
+
+} // Anonymous namespace
+
+Opm::RestartIO::Helpers::AggregateRegionData::
+AggregateRegionData(const EclipseState& es)
+    : columns_    { makeColumns(es) }
+    , numColumns_ { static_cast<std::size_t>(regDimsItem16(columns_) + 1) }
+    , regionSets_ { regionSetNames(es) }
+{
+    this->numRegions_ = maximumRegionID(es, this->regionSets_);
+
+    const auto numRegionSets = std::max(es.runspec().regdims().getNMFIPR(),
+                                        this->regionSets_.size());
+
+    this->regDims_ = makeRegDims(this->columns_, this->numRegions_, numRegionSets);
+
+    this->fipFamNa_.resize(numRegionSets);
+    std::ranges::copy(this->regionSets_, this->fipFamNa_.begin());
+
+    this->regRpt_.assign(this->index(numRegionSets, 0, 0, 0), 0.0);
+}
+
+void Opm::RestartIO::Helpers::AggregateRegionData::
+captureDynamicRegionData(const SummaryState& sumState,
+                         const Inplace&      initialInplace,
+                         const Inplace&      inplace,
+                         const UnitSystem&   usys)
+{
+    std::ranges::fill(this->regRpt_, 0.0);
+
+    for (auto regionSet = 0*this->regionSets_.size();
+         regionSet < this->regionSets_.size(); ++regionSet)
+    {
+        this->captureWellFlows(regionSet, sumState);
+        this->captureInplace(regionSet, Table::CurrentInPlace, inplace, usys);
+        this->captureInplace(regionSet, Table::InitialInPlace, initialInplace, usys);
+        this->captureInterRegionFlows(regionSet, sumState);
+    }
+}
+
+std::vector<std::string>
+Opm::RestartIO::Helpers::AggregateRegionData::regionSetNames(const EclipseState& es)
+{
+    auto names = es.globalFieldProps().fip_regions();
+
+    // FIPNUM always exists, even if not mentioned in the input.
+    std::erase(names, "FIPNUM");
+    std::ranges::sort(names);
+    names.insert(names.begin(), "FIPNUM");
+
+    return names;
+}
+
+void Opm::RestartIO::Helpers::AggregateRegionData::
+captureWellFlows(const std::size_t regionSet, const SummaryState& sumState)
+{
+    struct Vector
+    {
+        const char* keyword;
+        Table table;
+        int column;
+    };
+
+    const auto vectors = std::array {
+        Vector { "RWIT", Table::InjectionTotal , this->columns_.water },
+        Vector { "RGIT", Table::InjectionTotal , this->columns_.gas   },
+        Vector { "ROIT", Table::InjectionTotal , this->columns_.oil   },
+        Vector { "RWPT", Table::ProductionTotal, this->columns_.water },
+        Vector { "RGPT", Table::ProductionTotal, this->columns_.gas   },
+        Vector { "ROPT", Table::ProductionTotal, this->columns_.oil   },
+        Vector { "RWIR", Table::InjectionRate  , this->columns_.water },
+        Vector { "RGIR", Table::InjectionRate  , this->columns_.gas   },
+        Vector { "ROIR", Table::InjectionRate  , this->columns_.oil   },
+        Vector { "RWPR", Table::ProductionRate , this->columns_.water },
+        Vector { "RGPR", Table::ProductionRate , this->columns_.gas   },
+        Vector { "ROPR", Table::ProductionRate , this->columns_.oil   },
+    };
+
+    const auto& name = this->regionSets_[regionSet];
+
+    for (const auto& [keyword, table, column] : vectors) {
+        // Regions without well connections have no values.
+        for (const auto region : sumState.region_ids(name, keyword)) {
+            if ((region >= 1) && (region <= this->numRegions_)) {
+                this->assign(regionSet, table, region, column,
+                             sumState.get_region_var(name, keyword, region));
+            }
+        }
+    }
+}
+
+void Opm::RestartIO::Helpers::AggregateRegionData::
+captureInplace(const std::size_t regionSet,
+               const Table       table,
+               const Inplace&    inplace,
+               const UnitSystem& usys)
+{
+    using M = UnitSystem::measure;
+    using Phase = Inplace::Phase;
+
+    struct Quantity
+    {
+        Phase phase;
+        M measure;
+        int column;
+    };
+
+    const auto quantities = std::array {
+        Quantity { Phase::WATER           , M::liquid_surface_volume, this->columns_.water        },
+        Quantity { Phase::GAS             , M::gas_surface_volume   , this->columns_.gas          },
+        Quantity { Phase::GasInLiquidPhase, M::gas_surface_volume   , this->columns_.dissolvedGas },
+        Quantity { Phase::OilInGasPhase   , M::liquid_surface_volume, this->columns_.vaporizedOil },
+        Quantity { Phase::OIL             , M::liquid_surface_volume, this->columns_.oil          },
+    };
+
+    const auto& name = this->regionSets_[regionSet];
+
+    for (const auto& [phase, measure, column] : quantities) {
+        for (auto region = std::size_t{1}; region <= this->numRegions_; ++region) {
+            if (inplace.has(name, phase, region)) {
+                this->assign(regionSet, table, region, column,
+                             usys.from_si(measure, inplace.get(name, phase, region)));
+            }
+        }
+    }
+}
+
+void Opm::RestartIO::Helpers::AggregateRegionData::
+captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumState)
+{
+    const auto vectors = std::array {
+        std::pair { "RWFT", this->columns_.water },
+        std::pair { "RGFT", this->columns_.gas   },
+        std::pair { "ROFT", this->columns_.oil   },
+    };
+
+    const auto& name = this->regionSets_[regionSet];
+    const auto numRegions = static_cast<int>(this->numRegions_);
+
+    for (const auto& [keyword, column] : vectors) {
+        if (column < 0) { continue; }
+
+        // Flows exist only for the pairs requested in the SUMMARY section,
+        // in either direction.  Collect as flows from r1 to r2 > r1.
+        auto flows = std::map<std::pair<int, int>, double>{};
+        for (const auto id : sumState.region_ids(name, keyword)) {
+            const auto [r1, r2] = EclIO::splitSummaryNumber(static_cast<int>(id));
+
+            if ((r1 == r2) || (std::min(r1, r2) < 1) || (std::max(r1, r2) > numRegions)) {
+                continue;
+            }
+
+            const auto flow = sumState.get_region_var(name, keyword, id);
+            flows.insert_or_assign(std::minmax({r1, r2}), (r1 < r2) ? flow : -flow);
+        }
+
+        auto numPairs = std::vector<int>(numRegions + 1, 0);
+        auto outflow  = std::vector<double>(numRegions + 1, 0.0);
+
+        for (const auto& [regions, flow] : flows) {
+            const auto& [r1, r2] = regions;
+
+            const auto table = static_cast<std::size_t>(Table::InterRegionTotal);
+            this->regRpt_[this->index(regionSet, table + r2 - 1, r1, column)] =  flow;
+            this->regRpt_[this->index(regionSet, table + r1 - 1, r2, column)] = -flow;
+
+            outflow[r1] += flow;    ++numPairs[r1];
+            outflow[r2] -= flow;    ++numPairs[r2];
+        }
+
+        // The net outflow of a region is known only if all its pairs are.
+        for (auto r = 1; r <= numRegions; ++r) {
+            if (numPairs[r] == numRegions - 1) {
+                this->regRpt_[this->index(regionSet, Table::NetOutflowTotal, r, column)] = outflow[r];
+            }
+        }
+    }
+}
+
+void Opm::RestartIO::Helpers::AggregateRegionData::
+assign(const std::size_t regionSet,
+       const std::size_t table,
+       const std::size_t region,
+       const int         column,
+       const double      value)
+{
+    if (column < 0) {
+        // Phase not active in this run.
+        return;
+    }
+
+    this->regRpt_[this->index(regionSet, table, region, column)]  = value;
+    this->regRpt_[this->index(regionSet, table,      0, column)] += value;
+}

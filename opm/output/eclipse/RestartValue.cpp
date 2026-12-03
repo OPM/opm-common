@@ -171,7 +171,9 @@ namespace Opm {
             && (this->wells == val2.wells)
             && (this->grp_nwrk == val2.grp_nwrk)
             && (this->aquifer == val2.aquifer)
-            && (this->extra == val2.extra);
+            && (this->extra == val2.extra)
+            && (this->initial_inplace == val2.initial_inplace)
+            && (this->inplace == val2.inplace);
     }
 
     RestartValue RestartValue::serializationTestObject()
@@ -185,6 +187,8 @@ namespace Opm {
                         {3, data::AquiferData::serializationTestObjectN()}}
                    };
         res.extra = {{RestartKey::serializationTestObject(), {1.0, 2.0}}};
+        res.initial_inplace = Inplace::serializationTestObject();
+        res.inplace = Inplace::serializationTestObject();
 
         return res;
     }
