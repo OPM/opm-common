@@ -33,7 +33,11 @@
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
 #include <opm/material/Constants.hpp>
+#include <opm/material/constraintsolvers/ThreePhasePTFlash.hpp>
 #include <opm/material/eos/CubicEOS.hpp>
+#include <opm/material/eos/CubicPlusAssociation.hpp>
+#include <opm/material/eos/PRParams.hpp>
+#include <opm/material/eos/SRKParams.hpp>
 #include <opm/material/fluidsystems/blackoilpvt/WaterPvtMultiplexer.hpp>
 #include <opm/material/fluidsystems/BaseFluidSystem.hpp>
 #include <opm/material/fluidsystems/PTFlashParameterCache.hpp> // TODO: this is something else need to check
@@ -47,6 +51,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -182,13 +187,23 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
  *
  * \tparam Scalar  The floating-point type that specifies the precision of the numerical operations.
  * \tparam NumComp The number of the components in the fluid system.
+ * \tparam enableWater Whether there is a water phase.
+ * \tparam enableCompositionalWater Whether the water phase is the aqueous
+ *         phase of the three-phase flash, with water one of the components,
+ *         rather than pure water.
  */
-    template<class Scalar, int NumComp, bool enableWater>
+    template<class Scalar, int NumComp, bool enableWater, bool enableCompositionalWater = false>
     class GenericOilGasWaterFluidSystem
-        : public BaseFluidSystem<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater> > {
+        : public BaseFluidSystem<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater> > {
+        static_assert(enableWater || !enableCompositionalWater,
+                      "A compositional water phase needs the water phase.");
+
     public:
         // TODO: I do not think these should be constant in fluidsystem, will try to make it non-constant later
-        static constexpr bool waterEnabled = enableWater;
+        //! Whether there is a phase of pure water besides the hydrocarbon phases.
+        static constexpr bool waterEnabled = enableWater && !enableCompositionalWater;
+        //! Whether the water phase is the aqueous phase of the three-phase flash.
+        static constexpr bool compositionalWater = enableCompositionalWater;
         static constexpr int numPhases = enableWater ? 3 : 2;
         static constexpr int numComponents = NumComp;
         static constexpr int numMisciblePhases = 2;
@@ -206,9 +221,10 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         static constexpr int compositionSwitchIdx = -1; // equil initializer
 
         template <class ValueType>
-        using ParameterCache = Opm::PTFlashParameterCache<ValueType, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>>;
-        using ViscosityModel = Opm::ViscosityModels<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>>;
-        using CubicEOS = Opm::CubicEOS<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>>;
+        using ParameterCache = Opm::PTFlashParameterCache<ValueType, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>>;
+        using ViscosityModel = Opm::ViscosityModels<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>>;
+        using CubicEOS = Opm::CubicEOS<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>>;
+        using CPA = CubicPlusAssociation<Scalar, NumComp>;
         using WaterPvt = WaterPvtMultiplexer<Scalar>;
         using EOSType = CompositionalConfig::EOSType;
 
@@ -288,7 +304,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         {
             const auto& comp_config = eclState.compositionalConfig();
             // how should we utilize the numComps from the CompositionalConfig?
-            using FluidSystem = GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>;
+            using FluidSystem = GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>;
             const std::size_t num_comps = comp_config.numComps();
 
             // CompositionalConfig is left empty for input the compositional path
@@ -333,6 +349,19 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 eos_region.components = std::move(params.components);
                 eos_region.interaction_coefficients = std::move(params.interaction_coefficients);
                 eos_region.eos_type = comp_config.eosType(region);
+                if (const auto& cpa_props = comp_config.cpaProps()) {
+                    eos_region.cpa_eos = makeCpa_(*cpa_props, eos_region);
+                }
+            }
+            if constexpr (compositionalWater) {
+                const auto& components = eos_regions.front().components;
+                const bool hasWater = std::ranges::any_of(
+                    components, [](const auto& component) { return component.name == "H2O"; });
+                if (!eos_regions.front().cpa() || !hasWater) {
+                    throw std::runtime_error("The aqueous phase of the flash needs the "
+                                             "cubic-plus-association equation of state "
+                                             "and a component named H2O.");
+                }
             }
 
             FluidSystem::init();
@@ -455,6 +484,13 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 return interaction_coefficients[index];
             }
 
+            /*!
+             * \brief The cubic-plus-association equation of state of the
+             *        region, or nullptr when the region uses its cubic alone.
+             */
+            const CPA* cpa() const
+            { return cpa_eos ? &*cpa_eos : nullptr; }
+
         private:
             friend GenericOilGasWaterFluidSystem;
 
@@ -468,6 +504,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             std::vector<ComponentParam> components;
             std::vector<Scalar> interaction_coefficients;
             EOSType eos_type = EOSType::PR;
+            std::optional<CPA> cpa_eos;
         };
 
         /*!
@@ -503,6 +540,81 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                                        "initialised from a deck cannot be changed.");
             }
             eos_regions_.front().eos_type = type;
+        }
+
+        /*!
+         * \brief The component that makes a phase aqueous, named H2O.
+         *
+         * \throws std::runtime_error when there is no such component.
+         */
+        static unsigned waterComponentIndex()
+        {
+            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                if (componentName(compIdx) == "H2O") {
+                    return compIdx;
+                }
+            }
+            throw std::runtime_error("The aqueous phase needs a component named H2O.");
+        }
+
+        /*!
+         * \brief The three-phase flash with the cubic-plus-association equation
+         *        of state of a reservoir EOS region.
+         *
+         * \param tolerance The largest difference between phases in the
+         *        logarithm of the fugacity of a component at convergence.
+         */
+        static ThreePhasePTFlash<Scalar, NumComp> threePhaseFlash(unsigned eosRegionIdx,
+                                                                  Scalar tolerance)
+        {
+            const auto& region = eosRegion(eosRegionIdx);
+            const CPA* eos = region.cpa();
+            if (eos == nullptr) {
+                throw std::logic_error("The three-phase flash needs the "
+                                       "cubic-plus-association equation of state.");
+            }
+            using Flash = ThreePhasePTFlash<Scalar, NumComp>;
+            std::array<typename Flash::Component, NumComp> components;
+            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                components[compIdx] = {molarMass(compIdx),
+                                       region.criticalTemperature(compIdx),
+                                       region.criticalPressure(compIdx),
+                                       region.criticalVolume(compIdx) * 1e-3,
+                                       region.acentricFactor(compIdx)};
+            }
+            return Flash(*eos, components, waterComponentIndex(), tolerance);
+        }
+
+        /*!
+         * \brief Whether a component stays in the liquid phase: the ions of
+         *        the cubic-plus-association equation of state.
+         *
+         * \copydetails Doxygen::compIdxParam
+         */
+        static bool isNonVolatile(unsigned compIdx)
+        {
+            if (eos_regions_.empty()) {
+                return false;
+            }
+            const auto* eos = eos_regions_.front().cpa();
+            return eos != nullptr && eos->isIon(compIdx);
+        }
+
+        /*!
+         * \brief Use the cubic-plus-association equation of state in a fluid
+         *        system set up without a deck.
+         *
+         * The components added with addComponent() still give the starting
+         * estimates and the phase labels of the flash.
+         */
+        static void setCpa(const CPA& eos)
+        {
+            if (eos_type_from_deck_) {
+                throw std::logic_error("The equation of state of a fluid system "
+                                       "initialised from a deck cannot be changed.");
+            }
+            eos.checkSiteFractionSolver();
+            eos_regions_.front().cpa_eos = eos;
         }
 
         //! \copydoc BaseFluidSystem::molarMass
@@ -554,7 +666,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             assert(isConsistent());
             assert(phaseIdx < numPhases);
 
-            if (phaseIdx == oilPhaseIdx || phaseIdx == gasPhaseIdx) {
+            if (phaseIdx == oilPhaseIdx || phaseIdx == gasPhaseIdx || compositionalWater) {
                 // Density uses the translated volume; fugacity coefficients
                 // use the unshifted equation-of-state root.
                 const auto Vm = paramCache.correctedMolarVolume(phaseIdx);
@@ -591,6 +703,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                                                         paramCache.eosRegion()));
             }
             else {
+                // Also the aqueous phase of the flash takes the viscosity of water.
                 const LhsEval& p = decay<LhsEval>(fluidState.pressure(phaseIdx));
                 const LhsEval& T = decay<LhsEval>(fluidState.temperature(phaseIdx));
                 return waterPvt_->viscosity(paramCache.pvtRegionIndex(), T, p, LhsEval(0.0), LhsEval(0.0));
@@ -619,6 +732,15 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             assert(isConsistent());
             assert(phaseIdx < numPhases);
             assert(compIdx < numComponents);
+
+            if (paramCache.eosRegion().cpa() != nullptr) {
+                const auto phi = exp(paramCache.lnFugacityCoefficient(phaseIdx, compIdx));
+                if constexpr (std::is_floating_point_v<ParamCacheEval>) {
+                    return LhsEval(phi);
+                } else {
+                    return decay<LhsEval>(phi);
+                }
+            }
 
             const auto fugCoeff =
                 CubicEOS::computeFugacityCoefficient(fluidState, paramCache, phaseIdx, compIdx);
@@ -736,6 +858,109 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             return eos_regions_.front().components.size() == NumComp;
         }
 
+        // The cubic part takes the critical properties, OMEGAA, OMEGAB, the
+        // acentric factor and BIC as the cubic alone does, unless CPACOMP and
+        // CPABIC replace them.
+        static CPA makeCpa_(const CompositionalConfig::CPAProps& props, const EosRegion& region)
+        {
+            using CPAProps = CompositionalConfig::CPAProps;
+            using PR = PRParams<Scalar, GenericOilGasWaterFluidSystem>;
+            using SRK = SRKParams<Scalar, GenericOilGasWaterFluidSystem>;
+            constexpr Scalar R = Constants<Scalar>::R;
+
+            const bool srk = region.eos_type == EOSType::SRK;
+            const Scalar omega_a = srk ? SRK::omegaA() : PR::omegaA();
+            const Scalar omega_b = srk ? SRK::calcOmegaB() : PR::calcOmegaB();
+
+            CPA eos;
+            eos.setCubic(srk ? CPA::Cubic::SRK : CPA::Cubic::PR);
+            eos.setSiteFractionSolver(props.site_fractions == CPAProps::SiteFractions::Explicit
+                                          ? CPA::SiteFractionSolver::ExplicitSolvation
+                                          : CPA::SiteFractionSolver::Exact);
+
+            const auto& components = region.components;
+            for (int i = 0; i < numComponents; ++i) {
+                const auto& c = components[i];
+                const Scalar RTc = R * c.critic_temp;
+                eos.setComponent(i, {
+                    .criticalTemperature = c.critic_temp,
+                    .a0 = c.omega_a.value_or(omega_a) * RTc * RTc / c.critic_pres,
+                    .c1 = srk ? SRK::alphaSlope(c.acentric_factor)
+                              : PR::alphaSlope(c.acentric_factor,
+                                               region.eos_type == EOSType::PRCORR),
+                    .b = c.omega_b.value_or(omega_b) * RTc / c.critic_pres,
+                });
+                const auto& bic = region.interaction_coefficients;
+                for (int j = 0; j < i && !bic.empty(); ++j) {
+                    eos.setBinaryInteraction(i, j, bic[i * (i - 1) / 2 + j]);
+                }
+            }
+
+            const auto polynomial = [&components](const std::size_t first,
+                                                  const std::vector<double>& coefficients) {
+                return typename CPA::TemperaturePolynomial {
+                    components[first].critic_temp,
+                    std::vector<Scalar>(coefficients.begin(), coefficients.end())};
+            };
+
+            for (const auto& c : props.components) {
+                auto params = eos.component(c.index);
+                params.a0 = c.a0.value_or(params.a0);
+                params.b = c.b.value_or(params.b);
+                params.c1 = c.c1.value_or(params.c1);
+                eos.setComponent(c.index, params);
+                if (c.energy > 0.0) {
+                    eos.setAssociation(c.index, c.energy, c.volume);
+                }
+                if (c.positive_sites > 0) {
+                    eos.addSites(c.index, c.positive_sites, CPA::SiteType::Positive);
+                }
+                if (c.negative_sites > 0) {
+                    eos.addSites(c.index, c.negative_sites, CPA::SiteType::Negative);
+                }
+                if (c.bipolar_sites > 0) {
+                    eos.addSites(c.index, c.bipolar_sites, CPA::SiteType::Bipolar);
+                }
+            }
+
+            const auto self_associates = [&props](const std::size_t index) {
+                return std::ranges::any_of(props.components, [index](const auto& c)
+                                           { return c.index == index && c.energy > 0.0; });
+            };
+            for (const auto& cross : props.cross) {
+                using Rule = typename CPA::CrossAssociation::Rule;
+                typename CPA::CrossAssociation rule;
+                switch (cross.rule) {
+                case CPAProps::CrossRule::CR1: rule.rule = Rule::CR1; break;
+                case CPAProps::CrossRule::Elliott: rule.rule = Rule::Elliott; break;
+                case CPAProps::CrossRule::None: rule.rule = Rule::None; break;
+                case CPAProps::CrossRule::Solvation:
+                    rule.rule = Rule::ScaledSelf;
+                    rule.reference = self_associates(cross.pair.first) ? cross.pair.first
+                                                                        : cross.pair.second;
+                    rule.factor = polynomial(cross.pair.first, cross.pair.coefficients);
+                    break;
+                }
+                eos.setCrossAssociation(cross.pair.first, cross.pair.second, rule);
+            }
+
+            for (const auto& bic : props.interaction_coefficients) {
+                eos.setBinaryInteraction(bic.first, bic.second,
+                                         polynomial(bic.first, bic.coefficients));
+            }
+
+            for (const auto& ion : props.ions) {
+                eos.setIon(ion.index, {ion.charge, ion.diameter, ion.born_radius});
+            }
+            for (const auto& d : props.dielectrics) {
+                eos.setDielectric(d.index, {d.polarizability_volume, d.dipole_moment,
+                                            polynomial(d.index, d.g_factor)});
+            }
+
+            eos.checkSiteFractionSolver();
+            return eos;
+        }
+
         // Every reservoir EOS region; a fluid system set up without a deck has one.
         static std::vector<EosRegion> eos_regions_;
         static bool eos_type_from_deck_;
@@ -758,22 +983,22 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         }
     };
 
-    template <class Scalar, int NumComp, bool enableWater>
-    std::vector<typename GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::EosRegion>
-    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::eos_regions_(1);
+    template <class Scalar, int NumComp, bool enableWater, bool enableCompositionalWater>
+    std::vector<typename GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>::EosRegion>
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>::eos_regions_(1);
 
-    template <class Scalar, int NumComp, bool enableWater>
+    template <class Scalar, int NumComp, bool enableWater, bool enableCompositionalWater>
     bool
-    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::eos_type_from_deck_ = false;
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>::eos_type_from_deck_ = false;
 
-    template <class Scalar, int NumComp, bool enableWater>
+    template <class Scalar, int NumComp, bool enableWater, bool enableCompositionalWater>
     std::array<Scalar, 5>
-    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::lbc_coefficients_ =
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>::lbc_coefficients_ =
         ViscosityModel::defaultLBCCoefficients();
 
-    template <class Scalar, int NumComp, bool enableWater>
+    template <class Scalar, int NumComp, bool enableWater, bool enableCompositionalWater>
     std::shared_ptr<WaterPvtMultiplexer<Scalar> >
-    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::waterPvt_;
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater, enableCompositionalWater>::waterPvt_;
 
 }
 #endif // OPM_GENERIC_OIL_GAS_WATER_FLUIDSYSTEM_HPP

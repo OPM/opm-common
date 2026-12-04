@@ -1,0 +1,55 @@
+{
+  "name": "CPACOMP",
+  "description": "Association sites of a component of the CPA equation of state: positive sites bond with negative ones, bipolar sites with any site. ENERGY and VOLUME are the self-association energy over the gas constant and the dimensionless volume. A0, B and C1 replace the cubic parameters from the critical properties, with a = A0 (1 + C1 (1 - sqrt(T / TCRIT)))^2.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT",
+      "value_type": "STRING"
+    },
+    {
+      "name": "POSITIVE_SITES",
+      "value_type": "INT",
+      "default": 0
+    },
+    {
+      "name": "NEGATIVE_SITES",
+      "value_type": "INT",
+      "default": 0
+    },
+    {
+      "name": "BIPOLAR_SITES",
+      "value_type": "INT",
+      "default": 0
+    },
+    {
+      "name": "ENERGY",
+      "value_type": "DOUBLE",
+      "dimension": "AbsoluteTemperature",
+      "default": 0
+    },
+    {
+      "name": "VOLUME",
+      "value_type": "DOUBLE",
+      "dimension": "1",
+      "default": 0
+    },
+    {
+      "name": "A0",
+      "value_type": "DOUBLE",
+      "dimension": "Pressure*Length*Length*Length*Length*Length*Length/Moles*Moles"
+    },
+    {
+      "name": "B",
+      "value_type": "DOUBLE",
+      "dimension": "Length*Length*Length/Moles"
+    },
+    {
+      "name": "C1",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    }
+  ]
+}

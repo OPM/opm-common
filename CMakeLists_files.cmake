@@ -724,6 +724,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_co2brinepvt.cpp
   tests/material/test_co2brine_ptflash.cpp
   tests/material/test_components.cpp
+  tests/material/test_cpa_flash.cpp
   tests/material/test_critical_volume.cpp
   tests/material/test_eclblackoilfluidsystem.cpp
   tests/material/test_cubiceos_finite_guard.cpp
@@ -748,6 +749,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_rachford_rice.cpp
   tests/material/test_saturation_pressure.cpp
   tests/material/test_tabulation.cpp
+  tests/material/test_three_phase_flash.cpp
   tests/material/test_threecomponents_ptflash.cpp
   tests/material/test_twocomponents_ptflash.cpp
   tests/material/test_volume_shift.cpp
@@ -1422,6 +1424,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/constraintsolvers/PTFlashMethod.hpp
   opm/material/constraintsolvers/RachfordRice.hpp
   opm/material/constraintsolvers/SaturationPressure.hpp
+  opm/material/constraintsolvers/ThreePhasePTFlash.hpp
   opm/material/densead/DynamicEvaluation.hpp
   opm/material/densead/Evaluation.hpp
   opm/material/densead/Evaluation1.hpp
@@ -1441,6 +1444,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/densead/Math.hpp
   opm/material/eos/CubicEOS.hpp
   opm/material/eos/CubicEOSParams.hpp
+  opm/material/eos/CubicPlusAssociation.hpp
   opm/material/eos/PRParams.hpp
   opm/material/eos/PengRobinson.hpp
   opm/material/eos/PengRobinsonMixture.hpp

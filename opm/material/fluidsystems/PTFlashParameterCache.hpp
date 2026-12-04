@@ -39,6 +39,7 @@
 
 #include <fmt/format.h>
 
+#include <array>
 #include <cassert>
 #include <stdexcept>
 
@@ -62,6 +63,9 @@ class PTFlashParameterCache
     enum { waterPhaseIdx = FluidSystem::waterPhaseIdx };
 
     static constexpr bool waterEnabled = FluidSystem::waterEnabled;
+    static constexpr bool hasCpa = requires(unsigned eosRegionIdx) {
+        FluidSystem::eosRegion(eosRegionIdx).cpa();
+    };
 
     static_assert(static_cast<int>(oilPhaseIdx) >= 0, "Oil phase index must be non-negative");
     static_assert(static_cast<int>(oilPhaseIdx) < static_cast<int>(numPhases),
@@ -90,12 +94,11 @@ public:
         // Rejects a region the fluid system does not have.
         const auto eos_type = FluidSystem::eosRegion(eosRegionIdx).eosType();
 
-        VmUpToDate_[oilPhaseIdx] = false;
-        Valgrind::SetUndefined(Vm_[oilPhaseIdx]);
-        Valgrind::SetUndefined(volumeShift_[oilPhaseIdx]);
-        VmUpToDate_[gasPhaseIdx] = false;
-        Valgrind::SetUndefined(Vm_[gasPhaseIdx]);
-        Valgrind::SetUndefined(volumeShift_[gasPhaseIdx]);
+        for (unsigned phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx) {
+            VmUpToDate_[phaseIdx] = false;
+            Valgrind::SetUndefined(Vm_[phaseIdx]);
+            Valgrind::SetUndefined(volumeShift_[phaseIdx]);
+        }
 
         oilPhaseParams_.setEOSType(eos_type);
         gasPhaseParams_.setEOSType(eos_type);
@@ -139,6 +142,14 @@ public:
             return;
         }
 
+        // Every phase, the aqueous one of the three-phase flash included.
+        if constexpr (hasCpa) {
+            if (const auto* cpa = eosRegion().cpa()) {
+                updateCpa_(*cpa, fluidState, phaseIdx);
+                return;
+            }
+        }
+
         assert ((phaseIdx == static_cast<unsigned int>(oilPhaseIdx)) ||
                 (phaseIdx == static_cast<unsigned int>(gasPhaseIdx)));
 
@@ -154,6 +165,13 @@ public:
                                   unsigned phaseIdx,
                                   unsigned compIdx)
     {
+        if constexpr (hasCpa) {
+            if (eosRegion().cpa() != nullptr) {
+                updatePhase(fluidState, phaseIdx);
+                return;
+            }
+        }
+
         if (phaseIdx == oilPhaseIdx)
             oilPhaseParams_.updateSingleMoleFraction(fluidState, compIdx);
         if (phaseIdx == gasPhaseIdx)
@@ -295,6 +313,18 @@ public:
 
 
     /*!
+     * \brief The logarithm of the fugacity coefficient of a component in a
+     *        phase from the cubic-plus-association equation of state,
+     *        including the SSHIFT factor \f$\exp(-s_c b_c p / (R T))\f$.
+     *
+     * Only set by updatePhase() when the EOS region uses that equation.
+     */
+    const Scalar& lnFugacityCoefficient(unsigned phaseIdx, unsigned compIdx) const
+    {
+        return lnFugacityCoefficients_[phaseIdx][compIdx];
+    }
+
+    /*!
      * \brief Returns the Peng-Robinson mixture parameters for the oil
      *        phase.
      */
@@ -423,6 +453,33 @@ protected:
         };
     }
 
+    // The molar volume and the fugacity coefficients of a phase from the
+    // cubic-plus-association equation of state, with the SSHIFT translation.
+    template <class FluidState, class CPA>
+    void updateCpa_(const CPA& cpa, const FluidState& fluidState, unsigned phaseIdx)
+    {
+        using RealScalar = typename FluidSystem::Scalar;
+        const Scalar T = decay<Scalar>(fluidState.temperature(phaseIdx));
+        const Scalar p = decay<Scalar>(fluidState.pressure(phaseIdx));
+        std::array<Scalar, FluidSystem::numComponents> x;
+        for (unsigned compIdx = 0; compIdx < FluidSystem::numComponents; ++compIdx) {
+            x[compIdx] = decay<Scalar>(fluidState.moleFraction(phaseIdx, compIdx));
+        }
+        const auto properties = cpa.phaseProperties(T, p, x);
+
+        const Scalar p_RT = p / (Constants<RealScalar>::R * T);
+        Scalar shift = 0.0;
+        for (unsigned compIdx = 0; compIdx < FluidSystem::numComponents; ++compIdx) {
+            const RealScalar sb = eosRegion().volumeShift(compIdx) * cpa.component(compIdx).b;
+            shift += x[compIdx] * sb;
+            lnFugacityCoefficients_[phaseIdx][compIdx]
+                = properties.lnFugacityCoefficients[compIdx] - sb * p_RT;
+        }
+        Vm_[phaseIdx] = properties.molarVolume;
+        volumeShift_[phaseIdx] = shift;
+        VmUpToDate_[phaseIdx] = true;
+    }
+
     //! \brief Compute the phase volume translation, sum_c x_c s_c b_c [m^3/mol].
     template <class FluidState>
     Scalar computeVolumeShift_(const FluidState& fluidState, unsigned phaseIdx) const
@@ -445,6 +502,7 @@ protected:
     bool VmUpToDate_[numPhases];
     Scalar Vm_[numPhases];
     Scalar volumeShift_[numPhases];
+    std::array<std::array<Scalar, FluidSystem::numComponents>, numPhases> lnFugacityCoefficients_;
 
     OilPhaseParams oilPhaseParams_;
     GasPhaseParams gasPhaseParams_;
