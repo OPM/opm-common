@@ -304,6 +304,51 @@ BOOST_AUTO_TEST_CASE(WaterMethaneDecane)
     }
 }
 
+// Without association sites the equation of state is its cubic, PR or SRK, and
+// the flash splits water, CO2 and n-decane into aqueous, oleic and vapour
+// phases with it. At 323.15 K and 100 bar the CO2 dissolves in the oil.
+BOOST_AUTO_TEST_CASE(PlainCubic)
+{
+    using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 3, false>;
+    using F = Flash<3>;
+    for (const std::string cubic : {"PR", "SRK"}) {
+        initFromDeck<FluidSystem>(deckString(3, "CNAMES\n H2O CO2 C10 /\nEOS\n " + cubic + R"( /
+MW
+ 18.015268 44.0098 142.285 /
+TCRIT
+ 647.096 304.1282 617.7 /
+PCRIT
+ 220.64 73.773 21.1 /
+VCRIT
+ 0.05594716 0.09411866 0.6 /
+ACF
+ 0.3442920843 0.22394 0.4923 /
+BIC
+ 0.19
+ 0.48 0.1 /
+CPA
+/
+)"));
+        const auto& eos = *FluidSystem::eosRegion(0).cpa();
+        const F flash(eos, components<FluidSystem>(), 0);
+        for (const Scalar T : {323.15, 373.15}) {
+            for (const Scalar p : {20e5, 50e5, 100e5}) {
+                BOOST_TEST_CONTEXT(cubic << " T " << T << " p " << p)
+                {
+                    const std::array<Scalar, 3> z {0.5, 0.3, 0.2};
+                    const auto result = flash.solve(T, p, z);
+                    const bool dissolved = T == 323.15 && p == 100e5;
+                    BOOST_CHECK_EQUAL(result.numPresent(), dissolved ? 2 : 3);
+                    BOOST_CHECK(result.present[F::oleicPhaseIdx]);
+                    BOOST_REQUIRE(result.present[F::aqueousPhaseIdx]);
+                    BOOST_CHECK_GT(result.compositions[F::aqueousPhaseIdx][0], 0.99);
+                    checkEquilibrium<3>(eos, T, p, z, result);
+                }
+            }
+        }
+    }
+}
+
 namespace
 {
 
