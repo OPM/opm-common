@@ -1113,6 +1113,8 @@ GGPR
  COLL WELL /
 GGPT
  COLL WELL /
+GGST
+ COLL /
 GOPR
  COLL WELL /
 GOPT
@@ -1287,6 +1289,19 @@ END
         BOOST_CHECK_CLOSE(ggpt[0], 0*3750.0f, 1.0e-5f);
         BOOST_CHECK_CLOSE(ggpt[1], 1*3750.0f, 1.0e-5f);
         BOOST_CHECK_CLOSE(ggpt[2], 2*3750.0f, 1.0e-5f);
+    }
+
+    {
+        // No injection, consumption or import, so the gas sales total
+        // equals the gas production total, with the satellite group's
+        // production scaled by the efficiency factors of COLL and PLAT.
+        const auto& ggst = res.get("GGST:COLL");
+        BOOST_REQUIRE_EQUAL(ggst.size(), std::size_t{3});
+
+        // 0.5*0.75*10e3
+        BOOST_CHECK_CLOSE(ggst[0], 0*3750.0f, 1.0e-5f);
+        BOOST_CHECK_CLOSE(ggst[1], 1*3750.0f, 1.0e-5f);
+        BOOST_CHECK_CLOSE(ggst[2], 2*3750.0f, 1.0e-5f);
     }
 
     {
