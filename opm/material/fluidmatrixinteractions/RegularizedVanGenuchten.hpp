@@ -30,6 +30,7 @@
 #include "VanGenuchten.hpp"
 #include "RegularizedVanGenuchtenParams.hpp"
 
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/common/Spline.hpp>
 
 #include <algorithm>
@@ -118,7 +119,7 @@ public:
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
         values[Traits::wettingPhaseIdx] = 0.0; // reference phase
-        values[Traits::nonWettingPhaseIdx] = pcnw<FluidState, Evaluation>(params, fs);
+        values[Traits::nonWettingPhaseIdx] = pcnw<Evaluation>(params, fs);
     }
 
     /*!
@@ -130,7 +131,7 @@ public:
     {
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
-        values[Traits::wettingPhaseIdx] = Sw<FluidState, Evaluation>(params, fs);
+        values[Traits::wettingPhaseIdx] = Sw<Evaluation>(params, fs);
         values[Traits::nonWettingPhaseIdx] = 1 - values[Traits::wettingPhaseIdx];
     }
 
@@ -143,8 +144,8 @@ public:
     {
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
-        values[Traits::wettingPhaseIdx] = krw<FluidState, Evaluation>(params, fs);
-        values[Traits::nonWettingPhaseIdx] = krn<FluidState, Evaluation>(params, fs);
+        values[Traits::wettingPhaseIdx] = krw<Evaluation>(params, fs);
+        values[Traits::nonWettingPhaseIdx] = krn<Evaluation>(params, fs);
     }
 
     /*!
@@ -159,7 +160,8 @@ public:
      *
      * \copydetails VanGenuchten::pC()
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& params, const FluidState& fs)
     {
         const auto& Sw = decay<Evaluation>(fs.saturation(Traits::wettingPhaseIdx));
@@ -218,7 +220,8 @@ public:
          \copydetails VanGenuchten::Sw()
      *
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& params, const FluidState& fs)
     {
         const Evaluation& pC =
@@ -268,9 +271,10 @@ public:
      * \brief Calculate the non-wetting phase saturations depending on
      *        the phase pressures.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& params, const FluidState& fs)
-    { return 1 - Sw<FluidState, Evaluation>(params, fs); }
+    { return 1 - Sw<Evaluation>(params, fs); }
 
     template <class Evaluation>
     static Evaluation twoPhaseSatSn(const Params& params, const Evaluation& pc)
@@ -290,7 +294,8 @@ public:
      *  For not-regularized part:
         \copydetails VanGenuchten::krw()
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& params, const FluidState& fs)
     {
         const auto& Sw = decay<Evaluation>(fs.saturation(Traits::wettingPhaseIdx));
@@ -323,7 +328,8 @@ public:
          \copydetails VanGenuchten::krn()
      *
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& params, const FluidState& fs)
     {
         const Evaluation& Sw =

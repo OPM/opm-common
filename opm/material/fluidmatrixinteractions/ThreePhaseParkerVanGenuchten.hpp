@@ -29,6 +29,7 @@
 
 #include "ThreePhaseParkerVanGenuchtenParams.hpp"
 
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 
 #include <algorithm>
@@ -105,9 +106,9 @@ public:
     {
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
-        values[gasPhaseIdx] = pcgn<FluidState, Evaluation>(params, fluidState);
+        values[gasPhaseIdx] = pcgn<Evaluation>(params, fluidState);
         values[nonWettingPhaseIdx] = 0;
-        values[wettingPhaseIdx] = - pcnw<FluidState, Evaluation>(params, fluidState);
+        values[wettingPhaseIdx] = - pcnw<Evaluation>(params, fluidState);
     }
 
     /*!
@@ -119,7 +120,8 @@ public:
      * p_{c,gn} = p_g - p_n
      * \f]
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcgn(const Params& params, const FluidState& fluidState)
     {
         Scalar PC_VG_REG = 0.01;
@@ -172,7 +174,8 @@ public:
      * p_{c,nw} = p_n - p_w
      * \f]
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sw =
@@ -227,21 +230,24 @@ public:
     /*!
      * \brief The saturation of the gas phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sg(const Params& /*params*/, const FluidState& /*fluidState*/)
     { throw std::logic_error("Not implemented: Sg()"); }
 
     /*!
      * \brief The saturation of the non-wetting (i.e., oil) phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& /*params*/, const FluidState& /*fluidState*/)
     { throw std::logic_error("Not implemented: Sn()"); }
 
     /*!
      * \brief The saturation of the wetting (i.e., water) phase.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& /*params*/, const FluidState& /*fluidState*/)
     { throw std::logic_error("Not implemented: Sw()"); }
 
@@ -255,9 +261,9 @@ public:
     {
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
-        values[wettingPhaseIdx] = krw<FluidState, Evaluation>(params, fluidState);
-        values[nonWettingPhaseIdx] = krn<FluidState, Evaluation>(params, fluidState);
-        values[gasPhaseIdx] = krg<FluidState, Evaluation>(params, fluidState);
+        values[wettingPhaseIdx] = krw<Evaluation>(params, fluidState);
+        values[nonWettingPhaseIdx] = krn<Evaluation>(params, fluidState);
+        values[gasPhaseIdx] = krg<Evaluation>(params, fluidState);
     }
 
     /*!
@@ -268,7 +274,8 @@ public:
      * (see p61. in "Comparison of the Three-Phase Oil Relative Permeability Models"
      * MOJDEH  DELSHAD and GARY A. POPE, Transport in Porous Media 4 (1989), 59-83.)
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sw =
@@ -296,7 +303,8 @@ public:
      * L. I. Oliveira, A. H. Demond, Journal of Contaminant Hydrology
      * 66 (2003), 261-285
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sn =
@@ -341,7 +349,8 @@ public:
      * Three-Phase Oil Relative Permeability Models" M.  Delshad and
      * G. A. Pope, Transport in Porous Media 4 (1989), 59-83.)
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krg(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sg =

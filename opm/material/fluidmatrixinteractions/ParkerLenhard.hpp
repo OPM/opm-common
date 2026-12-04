@@ -27,6 +27,7 @@
 #ifndef OPM_PARKER_LENHARD_HPP
 #define OPM_PARKER_LENHARD_HPP
 
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/fluidmatrixinteractions/ParkerLenhardParams.hpp>
 #include <opm/material/fluidmatrixinteractions/VanGenuchten.hpp>
 
@@ -325,7 +326,7 @@ public:
         // calculate the apparent saturation on the MIC and MDC
         // which yield the same capillary pressure as the
         // Sw at the current scanning curve
-        Scalar pc = pcnw<FluidState, Scalar>(params, fs);
+        Scalar pc = pcnw<Scalar>(params, fs);
         Scalar Sw_mic = VanGenuchten::twoPhaseSatSw(params.micParams(), pc);
         Scalar Sw_mdc = VanGenuchten::twoPhaseSatSw(params.mdcParams(), pc);
 
@@ -352,7 +353,7 @@ public:
         using Evaluation = std::remove_reference_t<decltype(values[0])>;
 
         values[Traits::wettingPhaseIdx] = 0.0; // reference phase
-        values[Traits::nonWettingPhaseIdx] = pcnw<FluidState, Evaluation>(params, fs);
+        values[Traits::nonWettingPhaseIdx] = pcnw<Evaluation>(params, fs);
     }
 
     /*!
@@ -372,15 +373,16 @@ public:
     {
         using Evaluation = std::remove_reference_t<decltype(values[0])>;
 
-        values[Traits::wettingPhaseIdx] = krw<FluidState, Evaluation>(params, fs);
-        values[Traits::nonWettingPhaseIdx] = krn<FluidState, Evaluation>(params, fs);
+        values[Traits::wettingPhaseIdx] = krw<Evaluation>(params, fs);
+        values[Traits::nonWettingPhaseIdx] = krn<Evaluation>(params, fs);
     }
 
     /*!
      * \brief Returns the capillary pressure dependend on
      *        the phase saturations.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& params, const FluidState& fs)
     {
         const Evaluation& sw =
@@ -427,7 +429,8 @@ public:
      * \brief Calculate the wetting phase saturations depending on
      *        the phase pressures.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& /*params*/, const FluidState& /*fs*/)
     { throw std::logic_error("Not implemented: ParkerLenhard::Sw()"); }
 
@@ -439,9 +442,10 @@ public:
      * \brief Calculate the non-wetting phase saturations depending on
      *        the phase pressures.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& params, const FluidState& fs)
-    { return 1 - Sw<FluidState, Evaluation>(params, fs); }
+    { return 1 - Sw<Evaluation>(params, fs); }
 
     template <class Evaluation>
     static Evaluation twoPhaseSatSn(const Params& /*params*/, const Evaluation& /*pc*/)
@@ -451,7 +455,8 @@ public:
      * \brief The relative permeability for the wetting phase of
      *        the medium.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& params, const FluidState& fs)
     {
         const Evaluation& sw =
@@ -473,7 +478,8 @@ public:
      * \brief The relative permeability for the non-wetting phase
      *        of the params.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& params, const FluidState& fs)
     {
         const Evaluation& sw =

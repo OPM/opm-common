@@ -1363,6 +1363,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/checkFluidSystem.hpp
   opm/material/common/ConditionalStorage.hpp
   opm/material/common/EnsureFinalized.hpp
+  opm/material/common/EvalOrValueType.hpp
   opm/material/common/FastSmallVector.hpp
   opm/material/common/GpuTableHelpers.hpp
   opm/material/common/HasMemberGeneratorMacros.hpp
