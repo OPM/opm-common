@@ -315,7 +315,9 @@ private:
     /*!
      * \brief sum_i w_i ln(phi_i) of the composition w of phase phaseIdx on the
      *        cubic root of that phase (smallest root for oil, largest for
-     *        gas), in the closed form documented at phaseResidualEnthalpy.
+     *        gas), in the closed form documented at phaseResidualEnthalpy,
+     *        or summed from the fugacity coefficients of the
+     *        cubic-plus-association equation.
      *
      * Generic in the fluid state's value type: the derivatives of an AD state
      * are carried through.
@@ -329,6 +331,19 @@ private:
 
         ParamCache paramCache(fluidState.eosRegionIndex());
         paramCache.updatePhase(fluidState, phaseIdx);
+
+        // The cubic-plus-association equation has no closed form. Its root
+        // has the lower Gibbs energy whatever phaseIdx is.
+        if constexpr (requires { paramCache.eosRegion().cpa(); }) {
+            if (paramCache.eosRegion().cpa() != nullptr) {
+                Eval sumLnPhi = 0.0;
+                for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    sumLnPhi += fluidState.moleFraction(phaseIdx, compIdx)
+                              * paramCache.lnFugacityCoefficient(phaseIdx, compIdx);
+                }
+                return sumLnPhi;
+            }
+        }
 
         const Eval& T = fluidState.temperature(phaseIdx);
         const Eval& p = fluidState.pressure(phaseIdx);

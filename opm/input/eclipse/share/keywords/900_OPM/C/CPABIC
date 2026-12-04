@@ -1,0 +1,23 @@
+{
+  "name": "CPABIC",
+  "description": "Temperature-dependent binary interaction coefficient sum_m K_m Tr^m of a pair of CPA components, with Tr the temperature over the critical temperature of COMPONENT1. It replaces the BIC value of the pair in every reservoir EOS region.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT1",
+      "value_type": "STRING"
+    },
+    {
+      "name": "COMPONENT2",
+      "value_type": "STRING"
+    },
+    {
+      "name": "COEFFICIENTS",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "1"
+    }
+  ]
+}

@@ -45,12 +45,19 @@ public:
         return 0.4274802;
     }
 
+    //! The slope \f$m\f$ of \f$\sqrt{\alpha} = 1 + m (1 - \sqrt{T_r})\f$
+    //! for an acentric factor.
+    static Scalar alphaSlope(Scalar omega)
+    {
+        return 0.48 + omega * (1.574 + omega * (-0.176));
+    }
+
     static Scalar calcOmegaA(Scalar temperature, const typename FluidSystem::EosRegion& eosRegion,
                              unsigned compIdx)
     {
         Scalar Tr = temperature / eosRegion.criticalTemperature(compIdx);
         Scalar omega = eosRegion.acentricFactor(compIdx);
-        Scalar f_omega = 0.48 + omega * (1.574 + omega * (-0.176));
+        Scalar f_omega = alphaSlope(omega);
         Valgrind::CheckDefined(f_omega);
 
         Scalar tmp = 1 + f_omega*(1 - sqrt(Tr));

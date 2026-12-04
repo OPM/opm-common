@@ -34,6 +34,9 @@
 
 #include <opm/material/Constants.hpp>
 #include <opm/material/eos/CubicEOS.hpp>
+#include <opm/material/eos/CubicPlusAssociation.hpp>
+#include <opm/material/eos/PRParams.hpp>
+#include <opm/material/eos/SRKParams.hpp>
 #include <opm/material/fluidsystems/blackoilpvt/WaterPvtMultiplexer.hpp>
 #include <opm/material/fluidsystems/BaseFluidSystem.hpp>
 #include <opm/material/fluidsystems/PTFlashParameterCache.hpp> // TODO: this is something else need to check
@@ -47,6 +50,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -209,6 +213,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         using ParameterCache = Opm::PTFlashParameterCache<ValueType, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>>;
         using ViscosityModel = Opm::ViscosityModels<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>>;
         using CubicEOS = Opm::CubicEOS<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>>;
+        using CPA = CubicPlusAssociation<Scalar, NumComp>;
         using WaterPvt = WaterPvtMultiplexer<Scalar>;
         using EOSType = CompositionalConfig::EOSType;
 
@@ -333,6 +338,9 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 eos_region.components = std::move(params.components);
                 eos_region.interaction_coefficients = std::move(params.interaction_coefficients);
                 eos_region.eos_type = comp_config.eosType(region);
+                if (const auto& cpa_props = comp_config.cpaProps()) {
+                    eos_region.cpa_eos = makeCpa_(*cpa_props, eos_region);
+                }
             }
 
             FluidSystem::init();
@@ -455,6 +463,13 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 return interaction_coefficients[index];
             }
 
+            /*!
+             * \brief The cubic-plus-association equation of state of the
+             *        region, or nullptr when the region uses its cubic alone.
+             */
+            const CPA* cpa() const
+            { return cpa_eos ? &*cpa_eos : nullptr; }
+
         private:
             friend GenericOilGasWaterFluidSystem;
 
@@ -468,6 +483,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             std::vector<ComponentParam> components;
             std::vector<Scalar> interaction_coefficients;
             EOSType eos_type = EOSType::PR;
+            std::optional<CPA> cpa_eos;
         };
 
         /*!
@@ -503,6 +519,23 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                                        "initialised from a deck cannot be changed.");
             }
             eos_regions_.front().eos_type = type;
+        }
+
+        /*!
+         * \brief Use the cubic-plus-association equation of state in a fluid
+         *        system set up without a deck.
+         *
+         * The components added with addComponent() still give the starting
+         * estimates and the phase labels of the flash.
+         */
+        static void setCpa(const CPA& eos)
+        {
+            if (eos_type_from_deck_) {
+                throw std::logic_error("The equation of state of a fluid system "
+                                       "initialised from a deck cannot be changed.");
+            }
+            eos.checkSiteFractionSolver();
+            eos_regions_.front().cpa_eos = eos;
         }
 
         //! \copydoc BaseFluidSystem::molarMass
@@ -620,6 +653,15 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             assert(phaseIdx < numPhases);
             assert(compIdx < numComponents);
 
+            if (paramCache.eosRegion().cpa() != nullptr) {
+                const auto phi = exp(paramCache.lnFugacityCoefficient(phaseIdx, compIdx));
+                if constexpr (std::is_floating_point_v<ParamCacheEval>) {
+                    return LhsEval(phi);
+                } else {
+                    return decay<LhsEval>(phi);
+                }
+            }
+
             const auto fugCoeff =
                 CubicEOS::computeFugacityCoefficient(fluidState, paramCache, phaseIdx, compIdx);
             const auto translation =
@@ -734,6 +776,101 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
     private:
         static bool isConsistent() {
             return eos_regions_.front().components.size() == NumComp;
+        }
+
+        // The cubic part takes the critical properties, OMEGAA, OMEGAB, the
+        // acentric factor and BIC as the cubic alone does, unless CPACOMP and
+        // CPABIC replace them.
+        static CPA makeCpa_(const CompositionalConfig::CPAProps& props, const EosRegion& region)
+        {
+            using CPAProps = CompositionalConfig::CPAProps;
+            using PR = PRParams<Scalar, GenericOilGasWaterFluidSystem>;
+            using SRK = SRKParams<Scalar, GenericOilGasWaterFluidSystem>;
+            constexpr Scalar R = Constants<Scalar>::R;
+
+            const bool srk = region.eos_type == EOSType::SRK;
+            const Scalar omega_a = srk ? SRK::omegaA() : PR::omegaA();
+            const Scalar omega_b = srk ? SRK::calcOmegaB() : PR::calcOmegaB();
+
+            CPA eos;
+            eos.setCubic(srk ? CPA::Cubic::SRK : CPA::Cubic::PR);
+            eos.setSiteFractionSolver(props.site_fractions == CPAProps::SiteFractions::Explicit
+                                          ? CPA::SiteFractionSolver::ExplicitSolvation
+                                          : CPA::SiteFractionSolver::Exact);
+
+            const auto& components = region.components;
+            for (int i = 0; i < numComponents; ++i) {
+                const auto& c = components[i];
+                const Scalar RTc = R * c.critic_temp;
+                eos.setComponent(i, {
+                    .criticalTemperature = c.critic_temp,
+                    .a0 = c.omega_a.value_or(omega_a) * RTc * RTc / c.critic_pres,
+                    .c1 = srk ? SRK::alphaSlope(c.acentric_factor)
+                              : PR::alphaSlope(c.acentric_factor,
+                                               region.eos_type == EOSType::PRCORR),
+                    .b = c.omega_b.value_or(omega_b) * RTc / c.critic_pres,
+                });
+                const auto& bic = region.interaction_coefficients;
+                for (int j = 0; j < i && !bic.empty(); ++j) {
+                    eos.setBinaryInteraction(i, j, bic[i * (i - 1) / 2 + j]);
+                }
+            }
+
+            const auto polynomial = [&components](const std::size_t first,
+                                                  const std::vector<double>& coefficients) {
+                return typename CPA::TemperaturePolynomial {
+                    components[first].critic_temp,
+                    std::vector<Scalar>(coefficients.begin(), coefficients.end())};
+            };
+
+            for (const auto& c : props.components) {
+                auto params = eos.component(c.index);
+                params.a0 = c.a0.value_or(params.a0);
+                params.b = c.b.value_or(params.b);
+                params.c1 = c.c1.value_or(params.c1);
+                eos.setComponent(c.index, params);
+                if (c.energy > 0.0) {
+                    eos.setAssociation(c.index, c.energy, c.volume);
+                }
+                if (c.positive_sites > 0) {
+                    eos.addSites(c.index, c.positive_sites, CPA::SiteType::Positive);
+                }
+                if (c.negative_sites > 0) {
+                    eos.addSites(c.index, c.negative_sites, CPA::SiteType::Negative);
+                }
+                if (c.bipolar_sites > 0) {
+                    eos.addSites(c.index, c.bipolar_sites, CPA::SiteType::Bipolar);
+                }
+            }
+
+            const auto self_associates = [&props](const std::size_t index) {
+                return std::ranges::any_of(props.components, [index](const auto& c)
+                                           { return c.index == index && c.energy > 0.0; });
+            };
+            for (const auto& cross : props.cross) {
+                using Rule = typename CPA::CrossAssociation::Rule;
+                typename CPA::CrossAssociation rule;
+                switch (cross.rule) {
+                case CPAProps::CrossRule::CR1: rule.rule = Rule::CR1; break;
+                case CPAProps::CrossRule::Elliott: rule.rule = Rule::Elliott; break;
+                case CPAProps::CrossRule::None: rule.rule = Rule::None; break;
+                case CPAProps::CrossRule::Solvation:
+                    rule.rule = Rule::ScaledSelf;
+                    rule.reference = self_associates(cross.pair.first) ? cross.pair.first
+                                                                        : cross.pair.second;
+                    rule.factor = polynomial(cross.pair.first, cross.pair.coefficients);
+                    break;
+                }
+                eos.setCrossAssociation(cross.pair.first, cross.pair.second, rule);
+            }
+
+            for (const auto& bic : props.interaction_coefficients) {
+                eos.setBinaryInteraction(bic.first, bic.second,
+                                         polynomial(bic.first, bic.coefficients));
+            }
+
+            eos.checkSiteFractionSolver();
+            return eos;
         }
 
         // Every reservoir EOS region; a fluid system set up without a deck has one.
