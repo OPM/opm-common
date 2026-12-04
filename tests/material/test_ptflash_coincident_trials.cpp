@@ -34,6 +34,10 @@
  * trials, the vapour-like and the liquid-like one, reach the same C10-rich
  * stationary point, so the ratios vapour trial over liquid trial are all one
  * and give the split no direction.
+ *
+ * A feed of one component has no direction either: both trials are the feed
+ * itself. It is single phase, on the root of its cubic with the lower Gibbs
+ * energy.
  */
 #include "config.h"
 
@@ -119,6 +123,41 @@ BOOST_AUTO_TEST_CASE(CoincidentStabilityTrialsSplit)
             BOOST_CHECK_SMALL(fs.moleFraction(FluidSystem::oilPhaseIdx, 2) - 0.2611, 1e-3);
             BOOST_CHECK_SMALL(fs.moleFraction(FluidSystem::gasPhaseIdx, 0) - 0.9336, 1e-3);
             BOOST_CHECK_SMALL(fs.moleFraction(FluidSystem::gasPhaseIdx, 2) - 0.0147, 1e-3);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(PureFeedIsSinglePhase)
+{
+    using ScalarFluidState = Opm::CompositionalFluidState<Scalar, FluidSystem>;
+    using Flash = Opm::PTFlash<Scalar, FluidSystem>;
+    // Pure CO2 below and above its saturation pressure (about 40 bar at
+    // 278.15 K and 51 bar at 288.15 K for these parameters).
+    struct State { Scalar pressure; Scalar temperature; Scalar L; };
+    for (const auto& state : {State{35e5, 278.15, 0.0}, State{45e5, 288.15, 0.0}, State{100e5, 278.15, 1.0}}) {
+        for (const auto method : {Opm::PTFlashMethod::Ssi, Opm::PTFlashMethod::SsiNewton}) {
+            BOOST_TEST_CONTEXT(Opm::ptFlashMethodToString(method) << " at " << state.pressure
+                               << " Pa and " << state.temperature << " K")
+            {
+                ScalarFluidState fs;
+                fs.setPressure(FluidSystem::oilPhaseIdx, state.pressure);
+                fs.setPressure(FluidSystem::gasPhaseIdx, state.pressure);
+                fs.setTemperature(state.temperature);
+                fs.setMoleFraction(0, 1.0);
+                fs.setMoleFraction(1, 0.0);
+                fs.setMoleFraction(2, 0.0);
+                for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                    fs.setKvalue(compIdx, fs.wilsonK_(compIdx));
+                }
+                fs.setLvalue(-1.0);
+
+                bool single = false;
+                BOOST_CHECK_NO_THROW(single = Flash::flash_solve_scalar(fs, method, 1e-8));
+                BOOST_CHECK(single);
+                BOOST_CHECK_EQUAL(fs.L(), state.L);
+                BOOST_CHECK_EQUAL(fs.moleFraction(FluidSystem::oilPhaseIdx, 0), 1.0);
+                BOOST_CHECK_EQUAL(fs.moleFraction(FluidSystem::gasPhaseIdx, 0), 1.0);
+            }
         }
     }
 }

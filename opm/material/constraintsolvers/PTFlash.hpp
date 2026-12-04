@@ -252,10 +252,18 @@ protected:
             z_scalar[compIdx] = fluid_state.moleFraction(compIdx);
         }
 
+        // A feed of one component cannot split away from its saturation
+        // pressure. Both stability trials are the feed itself, and where the
+        // cubic has three roots they would find it unstable with ratios of one.
+        const bool is_pure_feed
+            = std::count_if(z_scalar.begin(), z_scalar.end(), [](const Scalar mole_fraction) { return mole_fraction > 0; }) == 1;
         // Here, a cold start means there is no usable previous two-phase split
         // (L is outside (0, 1)); a warm start reuses previous K and L values.
         const bool is_cold_start = L_scalar <= 0 || L_scalar >= 1;
-        if (is_cold_start) {
+        if (is_pure_feed) {
+            is_single_phase = true;
+        }
+        else if (is_cold_start) {
             if (verbosity >= 1) {
                 OpmLog::debug("Perform stability test (L <= 0 or L >= 1)!");
             }
@@ -372,7 +380,10 @@ protected:
                 fluid_state.setMoleFraction(gasPhaseIdx, compIdx, z_scalar[compIdx]);
                 fluid_state.setMoleFraction(oilPhaseIdx, compIdx, z_scalar[compIdx]);
             }
-            if (!is_negative_flash) {
+            if (is_pure_feed) {
+                L_scalar = pure_feed_label_(fluid_state, z_scalar, verbosity);
+            }
+            else if (!is_negative_flash) {
                 // Cell is one-phase. Use Li's phase labeling method to see if it's liquid or vapor
                 L_scalar = li_single_phase_label_(fluid_state, z_scalar, verbosity);
             }
@@ -501,6 +512,40 @@ protected:
             }
         }
 
+        return L;
+    }
+
+    /*!
+     * \brief The label of a feed of one component: the root of the cubic with
+     *        the lower Gibbs energy, which for one component is the root with
+     *        the lower fugacity coefficient. With one root, Li's label.
+     *
+     * \p fluid_state holds the feed as the composition of both phases.
+     */
+    template <class Vector, class FlashFluidState>
+    static typename Vector::field_type pure_feed_label_(const FlashFluidState& fluid_state, const Vector& z, int verbosity)
+    {
+        unsigned present_idx = 0;
+        while (!(z[present_idx] > 0)) {
+            ++present_idx;
+        }
+        using ParamCache = typename FluidSystem::template ParameterCache<typename FlashFluidState::ValueType>;
+        ParamCache param_cache(fluid_state.eosRegionIndex());
+        param_cache.updatePhase(fluid_state, oilPhaseIdx);
+        param_cache.updatePhase(fluid_state, gasPhaseIdx);
+        const Scalar liquid_coefficient = Opm::getValue(
+            FluidSystem::fugacityCoefficient(fluid_state, param_cache, oilPhaseIdx, present_idx));
+        const Scalar vapour_coefficient = Opm::getValue(
+            FluidSystem::fugacityCoefficient(fluid_state, param_cache, gasPhaseIdx, present_idx));
+        if (liquid_coefficient == vapour_coefficient) {
+            return li_single_phase_label_(fluid_state, z, verbosity);
+        }
+        const typename Vector::field_type L = liquid_coefficient < vapour_coefficient ? 1.0 : 0.0;
+        if (verbosity >= 1) {
+            OpmLog::debug(fmt::format("The feed is one component: single phase on the root with the "
+                                      "lower fugacity coefficient (L = {}, liquid {}, vapour {})",
+                                      L, liquid_coefficient, vapour_coefficient));
+        }
         return L;
     }
 
