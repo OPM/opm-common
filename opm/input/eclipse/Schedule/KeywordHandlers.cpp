@@ -38,11 +38,13 @@
 #include <opm/input/eclipse/Deck/DeckItem.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
 #include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/F.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/N.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/P.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/S.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/T.hpp>
 
 #include "GasLiftOptKeywordHandlers.hpp"
@@ -64,6 +66,7 @@
 
 #include <fmt/format.h>
 
+#include <array>
 #include <exception>
 #include <stdexcept>
 #include <string>
@@ -119,8 +122,31 @@ void handleBCTracer(HandlerContext& handlerContext)
 
 void handleSource(HandlerContext& handlerContext)
 {
+    using SourceKey = ParserKeywords::SOURCE;
+    // The component names are checked by the simulator, which knows which ones the run has. The cells are checked here: a
+    // source in a cell that is not in the grid is an input error, and one in an inactive cell is never applied.
+    const auto* grid = handlerContext.grid.get_grid();
     auto new_source = handlerContext.state().source.get();
     for (const auto& record : handlerContext.keyword) {
+        if (grid != nullptr) {
+            const std::array<int, 3> ijk {record.getItem<SourceKey::I>().get<int>(0),
+                                          record.getItem<SourceKey::J>().get<int>(0),
+                                          record.getItem<SourceKey::K>().get<int>(0)};
+            const auto dims = grid->getNXYZ();
+            for (std::size_t d = 0; d < 3; ++d) {
+                if (ijk[d] < 1 || ijk[d] > dims[d]) {
+                    throw OpmInputError(fmt::format("SOURCE: the cell ({}, {}, {}) is outside the grid of {} x {} x {} cells",
+                                                    ijk[0], ijk[1], ijk[2], dims[0], dims[1], dims[2]),
+                                        handlerContext.keyword.location());
+                }
+            }
+            if (!grid->cellActive(ijk[0] - 1, ijk[1] - 1, ijk[2] - 1)) {
+                const auto msg_fmt = fmt::format("SOURCE: the cell ({}, {}, {}) is inactive, the source is not used\n"
+                                                 "In {{file}} line {{line}}",
+                                                 ijk[0], ijk[1], ijk[2]);
+                OpmLog::warning(OpmInputError::format(msg_fmt, handlerContext.keyword.location()));
+            }
+        }
         new_source.updateSource(record);
     }
     handlerContext.state().source.update(std::move(new_source));
