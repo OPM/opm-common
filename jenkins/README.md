@@ -44,6 +44,13 @@ The wheels are archived.
 The optional arguments of `opmModule()` are described in
 `jenkins/vars/opmModule.groovy`.
 
+Pull requests of opm-tests are tested by building opm-simulators with them.
+The `jenkins/Jenkinsfile` of opm-tests uses `opmModule(buildModule:
+'opm-simulators')`, which checks out opm-simulators instead of opm-tests,
+at master or at the pull request given by `opm-simulators=<number>` in the
+comment, and adds `opm-tests=<pull request>` to the comment.
+`update_data` opens the reference data pull request for opm-tests.
+
 ## Jenkins setup
 
 Required plugins: Pipeline, GitHub Branch Source, GitHub PR Comment Build,
