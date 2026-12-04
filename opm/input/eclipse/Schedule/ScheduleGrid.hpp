@@ -23,6 +23,7 @@
 
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -35,6 +36,7 @@ class FieldPropsManager;
 class Runspec;
 class NumericalAquifers;
 struct NumericalAquiferCell;
+class TrajectoryGrid;
 
 } // namespace Opm
 
@@ -181,6 +183,13 @@ public:
     /// trajectories.  Computed on first use and cached for this grid.
     double get_trajectory_length_threshold() const;
 
+    /// Retrieve grid that well trajectories are intersected with.
+    ///
+    /// Usable only if the ScheduleGrid was created with a reference to a
+    /// grid object.  Created on first use and kept, so that the search
+    /// structures for its cells are built only once.
+    const TrajectoryGrid& get_trajectory_grid() const;
+
     /// Translate LGR name into a numeric grid index.
     ///
     /// Will throw an exception if the name identifies an unknown LGR.
@@ -203,6 +212,10 @@ private:
 
     /// Grid-dependent trajectory intersection tolerance.  Computed lazily.
     mutable std::optional<double> trajectory_length_threshold{};
+
+    /// Grid that well trajectories are intersected with.  Created on
+    /// first use.
+    mutable std::shared_ptr<const TrajectoryGrid> trajectory_grid{};
 
     /// Property container.
     const FieldPropsManager* fp{nullptr};

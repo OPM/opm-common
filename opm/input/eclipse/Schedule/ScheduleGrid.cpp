@@ -26,12 +26,14 @@
 #include <opm/input/eclipse/EclipseState/Runspec.hpp>
 
 #include <opm/input/eclipse/Schedule/CompletedCells.hpp>
+#include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
 
 #include <algorithm>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -164,6 +166,21 @@ double Opm::ScheduleGrid::get_trajectory_length_threshold() const
 
     this->trajectory_length_threshold = tolerance;
     return tolerance;
+}
+
+const Opm::TrajectoryGrid& Opm::ScheduleGrid::get_trajectory_grid() const
+{
+    if (this->trajectory_grid == nullptr) {
+        if (this->grid == nullptr) {
+            throw std::logic_error {
+                "Well trajectories cannot be intersected without a grid"
+            };
+        }
+
+        this->trajectory_grid = std::make_shared<TrajectoryGrid>(*this->grid);
+    }
+
+    return *this->trajectory_grid;
 }
 
 std::optional<std::string> Opm::ScheduleGrid::get_lgr_label(const int lgr_grid_number) const
