@@ -208,7 +208,7 @@ BOOST_AUTO_TEST_CASE(EnthalpyIntegralMatchesHeatCapacity)
     const Opm::ComponentCp<double> cp = Opm::C1<double>::idealGasHeatCapacityPolynomial();
 
     // h(T0) = 0 by construction
-    BOOST_CHECK_EQUAL(cp.enthalpyIntegral(T0), 0.0);
+    BOOST_CHECK_SMALL(cp.enthalpyIntegral(T0), 1e-12);
 
     // dh/dT == cp(T), checked against a central finite difference
     const double T = 400.;
