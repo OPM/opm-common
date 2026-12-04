@@ -1537,6 +1537,26 @@ namespace {
         update("GCT",  xgrp[VI::XGroup::index::GasConsumptionTotal]);
         update("GIMT", xgrp[VI::XGroup::index::GasImportTotal]);
 
+        if (group == "FIELD") {
+            // The restart file has no item for the cumulative gas sales
+            // volume, but at the field level it is fully determined by the
+            // other gas cumulatives: FGST = FGPT - FGIT + FGIMT - FGCT.
+            //
+            // Not restored for other groups, because the summary evaluation
+            // of GGST applies the group's own efficiency factor once more to
+            // the production and injection terms, which GGPT and GGIT stored
+            // in XGRP do not have, and evaluates the production term without
+            // the cumulative satellite flag of GGPT.
+            const auto gasSalesTotal =
+                xgrp[VI::XGroup::index::GasPrTotal]
+                - xgrp[VI::XGroup::index::GasInjTotal]
+                + xgrp[VI::XGroup::index::GasImportTotal]
+                - xgrp[VI::XGroup::index::GasConsumptionTotal];
+
+            update("GST", gasSalesTotal);
+            update("SGT", gasSalesTotal);
+        }
+
         if (isTemp || !tracer_config.empty()) {
             assign_group_tracer_cumulatives(group, groupID,
                                             isTemp,

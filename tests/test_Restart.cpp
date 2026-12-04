@@ -401,6 +401,8 @@ Opm::SummaryState sim_state(const Opm::Schedule& sched)
     state.update("FGPTH",    78901.23);
     state.update("FWITH",    89012.34);
     state.update("FGITH",    90123.45);
+    state.update("FGCT" ,     2345.67);
+    state.update("FGIMT",     3456.78);
     state.update("FGVIR",     1234.56);
     state.update("FWVIR",    12345.67);
 
@@ -1180,6 +1182,27 @@ BOOST_AUTO_TEST_CASE(Restore_Cumulatives)
     BOOST_CHECK_CLOSE(rstSumState.get("FLPTH"), 56789.01 + 67890.12, 1.0e-10);
     BOOST_CHECK_CLOSE(rstSumState.get("FWITH"), 89012.34, 1.0e-10);
     BOOST_CHECK_CLOSE(rstSumState.get("FGITH"), 90123.45, 1.0e-10);
+
+    // Field gas consumption and import totals are stored in the restart
+    // file.  The field gas sales total is not stored, but is derived from
+    // them and the gas production and injection totals.
+    BOOST_CHECK(rstSumState.has("FGCT"));
+    BOOST_CHECK(rstSumState.has("FGIMT"));
+    BOOST_CHECK(rstSumState.has("FGST"));
+    BOOST_CHECK(rstSumState.has("FSGT"));
+
+    BOOST_CHECK_CLOSE(rstSumState.get("FGCT"),  2345.67, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get("FGIMT"), 3456.78, 1.0e-10);
+
+    const auto expectFGST = 13000.0 - 271828.1 + 3456.78 - 2345.67;
+    BOOST_CHECK_CLOSE(rstSumState.get("FGST"), expectFGST, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get("FSGT"), expectFGST, 1.0e-10);
+
+    // The group level gas sales total is evaluated with an extra group
+    // efficiency factor and is therefore not derived from the other group
+    // totals.
+    BOOST_CHECK(! rstSumState.has_group_var("OP", "GGST"));
+    BOOST_CHECK(! rstSumState.has_group_var("OP", "GSGT"));
 }
 
 namespace {

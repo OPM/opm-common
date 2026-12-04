@@ -180,6 +180,12 @@ GEFAC
     G_4 0.03 /
 /
 
+-- Gas consumption and import, for the field totals FGCT and FGIMT that a
+-- restart file needs even when the SUMMARY section does not list them.
+GCONSUMP
+    G_1 1.5 2.5 /
+/
+
 WCONPROD
     W_1 'OPEN' ORAT 10.1 /
     W_2 'OPEN' ORAT 10.1 /

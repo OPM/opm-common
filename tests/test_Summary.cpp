@@ -5740,6 +5740,25 @@ BOOST_AUTO_TEST_CASE(Field_Vectors_Correct)
                       (10.1 + (efac_G * 20.1)), 1.0e-10);
 }
 
+// --------------------------------------------------------------------
+
+BOOST_AUTO_TEST_CASE(Field_Gas_Consumption_Import_Totals)
+{
+    // The SUMMARY section of SUMMARY_EFF_FAC.DATA lists neither FGCT nor
+    // FGIMT, but the restart file needs both to restore FGST.
+    const auto rstrt = calculateRestartVectorsEffFac();
+
+    BOOST_REQUIRE_MESSAGE(rstrt.has("FGCT"),
+                          "FGCT must be evaluated for the restart file");
+    BOOST_REQUIRE_MESSAGE(rstrt.has("FGIMT"),
+                          "FGIMT must be evaluated for the restart file");
+
+    // GCONSUMP: G_1 consumes 1.5 and imports 2.5 (efficiency factor 1),
+    // over two days.
+    BOOST_CHECK_CLOSE(rstrt.get("FGCT"),  2 * 1.0 * 1.5, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstrt.get("FGIMT"), 2 * 1.0 * 2.5, 1.0e-10);
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Restart_EffFac
 
 // ####################################################################
