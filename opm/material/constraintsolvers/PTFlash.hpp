@@ -1193,9 +1193,12 @@ protected:
         const Eval& liquid_fraction = fluid_state.L();
         jacobian = 0.;
         residual = 0.;
-        // Fugacities are of the order of the pressure, so their rows are
-        // scaled by it: an absolute tolerance on raw differences sits at the
-        // round-off floor of the EoS at reservoir pressure.
+        // Each fugacity row is scaled by the larger fugacity of its
+        // component, so the tolerance bounds the relative fugacity
+        // difference, as in successive substitution. Rows scaled by the
+        // pressure accept large relative differences where the fugacity
+        // coefficients are far below one, as in a cold heavy liquid. A
+        // component with no fugacity in either phase keeps the pressure.
         const double pref = Opm::getValue(fluid_state.pressure(oilPhaseIdx));
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             {
@@ -1210,9 +1213,13 @@ protected:
             }
 
             {
-                // (f_liquid - f_vapor) / p = 0
+                // (f_liquid - f_vapor) / max(|f_liquid|, |f_vapor|) = 0
+                const double fugacity_scale
+                    = std::max(std::abs(Opm::getValue(fluid_state.fugacity(oilPhaseIdx, compIdx))),
+                               std::abs(Opm::getValue(fluid_state.fugacity(gasPhaseIdx, compIdx))));
                 const auto fugacity_difference = (fluid_state.fugacity(oilPhaseIdx, compIdx)
-                    - fluid_state.fugacity(gasPhaseIdx, compIdx)) / pref;
+                    - fluid_state.fugacity(gasPhaseIdx, compIdx))
+                    / (fugacity_scale > 0 ? fugacity_scale : pref);
                 residual[compIdx + numComponents] = Opm::getValue(fugacity_difference);
                 for (unsigned unknown_idx = 0; unknown_idx < num_unknowns; ++unknown_idx) {
                     jacobian[compIdx + numComponents][unknown_idx]
