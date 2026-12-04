@@ -12,6 +12,12 @@
 //
 // Arguments (all optional):
 //   module         - name of the module (default: the repository name)
+//   buildModule    - build this OPM module instead of the job's repository,
+//                    e.g. 'opm-simulators' for opm-tests. It is checked out
+//                    at master, or at the pull request given by
+//                    '<buildModule>=<number>' in the comment, and a pull
+//                    request of the job's repository is passed on as
+//                    '<repository>=<number>'
 //   image          - docker image to build in (default: env.OPM_CI_DOCKER)
 //   dockerArgs     - additional docker run arguments, e.g. volumes
 //   hostScripts    - directory with the wheels scripts on the builder
@@ -31,7 +37,10 @@
 //                    the authors of the changes and Jenkins' default
 //                    recipients (default ['master'], requires email-ext)
 def call(Map args = [:]) {
-  Map opts = [module: args.module ?: repositoryName(),
+  String repository = repositoryName()
+  Map opts = [module: args.buildModule ?: args.module ?: repository,
+              repository: repository,
+              buildModule: args.buildModule,
               image: args.image ?: env.OPM_CI_DOCKER,
               dockerArgs: args.dockerArgs ?: '--shm-size=2048m --cap-add=SYS_PTRACE ' +
                                               '-v /var/lib/jenkins/.ccache-docker:/ccache ' +
@@ -65,6 +74,17 @@ def buildAll(Map args, Map opts, String label) {
     comment = args.branchTriggers[env.BRANCH_NAME]
     echo "Using trigger for branch ${env.BRANCH_NAME}: ${comment}"
   }
+  if (opts.buildModule) {
+    // The revision of the module comes from the comment, the pull request
+    // of the job's repository is passed on to the module's build
+    Map revision = moduleRevision(comment, opts.buildModule)
+    opts.sha1 = revision.sha1
+    comment = revision.comment
+    if (env.CHANGE_ID)
+      comment += " ${opts.repository}=${env.CHANGE_ID}"
+    echo "Building ${opts.buildModule} ${opts.sha1}"
+  } else
+    opts.sha1 = env.CHANGE_ID ? "pull/${env.CHANGE_ID}/merge" : env.BRANCH_NAME
   boolean downstreams = args.containsKey('downstreams') ? args.downstreams : true
   comment = addDownstreams(comment, downstreams)
 
@@ -121,8 +141,7 @@ def buildConfig(String name, String comment, Map opts) {
   boolean failed = false
   try {
     deleteDir()
-    checkout scm
-    String sha1 = env.CHANGE_ID ? "pull/${env.CHANGE_ID}/merge" : env.BRANCH_NAME
+    checkoutModule(opts)
 
     // Select the toolchain and build type belonging to this configuration.
     // This runs in the container, replacing its entry point. The name is
@@ -146,7 +165,7 @@ echo "Configuration $OPM_CONFIGURATION not found in $TOOLCHAIN_DIR/build-configu
 exit 1
 '''
 
-    withEnv(["sha1=${sha1}",
+    withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment}",
              "OPM_CONFIGURATION=${name}",
              "OPM_IMAGE=${opts.image}"]) {
@@ -161,7 +180,7 @@ exit 1
       // Steps on the builder which need the default configuration
       if (name == 'default' && opts.updateData)
         sh "rm -f deps/${opts.module} && ln -sf \"\$WORKSPACE\" deps/${opts.module} && " +
-           "deps/opm-common/jenkins/open-data-update-pr.sh ${opts.module}"
+           "deps/opm-common/jenkins/open-data-update-pr.sh ${opts.repository}"
     }
   } catch (err) {
     failed = true
@@ -206,8 +225,7 @@ def buildWheels(String comment, Map opts) {
 
   try {
     deleteDir()
-    checkout scm
-    String sha1 = env.CHANGE_ID ? "pull/${env.CHANGE_ID}/merge" : env.BRANCH_NAME
+    checkoutModule(opts)
 
     // Clone the dependencies in the image like a build does, by running the
     // module's build script up to and including the clone
@@ -216,7 +234,7 @@ exec bash -c "$(sed '/^clone_repositories/q' /build/jenkins/build.sh)" /build/je
 '''
 
     // The wheels are tested with opm-simulators, also for opm-common
-    withEnv(["sha1=${sha1}",
+    withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment} with downstreams",
              "OPM_IMAGE=${opts.image}"]) {
       sh "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
@@ -240,6 +258,21 @@ exec bash -c "$(sed '/^clone_repositories/q' /build/jenkins/build.sh)" /build/je
   } finally {
     if (!opts.keepWorkspace)
       deleteDir()
+  }
+}
+
+
+// Checks out the job's repository, or the module to build instead of it
+def checkoutModule(Map opts) {
+  if (!opts.buildModule) {
+    checkout scm
+    return
+  }
+  withEnv(["OPM_MODULE=${opts.buildModule}", "OPM_REVISION=${opts.sha1}"]) {
+    sh '''git init -q .
+git fetch --depth 1 "https://github.com/OPM/$OPM_MODULE" "$OPM_REVISION"
+git checkout -q FETCH_HEAD
+git log -1 --oneline'''
   }
 }
 
@@ -310,6 +343,18 @@ String commentForConfig(String comment, String name) {
   if (name == 'default')
     return comment
   return comment.replaceAll(/(?i)update_data/, '').replaceAll(/(?i) run /, ' ')
+}
+
+
+// The revision of a module given as '<module>=<pull request>' in the
+// comment, and the comment without it
+@NonCPS
+Map moduleRevision(String comment, String module) {
+  def match = comment =~ /(^|\s)${module}=([0-9]+)/
+  if (!match.find())
+    return [sha1: 'master', comment: comment]
+  return [sha1: "pull/${match.group(2)}/merge",
+          comment: comment.replaceFirst(/(^|\s)${module}=[0-9]+/, ' ')]
 }
 
 
