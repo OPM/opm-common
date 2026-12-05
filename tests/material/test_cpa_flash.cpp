@@ -58,6 +58,7 @@
 #include <cmath>
 #include <map>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -1103,4 +1104,243 @@ BOOST_AUTO_TEST_CASE(PermittivityInFloat)
     const Scalar reference = permittivity(Scalar {});
     BOOST_CHECK_GT(reference, 50.0);
     BOOST_CHECK_CLOSE(permittivity(float {}), reference, 1e-3);
+}
+
+namespace
+{
+
+// The multisalt eCPA of J. Moortgat, F.M. Coelho and A. Firoozabadi, Energy
+// Fuels 40 (2026) 23472, for water, CH4, CO2, Na+, Cl- and Ca2+: SRK-CPA with
+// Huron-Vidal energies for the pairs with ions, ion-ion pairs at zero energy,
+// CO2 with two positive and two negative sites that solvate in water, and the
+// g-factor of water from its bonds. The parameters are those of the software of
+// the same authors, eCPA Flash v1.1.0 (doi:10.5281/zenodo.22212018),
+// multisalt/fortran/params/paperII_III.par, with its energies in J/mol over its
+// gas constant of 8.314 J/(mol K) and its polarizabilities over 4 pi eps0.
+using Multisalt = Opm::CubicPlusAssociation<Scalar, 6>;
+
+Multisalt
+multisaltEos()
+{
+    using Polynomial = Multisalt::TemperaturePolynomial;
+    constexpr Scalar R = 8.314;
+    constexpr Scalar Tref = 298.15;
+    constexpr Scalar fourPiEps0 = 4.0 * std::numbers::pi * 8.854e-12;
+    Multisalt eos;
+    eos.setCubic(Multisalt::Cubic::SRK);
+    eos.setComponent(0, {647.29, 0.122765434383, 0.6736, 1.4515e-5});
+    eos.setComponent(1, {190.56, 0.23330123281014198, 0.49795212671359995, 2.9845434940337455e-5});
+    eos.setComponent(2, {304.4, 0.35078960896000005, 0.7602, 2.72e-5});
+    eos.setAssociation(0, 2003.25, 1.004438e-6 / 1.4515e-5);
+    eos.addSites(0, 2, Multisalt::SiteType::Positive);
+    eos.addSites(0, 2, Multisalt::SiteType::Negative);
+    eos.addSites(2, 2, Multisalt::SiteType::Positive);
+    eos.addSites(2, 2, Multisalt::SiteType::Negative);
+    Multisalt::CrossAssociation solvation;
+    solvation.rule = Multisalt::CrossAssociation::Rule::ScaledSelf;
+    solvation.reference = 0;
+    solvation.factor = Polynomial {304.4, {-0.009094, -0.172991, 0.191728}};
+    eos.setCrossAssociation(0, 2, solvation);
+    eos.setBinaryInteraction(0, 1, Polynomial {647.29, {-1.7845, 5.6634, -4.0935}});
+    eos.setBinaryInteraction(0, 2, Polynomial {304.4, {-1.5714, 2.1014, -0.4921}});
+    eos.setBinaryInteraction(1, 2, 0.079734);
+    eos.setDielectric(0, {1.6133e-40 / fourPiEps0, 6.185091e-30, {}});
+    eos.setBondedGFactor(0, {4.0, 0.4466429151002713, -0.08357175116194362});
+    eos.setDielectric(1, {2.6155e-40 / fourPiEps0, 0.0, {}});
+    eos.setDielectric(2, {2.6946e-40 / fourPiEps0, 0.0, {}});
+
+    // Na+, Cl- and Ca2+. The water-ion energy is
+    // Uref + alpha R ((1 - T/Talpha)^2 - (1 - Tref/Talpha)^2), the CH4-ion and
+    // CO2-ion energies A T / Tc + B.
+    const std::array charge {1, -1, 2};
+    const std::array diameter {2.63e-10, 3.571e-10, 2.7499349395317135e-10};
+    const std::array bornRadius {1.54e-10, 1.99e-10, 1.6007056707623875e-10};
+    const std::array a0 {0.1829765582137095, 0.8968309840773377, 1.3648614624925437};
+    const std::array b {2.2936246656351728e-5, 5.741490564867032e-5, 2.6219376623551764e-5};
+    const std::array polarizability {2.221e-40, 3.557e-40, 5.138e-40};
+    const std::array Uref {760.39844, -1830.90908, 974.2937427717754};
+    const std::array Talpha {260.75, 413.07, 492.9};
+    const std::array alpha {1449.01, 1579.19, 376.77};
+    const std::array A2 {16060.77, 1370.72, 2522.69};
+    const std::array B2 {-1585.83, 1510.16, 17458.124121860732};
+    const std::array A3 {5512.23, 8081.74, -2772.7};
+    const std::array B3 {5986.83, -3107.76, 6049.666862771973};
+    for (unsigned k = 0; k < 3; ++k) {
+        const unsigned i = 3 + k;
+        eos.setComponent(i, {Tref, a0[k], 0.0, b[k]});
+        eos.setIon(i, {charge[k], diameter[k], bornRadius[k]});
+        eos.setDielectric(i, {polarizability[k] / fourPiEps0, 0.0, {}});
+        const Scalar s = 1.0 - Tref / Talpha[k];
+        eos.setHuronVidalEnergy(0,
+                                i,
+                                Polynomial {1.0,
+                                            {Uref[k] / R + alpha[k] * (1.0 - s * s),
+                                             -2.0 * alpha[k] / Talpha[k],
+                                             alpha[k] / (Talpha[k] * Talpha[k])}});
+        eos.setHuronVidalEnergy(1, i, Polynomial {190.56, {B2[k] / R, A2[k] / R}});
+        eos.setHuronVidalEnergy(2, i, Polynomial {304.4, {B3[k] / R, A3[k] / R}});
+        for (unsigned j = i + 1; j < 6; ++j) {
+            eos.setHuronVidalEnergy(i, j, Polynomial {1.0, {0.0}});
+        }
+    }
+    return eos;
+}
+
+// The brine of the mole fractions of water, CH4 and CO2 and the molalities of
+// Na+, Cl- and Ca2+ [mol/kg], with the molar mass of water of eCPA Flash.
+std::array<Scalar, 6>
+multisaltBrine(const std::array<Scalar, 3>& x, const Scalar na, const Scalar cl, const Scalar ca)
+{
+    const Scalar water = 0.01801528 * x[0];
+    return {x[0], x[1], x[2], water * na, water * cl, water * ca};
+}
+
+// A split of eCPA Flash v1.1.0 (multisalt/fortran/golden/golden_paperII_III.json):
+// the brine, the vapour, the fugacities [bar], and the compressibility factor
+// and static permittivity of the brine.
+struct MultisaltSplit
+{
+    Scalar T;
+    Scalar p;
+    std::array<Scalar, 6> x;
+    std::array<Scalar, 6> y;
+    std::array<Scalar, 3> fugacities;
+    Scalar Z;
+    Scalar permittivity;
+};
+
+const std::array<MultisaltSplit, 4>&
+multisaltSplits()
+{
+    static const std::array<MultisaltSplit, 4> splits {{
+        {285.15,
+         50e5,
+         multisaltBrine({8.189072487281e-01, 1.349156769374e-04, 3.923715036583e-03}, 6, 6, 0),
+         {2.596885790372e-04, 5.033646219781e-01, 4.963756894428e-01},
+         {1.126260496640e-02, 2.334363120373e+01, 1.884000012274e+01},
+         4.915104999225e-02,
+         4.865739757496e+01},
+        {353.15,
+         400e5,
+         multisaltBrine({8.962208582897e-01, 7.030117079906e-04, 6.202111778749e-03}, 0, 4, 2),
+         {4.852544741064e-03, 5.021917876088e-01, 4.929556676502e-01},
+         {4.969696549741e-01, 1.992699259326e+02, 9.531908625340e+01},
+         2.953915426008e-01,
+         4.573159114902e+01},
+        {473.15,
+         150e5,
+         multisaltBrine({8.973616758431e-01, 7.551934740032e-04, 4.885799573381e-03}, 3, 3, 0),
+         {1.340071291096e-01, 4.408581222191e-01, 4.251347486714e-01},
+         {1.341965705436e+01, 6.996744899841e+01, 5.785358523634e+01},
+         9.229257393134e-02,
+         2.531535472475e+01},
+        {313.15,
+         400e5,
+         multisaltBrine({9.818100659138e-01, 2.437802667411e-03, 1.575213141879e-02}, 0, 0, 0),
+         {1.162930524481e-03, 5.286687836399e-01, 4.701682858356e-01},
+         {9.458234586658e-02, 1.883133277084e+02, 6.192523258324e+01},
+         2.795888258730e-01,
+         7.125902276408e+01},
+    }};
+    return splits;
+}
+
+} // namespace
+
+// The fugacities of both phases of splits of eCPA Flash, and the compressibility
+// factor and static permittivity of the brine. eCPA Flash rounds the physical
+// constants (R = 8.314 J/(mol K), N_A = 6.02e23 1/mol, k_B = 1.38e-23 J/K,
+// e = 1.6e-19 C, eps0 = 8.854e-12 F/m), which moves the fugacities in brine by
+// up to 0.2 %. The split at 285.15 K has a negative solvation factor of CO2.
+BOOST_AUTO_TEST_CASE(MultisaltFugacities)
+{
+    const auto eos = multisaltEos();
+    for (const auto& split : multisaltSplits()) {
+        BOOST_TEST_CONTEXT("T " << split.T << ", p " << split.p)
+        {
+            const auto brine = eos.phaseProperties(split.T, split.p, split.x);
+            const auto vapour = eos.phaseProperties(split.T, split.p, split.y);
+            for (int i = 0; i < 3; ++i) {
+                const auto fugacity = [&](const auto& x, const auto& props) {
+                    return x[i] * split.p * std::exp(props.lnFugacityCoefficients[i]) * 1e-5;
+                };
+                BOOST_CHECK_CLOSE(fugacity(split.x, brine), split.fugacities[i], 0.25);
+                BOOST_CHECK_CLOSE(fugacity(split.y, vapour), split.fugacities[i], 0.25);
+            }
+            BOOST_CHECK_CLOSE(split.p * brine.molarVolume / (8.314 * split.T), split.Z, 0.03);
+            BOOST_CHECK_CLOSE(eos.staticPermittivity(split.T, brine.molarVolume, split.x),
+                              split.permittivity,
+                              0.03);
+        }
+    }
+}
+
+// The derivatives of the fugacity coefficients of a brine with NaCl, CaCl2, CH4
+// and CO2 against central differences, and the Gibbs-Duhem relations. The
+// g-factor of water from its bonds puts the site fractions, and their second
+// derivatives, into the electrostatic terms; at 285.15 K the site fractions of
+// CO2 exceed one.
+BOOST_AUTO_TEST_CASE(MultisaltDerivatives)
+{
+    const auto eos = multisaltEos();
+    constexpr int numVariables = 8;
+    using Evaluation = Opm::DenseAd::Evaluation<Scalar, numVariables>;
+    const Scalar molality = 0.01801528 * 7.0;
+    const Scalar water = (1.0 - 0.001 - 0.01) / (1.0 + molality);
+    const auto x0 = multisaltBrine({water, 0.001, 0.01}, 2, 4, 1);
+    for (const Scalar T : {285.15, 353.15}) {
+        BOOST_TEST_CONTEXT("T " << T)
+        {
+            std::array<Scalar, numVariables> point {T, 100e5};
+            std::copy(x0.begin(), x0.end(), point.begin() + 2);
+            std::array<Evaluation, 6> x;
+            for (int i = 0; i < 6; ++i) {
+                x[i] = Evaluation::createVariable(point[2 + i], 2 + i);
+            }
+            const auto props = eos.phaseProperties(Evaluation::createVariable(point[0], 0),
+                                                   Evaluation::createVariable(point[1], 1),
+                                                   x);
+            const auto evaluate = [&](const std::array<Scalar, numVariables>& at) {
+                std::array<Scalar, 6> composition;
+                std::copy(at.begin() + 2, at.end(), composition.begin());
+                return eos.phaseProperties(at[0], at[1], composition).lnFugacityCoefficients;
+            };
+            for (int var = 0; var < numVariables; ++var) {
+                const Scalar h = 1e-6 * (var < 2 ? point[var] : 1.0);
+                auto plus = point;
+                auto minus = point;
+                plus[var] += h;
+                minus[var] -= h;
+                const auto lnPhiPlus = evaluate(plus);
+                const auto lnPhiMinus = evaluate(minus);
+                for (int i = 0; i < 6; ++i) {
+                    const Scalar difference = (lnPhiPlus[i] - lnPhiMinus[i]) / (2 * h);
+                    const Scalar derivative = props.lnFugacityCoefficients[i].derivative(var);
+                    BOOST_CHECK_MESSAGE(std::abs(derivative - difference)
+                                            <= 1e-6 * std::max(std::abs(difference), 1e-7 / h),
+                                        "d ln(phi_" << i << ") / d var " << var << ": "
+                                                    << derivative << " against " << difference);
+                }
+            }
+
+            const Scalar Z
+                = point[1] * props.molarVolume.value() / (Opm::Constants<Scalar>::R * point[0]);
+            Scalar pressureSum = 0.0;
+            for (int i = 0; i < 6; ++i) {
+                pressureSum += x0[i] * props.lnFugacityCoefficients[i].derivative(1);
+            }
+            BOOST_CHECK_CLOSE(pressureSum, (Z - 1.0) / point[1], 1e-6);
+            for (int j = 3; j < numVariables; ++j) {
+                Scalar sum = 0.0;
+                Scalar scale = 0.0;
+                for (int i = 0; i < 6; ++i) {
+                    const auto& lnPhi = props.lnFugacityCoefficients[i];
+                    const Scalar term = x0[i] * (lnPhi.derivative(j) - lnPhi.derivative(2));
+                    sum += term;
+                    scale += std::abs(term);
+                }
+                BOOST_CHECK_SMALL(sum, 1e-9 * scale);
+            }
+        }
+    }
 }

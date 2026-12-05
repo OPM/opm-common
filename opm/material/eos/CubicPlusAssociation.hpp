@@ -44,6 +44,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -69,7 +70,16 @@ namespace Opm
  * Peng-Robinson (\f$\delta_{1,2} = 1 \pm \sqrt{2}\f$) cubic. The energy
  * parameter of a component is \f$a_i = a_{0,i} (1 + c_{1,i}(1 - \sqrt{T/T_{c,i}}))^2\f$
  * and the van der Waals mixing rules give
- * \f$a = \sum_{ij} x_i x_j \sqrt{a_i a_j} (1 - k_{ij})\f$ and \f$b = \sum_i x_i b_i\f$.
+ * \f$a = \sum_{ij} x_i x_j a_{ij}\f$ with \f$a_{ij} = \sqrt{a_i a_j} (1 - k_{ij})\f$,
+ * and \f$b = \sum_i x_i b_i\f$. A pair with a Huron-Vidal energy \f$U_{ij}(T)\f$
+ * (setHuronVidalEnergy()) takes instead
+ *
+ * \f[ a_{ij} = \frac{1}{2} \left(\frac{a_i b_j}{b_i} + \frac{a_j b_i}{b_j}\right)
+ *     - \frac{(b_i + b_j) U_{ij}}{2 \ln 2}, \f]
+ *
+ * the mixing rule \f$a = b (\sum_i x_i a_i / b_i - g^E / \ln 2)\f$ of M.-J. Huron
+ * and J. Vidal, Fluid Phase Equilib. 3 (1979) 255, with zero non-randomness, in
+ * which the pair adds \f$x_i x_j (b_i + b_j) U_{ij} / b\f$ to \f$g^E\f$.
  *
  * A component carries groups of identical association sites. A positive site
  * bonds with a negative one, and a bipolar site with any site. The fraction
@@ -79,7 +89,8 @@ namespace Opm
  *     \Delta_{kl} = g(\rho) F_{c(k)c(l)}(T), \f]
  *
  * with \f$g = 1/(1 - 1.9 \eta)\f$, \f$\eta = b/(4v)\f$, \f$n_l\f$ the number of
- * sites in group \f$l\f$ and \f$c(l)\f$ its component.
+ * sites in group \f$l\f$ and \f$c(l)\f$ its component. A negative strength,
+ * from a solvation factor below zero, gives site fractions above one.
  *
  * Two associating components cross-associate by the CR-1 rule,
  * \f$F_{ij} = (\exp(\varepsilon_{ij}/T) - 1) \beta_{ij} b_{ij}\f$ with
@@ -108,13 +119,25 @@ namespace Opm
  * with the charge \f$z_i\f$, the diameter \f$\sigma_i\f$ and the Born
  * radius \f$r_i\f$ of an ion. The static permittivity follows from the
  * polarizability volumes \f$\alpha_i\f$, dipole moments \f$\mu_i\f$ and
- * g-factors \f$g_i(T)\f$ of the components,
+ * g-factors \f$g_i\f$ of the components,
  *
  * \f[ \frac{(2\varepsilon_r + \varepsilon_\infty)(\varepsilon_r - \varepsilon_\infty)}
  *           {\varepsilon_r (\varepsilon_\infty + 2)^2}
  *     = \frac{N_A}{9 \varepsilon_0 k_B T V} \sum_i n_i g_i \mu_i^2, \qquad
  *     \frac{\varepsilon_\infty - 1}{\varepsilon_\infty + 2}
  *     = \frac{4 \pi N_A}{3 V} \sum_i n_i \alpha_i. \f]
+ *
+ * The g-factor is a polynomial in the temperature, or, for a self-associating
+ * component given setBondedGFactor(), follows from its bonds by eq. 15 of
+ * B. Maribo-Mogensen, G.M. Kontogeorgis and K. Thomsen, J. Phys. Chem. B 117
+ * (2013) 3389, with the bonds to its own sites only,
+ *
+ * \f[ g_i = 1 + \frac{z P_{ii} \cos\gamma}{1 + P_i \cos\theta}, \f]
+ *
+ * with \f$P_{ii}\f$ the fraction of its sites bonded to sites of the same
+ * component and \f$P_i\f$ the fraction bonded to any site. The multisalt eCPA
+ * of J. Moortgat, F.M. Coelho and A. Firoozabadi, Energy Fuels 40 (2026) 23472,
+ * gives water this g-factor and the pairs with ions Huron-Vidal energies.
  *
  * The pressure and the fugacity coefficients take these terms from
  * derivatives of the Helmholtz energy by automatic differentiation.
@@ -125,7 +148,9 @@ namespace Opm
  * Newton step in the evaluation type of the inputs. The correction leaves the
  * values unchanged and gives the derivatives of the implicit solution, so the
  * fugacity coefficients carry exact first derivatives with respect to
- * temperature, pressure and composition.
+ * temperature, pressure and composition. Site fractions in a bonded g-factor
+ * enter the pressure and the fugacity coefficients through derivatives of the
+ * Helmholtz energy, and take a second Newton step for exact second derivatives.
  *
  * \tparam Scalar The floating point type of the parameters.
  * \tparam numComponents The number of components.
@@ -253,6 +278,17 @@ public:
         TemperaturePolynomial gFactor {};
     };
 
+    /*!
+     * \brief The g-factor of a self-associating component from its bonds, with
+     *        \f$z\f$ neighbours and the angles \f$\gamma\f$ and \f$\theta\f$.
+     */
+    struct BondedGFactor
+    {
+        Scalar neighbours {};
+        Scalar cosGamma {};
+        Scalar cosTheta {};
+    };
+
     template <class Evaluation>
     struct PhaseProperties
     {
@@ -322,6 +358,21 @@ public:
         setBinaryInteraction(i, j, TemperaturePolynomial {1.0, {kij}});
     }
 
+    /*!
+     * \brief Set the Huron-Vidal energy \f$U_{ij}(T) / R\f$ [K] of a pair, which
+     *        replaces its binary interaction coefficient.
+     */
+    void
+    setHuronVidalEnergy(const unsigned i, const unsigned j, const TemperaturePolynomial& energy)
+    {
+        if (i == j) {
+            throw std::invalid_argument(
+                fmt::format("A Huron-Vidal energy needs two components, not {} twice.", i));
+        }
+        huronVidal_.at(i).at(j) = energy;
+        huronVidal_.at(j).at(i) = energy;
+    }
+
     void setCrossAssociation(const unsigned i, const unsigned j, const CrossAssociation& rule)
     {
         cross_.at(i).at(j) = rule;
@@ -360,6 +411,12 @@ public:
             params.gFactor};
     }
 
+    //! Give a component the g-factor of its bonds in place of its polynomial.
+    void setBondedGFactor(const unsigned compIdx, const BondedGFactor& params)
+    {
+        bondedG_.at(compIdx) = params;
+    }
+
     /*!
      * \brief The static permittivity \f$\varepsilon_r\f$ [-] at the molar
      *        volume \p v.
@@ -372,7 +429,9 @@ public:
         for (int i = 0; i < numComponents; ++i) {
             n[i] = x[i];
         }
-        return staticPermittivity_(T, v, n);
+        SiteVector<Scalar> Xs;
+        Xs.fill(1.0);
+        return staticPermittivity_(T, v, n, Xs);
     }
 
     /*!
@@ -384,39 +443,9 @@ public:
                                       const Evaluation& V,
                                       const std::array<Evaluation, numComponents>& n) const
     {
-        const Evaluation epsilon = staticPermittivity_(T, V, n);
-        Evaluation chargeSum = 0.0;
-        Evaluation bornSum = 0.0;
-        for (int i = 0; i < numComponents; ++i) {
-            const auto& ion = ions_[i];
-            if (ion.charge != 0) {
-                const Scalar z2 = ion.charge * ion.charge;
-                chargeSum += n[i] * z2;
-                bornSum += n[i] * (z2 / ion.bornRadius);
-            }
-        }
-        constexpr Scalar Na = Constants<Scalar>::Na;
-        constexpr Scalar e2 = elementaryCharge_ * elementaryCharge_;
-        constexpr Scalar pi = std::numbers::pi_v<Scalar>;
-        Evaluation A
-            = Na * e2 / (8.0 * pi * vacuumPermittivity_ * R) / T * bornSum * (1.0 / epsilon - 1.0);
-        // The Debye-Hückel term and its first derivatives vanish without ions.
-        if (scalarValue(chargeSum) > 0.0) {
-            const Evaluation kappa
-                = sqrt(e2 * Na * chargeSum
-                       / (Constants<Scalar>::kb * vacuumPermittivity_ * T * epsilon * V));
-            Evaluation chiSum = 0.0;
-            for (int i = 0; i < numComponents; ++i) {
-                const auto& ion = ions_[i];
-                if (ion.charge != 0) {
-                    const Scalar sigma = ion.diameter;
-                    chiSum += n[i] * (ion.charge * ion.charge / (sigma * sigma * sigma))
-                        * debyeHuckelSum_(kappa * sigma);
-                }
-            }
-            A -= V * chiSum / (4.0 * pi * Na * chargeSum);
-        }
-        return A;
+        SiteVector<Scalar> Xs;
+        Xs.fill(1.0);
+        return electrostaticHelmholtz_(T, V, n, Xs);
     }
 
     /*!
@@ -575,13 +604,29 @@ private:
         for (int i = 0; i < numComponents; ++i) {
             mix.S[i] = 0.0;
             for (int j = 0; j < numComponents; ++j) {
-                const Evaluation aij = sqrtA[i] * sqrtA[j] * (1.0 - kij_[i][j].evaluate(T));
-                mix.S[i] += x[j] * aij;
+                mix.S[i] += x[j] * crossEnergy_(i, j, sqrtA, T);
             }
             mix.a += x[i] * mix.S[i];
             mix.b += x[i] * components_[i].b;
         }
         return mix;
+    }
+
+    //! \f$a_{ij}\f$ of the van der Waals or the Huron-Vidal mixing rule.
+    template <class Evaluation>
+    Evaluation crossEnergy_(const int i,
+                            const int j,
+                            const ComponentVector<Evaluation>& sqrtA,
+                            const Evaluation& T) const
+    {
+        const auto& energy = huronVidal_[i][j];
+        if (energy.coefficients.empty()) {
+            return sqrtA[i] * sqrtA[j] * (1.0 - kij_[i][j].evaluate(T));
+        }
+        const Scalar bi = components_[i].b;
+        const Scalar bj = components_[j].b;
+        return 0.5 * (sqrtA[i] * sqrtA[i] * (bj / bi) + sqrtA[j] * sqrtA[j] * (bi / bj))
+            - (bi + bj) * R * energy.evaluate(T) / (2.0 * std::numbers::ln2_v<Scalar>);
     }
 
     typename CrossAssociation::Rule effectiveRule_(const unsigned i, const unsigned j) const
@@ -676,7 +721,8 @@ private:
                         const Composition& x,
                         const PairStrengths& strengths,
                         SiteVector<Scalar>& Xs,
-                        SiteVector<Evaluation>& X) const
+                        SiteVector<Evaluation>& X,
+                        const int newtonSteps = 1) const
     {
         if (numSiteGroups_ == 0) {
             return;
@@ -684,7 +730,7 @@ private:
         if (siteSolver_ == SiteFractionSolver::ExplicitSolvation) {
             explicitSiteFractions_(T, v, b, x, strengths, X);
             for (int k = 0; k < numSiteGroups_; ++k) {
-                Xs[k] = getValue(X[k]);
+                Xs[k] = scalarValue(X[k]);
             }
             return;
         }
@@ -692,49 +738,65 @@ private:
         const int n = numSiteGroups_;
         const Evaluation rho = 1.0 / v;
         const Evaluation g = 1.0 / (1.0 - 1.9 * b / (4.0 * v));
-        const Evaluation dT = T - getValue(T);
+        const Evaluation dT = T - scalarValue(T);
 
         // K_kl = rho Delta_kl x_c(l) n_l, so that X_k (1 + sum_l K_kl X_l) = 1.
-        const Scalar rhoValue = getValue(rho);
-        const Scalar gValue = getValue(g);
+        const Scalar rhoValue = scalarValue(rho);
+        const Scalar gValue = scalarValue(g);
         std::array<std::array<Scalar, maxSiteGroups>, maxSiteGroups> K {};
         for (int k = 0; k < n; ++k) {
             for (int l = 0; l < n; ++l) {
                 K[k][l] = rhoValue * strength_(k, l, strengths, gValue, Scalar {0.0})
-                    * getValue(x[groups_[l].component]) * groups_[l].count;
+                    * scalarValue(x[groups_[l].component]) * groups_[l].count;
             }
         }
         solveSiteBalance_(K, Xs);
 
-        // One Newton step in the evaluation type: X = Xs - J^{-1} r(Xs).
+        // Newton steps in the evaluation type, X = Xs - J^{-1} r(Xs) first.
         std::array<std::array<Scalar, maxSiteGroups>, maxSiteGroups> J {};
-        SiteVector<Evaluation> residual;
         for (int k = 0; k < n; ++k) {
             Scalar sum = 0.0;
-            Evaluation sumEval = 0.0;
             for (int l = 0; l < n; ++l) {
                 sum += K[k][l] * Xs[l];
-                sumEval += rho * strength_(k, l, strengths, g, dT) * x[groups_[l].component]
-                    * (groups_[l].count * Xs[l]);
                 J[k][l] = Xs[k] * K[k][l];
             }
             J[k][k] += 1.0 + sum;
-            residual[k] = Xs[k] * (1.0 + sumEval) - 1.0;
+            X[k] = Xs[k];
         }
-        solveLinear_(J, residual, n);
-        for (int k = 0; k < n; ++k) {
-            X[k] = Xs[k] - residual[k];
+        for (int step = 0; step < newtonSteps; ++step) {
+            SiteVector<Evaluation> residual;
+            for (int k = 0; k < n; ++k) {
+                Evaluation sumEval = 0.0;
+                for (int l = 0; l < n; ++l) {
+                    sumEval += rho * strength_(k, l, strengths, g, dT) * x[groups_[l].component]
+                        * (groups_[l].count * X[l]);
+                }
+                residual[k] = X[k] * (1.0 + sumEval) - 1.0;
+            }
+            solveLinear_(J, residual, n);
+            for (int k = 0; k < n; ++k) {
+                X[k] -= residual[k];
+            }
         }
     }
 
     //! Newton's method on X_k (1 + sum_l K_kl X_l) = 1, with a damped
-    //! substitution step whenever Newton leaves (0, 1].
+    //! substitution step whenever Newton leaves (0, 1], or leaves the positive
+    //! numbers when a strength is negative.
     void solveSiteBalance_(const std::array<std::array<Scalar, maxSiteGroups>, maxSiteGroups>& K,
                            SiteVector<Scalar>& X) const
     {
         const int n = numSiteGroups_;
+        Scalar upper = 1.0;
         for (int k = 0; k < n; ++k) {
-            if (!(X[k] > 0.0 && X[k] <= 1.0)) {
+            for (int l = 0; l < n; ++l) {
+                if (K[k][l] < 0.0) {
+                    upper = std::numeric_limits<Scalar>::infinity();
+                }
+            }
+        }
+        for (int k = 0; k < n; ++k) {
+            if (!(X[k] > 0.0 && X[k] <= upper)) {
                 X[k] = 1.0;
             }
         }
@@ -758,11 +820,12 @@ private:
             Scalar change = 0.0;
             for (int k = 0; k < n; ++k) {
                 const Scalar next = X[k] - step[k];
-                inside = inside && next > 0.0 && next <= 1.0;
+                inside = inside && next > 0.0 && next <= upper;
                 change = std::max(change, std::abs(step[k]));
             }
             for (int k = 0; k < n; ++k) {
-                X[k] = inside ? X[k] - step[k] : 0.5 * (X[k] + 1.0 / (1.0 + sums[k]));
+                X[k] = inside ? X[k] - step[k]
+                              : 0.5 * (X[k] + (1.0 + sums[k] > 0.0 ? 1.0 / (1.0 + sums[k]) : 0.0));
             }
             if (inside && change < stepTolerance_) {
                 return;
@@ -796,7 +859,7 @@ private:
         const Scalar N = groups_[groupP].count;
         const Evaluation rho = 1.0 / v;
         const Evaluation g = 1.0 / (1.0 - 1.9 * b / (4.0 * v));
-        const Evaluation dT = T - getValue(T);
+        const Evaluation dT = T - scalarValue(T);
         const Evaluation c = N * rho * x[w] * strength_(groupP, groupM, strengths, g, dT);
         const Evaluation X0 = 2.0 / (1.0 + sqrt(1.0 + 4.0 * c));
         Evaluation d = 1.0;
@@ -853,8 +916,10 @@ private:
     template <class Evaluation>
     Evaluation staticPermittivity_(const Evaluation& T,
                                    const Evaluation& V,
-                                   const ComponentVector<Evaluation>& n) const
+                                   const ComponentVector<Evaluation>& n,
+                                   const SiteVector<Scalar>& Xs) const
     {
+        const auto bondedG = bondedGFactors_(T, V, n, Xs);
         Evaluation polarization = 0.0;
         Evaluation orientation = 0.0;
         for (int i = 0; i < numComponents; ++i) {
@@ -863,7 +928,8 @@ private:
                 polarization += n[i] * d.polarization;
             }
             if (d.orientation > 0.0) {
-                orientation += n[i] * d.gFactor.evaluate(T) * d.orientation;
+                const Evaluation g = bondedG_[i] ? bondedG[i] : d.gFactor.evaluate(T);
+                orientation += n[i] * g * d.orientation;
             }
         }
         polarization /= V;
@@ -871,6 +937,108 @@ private:
         const Evaluation w
             = epsilonInf + (epsilonInf + 2.0) * (epsilonInf + 2.0) * orientation / (T * V);
         return 0.25 * (w + sqrt(w * w + 8.0 * epsilonInf * epsilonInf));
+    }
+
+    /*!
+     * \brief electrostaticHelmholtz() with the scalar site fractions \p Xs at
+     *        the density of \p n and \p V as the start of their solve.
+     */
+    template <class Evaluation>
+    Evaluation electrostaticHelmholtz_(const Evaluation& T,
+                                       const Evaluation& V,
+                                       const ComponentVector<Evaluation>& n,
+                                       const SiteVector<Scalar>& Xs) const
+    {
+        const Evaluation epsilon = staticPermittivity_(T, V, n, Xs);
+        Evaluation chargeSum = 0.0;
+        Evaluation bornSum = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            const auto& ion = ions_[i];
+            if (ion.charge != 0) {
+                const Scalar z2 = ion.charge * ion.charge;
+                chargeSum += n[i] * z2;
+                bornSum += n[i] * (z2 / ion.bornRadius);
+            }
+        }
+        constexpr Scalar Na = Constants<Scalar>::Na;
+        constexpr Scalar e2 = elementaryCharge_ * elementaryCharge_;
+        constexpr Scalar pi = std::numbers::pi_v<Scalar>;
+        Evaluation A
+            = Na * e2 / (8.0 * pi * vacuumPermittivity_ * R) / T * bornSum * (1.0 / epsilon - 1.0);
+        // The Debye-Hückel term and its first derivatives vanish without ions.
+        if (scalarValue(chargeSum) > 0.0) {
+            const Evaluation kappa
+                = sqrt(e2 * Na * chargeSum
+                       / (Constants<Scalar>::kb * vacuumPermittivity_ * T * epsilon * V));
+            Evaluation chiSum = 0.0;
+            for (int i = 0; i < numComponents; ++i) {
+                const auto& ion = ions_[i];
+                if (ion.charge != 0) {
+                    const Scalar sigma = ion.diameter;
+                    chiSum += n[i] * (ion.charge * ion.charge / (sigma * sigma * sigma))
+                        * debyeHuckelSum_(kappa * sigma);
+                }
+            }
+            A -= V * chiSum / (4.0 * pi * Na * chargeSum);
+        }
+        return A;
+    }
+
+    //! The g-factors of the components with bonded g-factors, at the mole
+    //! numbers \p n in the volume \p V.
+    template <class Evaluation>
+    ComponentVector<Evaluation> bondedGFactors_(const Evaluation& T,
+                                                const Evaluation& V,
+                                                const ComponentVector<Evaluation>& n,
+                                                SiteVector<Scalar> Xs) const
+    {
+        ComponentVector<Evaluation> result {};
+        if (std::ranges::none_of(bondedG_, [](const auto& g) { return g.has_value(); })) {
+            return result;
+        }
+        Evaluation b = 0.0;
+        for (int i = 0; i < numComponents; ++i) {
+            b += n[i] * components_[i].b;
+        }
+        const auto strengths = pairStrengths_(scalarValue(T));
+        SiteVector<Evaluation> X;
+        siteFractions_(T, V, b, n, strengths, Xs, X, /*newtonSteps=*/2);
+        const Evaluation rho = 1.0 / V;
+        const Evaluation g = 1.0 / (1.0 - 1.9 * b / (4.0 * V));
+        const Evaluation dT = T - scalarValue(T);
+        for (int c = 0; c < numComponents; ++c) {
+            const auto& bonded = bondedG_[c];
+            if (!bonded) {
+                continue;
+            }
+            Scalar sites = 0.0;
+            Evaluation own = 0.0;
+            Evaluation unbonded = 0.0;
+            for (int k = 0; k < numSiteGroups_; ++k) {
+                if (groups_[k].component != static_cast<unsigned>(c)) {
+                    continue;
+                }
+                Evaluation ownSum = 0.0;
+                for (int l = 0; l < numSiteGroups_; ++l) {
+                    if (groups_[l].component == static_cast<unsigned>(c)) {
+                        ownSum += rho * strength_(k, l, strengths, g, dT) * n[c]
+                            * (groups_[l].count * X[l]);
+                    }
+                }
+                sites += groups_[k].count;
+                own += groups_[k].count * X[k] * ownSum;
+                unbonded += groups_[k].count * X[k];
+            }
+            if (sites == 0.0) {
+                result[c] = 1.0;
+                continue;
+            }
+            const Evaluation Pii = own / sites;
+            const Evaluation Pi = 1.0 - unbonded / sites;
+            result[c]
+                = 1.0 + bonded->neighbours * Pii * bonded->cosGamma / (1.0 + Pi * bonded->cosTheta);
+        }
+        return result;
     }
 
     //! \f$\ln(1 + y) - y + y^2/2\f$, by its series where the logarithm cancels.
@@ -891,15 +1059,27 @@ private:
     template <class Evaluation, class Composition>
     Evaluation electrostaticVolumeDerivative_(const Evaluation& T,
                                               const Evaluation& v,
-                                              const Composition& x) const
+                                              const Composition& x,
+                                              const SiteVector<Scalar>& Xs) const
     {
         using VolumeEval = DenseAd::Evaluation<Evaluation, 1>;
         ComponentVector<VolumeEval> n;
         for (int i = 0; i < numComponents; ++i) {
             n[i] = VolumeEval(Evaluation(x[i]));
         }
-        return electrostaticHelmholtz(VolumeEval(T), VolumeEval::createVariable(v, 0), n)
+        return electrostaticHelmholtz_(VolumeEval(T), VolumeEval::createVariable(v, 0), n, Xs)
             .derivative(0);
+    }
+
+    template <class Evaluation>
+    SiteVector<Scalar> scalarSites_(const SiteVector<Evaluation>& X) const
+    {
+        SiteVector<Scalar> Xs;
+        Xs.fill(1.0);
+        for (int k = 0; k < numSiteGroups_; ++k) {
+            Xs[k] = scalarValue(X[k]);
+        }
+        return Xs;
     }
 
     template <class Evaluation, class Composition>
@@ -926,7 +1106,7 @@ private:
             p -= R * T * unbondedSites_(x, X) / (2.0 * v * (1.0 - 1.9 * eta));
         }
         if (numIons_ > 0) {
-            p -= R * T * electrostaticVolumeDerivative_(T, v, x);
+            p -= R * T * electrostaticVolumeDerivative_(T, v, x, scalarSites_(X));
         }
         return p;
     }
@@ -967,7 +1147,8 @@ private:
             for (int i = 0; i < numComponents; ++i) {
                 n[i] = CompositionEval::createVariable(Evaluation(x[i]), i);
             }
-            const auto A = electrostaticHelmholtz(CompositionEval(T), CompositionEval(v), n);
+            const auto A = electrostaticHelmholtz_(
+                CompositionEval(T), CompositionEval(v), n, scalarSites_(X));
             for (int i = 0; i < numComponents; ++i) {
                 lnPhi[i] += A.derivative(i);
             }
@@ -1085,12 +1266,14 @@ private:
     std::array<Scalar, numComponents> associationEnergy_ {};
     std::array<Scalar, numComponents> associationVolume_ {};
     std::array<std::array<TemperaturePolynomial, numComponents>, numComponents> kij_ {};
+    std::array<std::array<TemperaturePolynomial, numComponents>, numComponents> huronVidal_ {};
     std::array<std::array<CrossAssociation, numComponents>, numComponents> cross_ {};
     std::array<SiteGroup, maxSiteGroups> groups_ {};
     int numSiteGroups_ {0};
     std::array<IonParams, numComponents> ions_ {};
     int numIons_ {0};
     std::array<Dielectric, numComponents> dielectric_ {};
+    std::array<std::optional<BondedGFactor>, numComponents> bondedG_ {};
 };
 
 } // namespace Opm
