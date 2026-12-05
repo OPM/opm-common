@@ -1,0 +1,28 @@
+{
+  "name": "CPAKIRK",
+  "description": "Kirkwood g-factor of a self-associating CPA component from its bonds, g = 1 + NEIGHBOURS P_ii cos(GAMMA) / (1 + P_i cos(THETA)), with P_ii the fraction of its sites bonded to sites of the same component and P_i the fraction bonded to any site. GAMMA and THETA are angles in degrees. The component needs a dipole moment in CPADIEL, without a G_FACTOR there.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT",
+      "value_type": "STRING"
+    },
+    {
+      "name": "NEIGHBOURS",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    },
+    {
+      "name": "GAMMA",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    },
+    {
+      "name": "THETA",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    }
+  ]
+}

@@ -1211,6 +1211,10 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 eos.setBinaryInteraction(bic.first, bic.second,
                                          polynomial(bic.first, bic.coefficients));
             }
+            for (const auto& energy : props.huron_vidal) {
+                eos.setHuronVidalEnergy(energy.first, energy.second,
+                                        polynomial(energy.first, energy.coefficients));
+            }
 
             for (const auto& ion : props.ions) {
                 eos.setIon(ion.index, {ion.charge, static_cast<Scalar>(ion.diameter),
@@ -1220,6 +1224,11 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 eos.setDielectric(d.index, {static_cast<Scalar>(d.polarizability_volume),
                                             static_cast<Scalar>(d.dipole_moment),
                                             polynomial(d.index, d.g_factor)});
+            }
+            for (const auto& g : props.bonded_g_factors) {
+                eos.setBondedGFactor(g.index, {static_cast<Scalar>(g.neighbours),
+                                               static_cast<Scalar>(std::cos(g.gamma)),
+                                               static_cast<Scalar>(std::cos(g.theta))});
             }
 
             eos.checkSiteFractionSolver();
