@@ -116,14 +116,16 @@ void handleGRUPMAST(HandlerContext& handlerContext)
         const std::string& slave_name =
            record.getItem<ParserKeywords::GRUPMAST::SLAVE_RESERVOIR>().getTrimmedString(0);
         checkValidSlaveName(slave_name, handlerContext);
-        const std::string& slave_group_name =
-           record.getItem<ParserKeywords::GRUPMAST::SLAVE_GROUP>().getTrimmedString(0);
+        const auto& slave_group_item = record.getItem<ParserKeywords::GRUPMAST::SLAVE_GROUP>();
+        // If defaulted, the slave group name is the same as the master group name
+        const std::string slave_group_name = slave_group_item.defaultApplied(0)
+            ? name : slave_group_item.getTrimmedString(0);
         double flow_limit_fraction =
               record.getItem<ParserKeywords::GRUPMAST::LIMITING_FRACTION>().get<double>(0);
         ReservoirCoupling::MasterGroup master_group{
              name, slave_name, slave_group_name, flow_limit_fraction
         };
-        rescoup.masterGroups().emplace( name, std::move( master_group ));
+        rescoup.masterGroups().insert_or_assign( name, std::move( master_group ));
     }
     handlerContext.state().rescoup.update( std::move( rescoup ));
 }
