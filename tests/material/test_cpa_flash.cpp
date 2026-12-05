@@ -1118,6 +1118,7 @@ namespace
 // multisalt/fortran/params/paperII_III.par, with its energies in J/mol over its
 // gas constant of 8.314 J/(mol K) and its polarizabilities over 4 pi eps0.
 using Multisalt = Opm::CubicPlusAssociation<Scalar, 6>;
+using MultisaltFS = Opm::GenericOilGasWaterFluidSystem<Scalar, 6, false>;
 
 Multisalt
 multisaltEos()
@@ -1342,5 +1343,128 @@ BOOST_AUTO_TEST_CASE(MultisaltDerivatives)
                 BOOST_CHECK_SMALL(sum, 1e-9 * scale);
             }
         }
+    }
+}
+
+// The multisalt eCPA from a deck with CPAHV and CPAKIRK, against the equation
+// of state set up directly, and the PTFlash split of a feed made of the phases
+// of a split of eCPA Flash. SSHIFT holds the ion volume shifts of eCPA Flash at
+// 348.15 K, c = -(A T / 647.29 + B) cm3/mol with its A_Peni and B_Peni, over b,
+// for its brine densities at that temperature
+// (multisalt/fortran/golden/golden_colligative_paperII_III.json).
+BOOST_AUTO_TEST_CASE(DeckMultisalt)
+{
+    const std::string multisalt = R"(
+CNAMES
+ H2O CH4 CO2 NA CL CA /
+EOS
+ SRK /
+MW
+ 18.01528 16.0 44.0 23.0 35.5 40.0 /
+TCRIT
+ 647.29 190.56 304.4 298.15 298.15 298.15 /
+PCRIT
+ 220.6 45.992 73.8 220.6 220.6 220.6 /
+VCRIT
+ 0.056 0.0986 0.094 0.056 0.056 0.056 /
+ACF
+ 0.3443 0.01142 0.22394 0 0 0 /
+SSHIFT
+ 0 0 0 1.6765279345698665 0.680778529706689 1.6187258548343797 /
+CPACOMP
+ H2O 2 2 1* 2003.25 0.0692 1.22765434383 0.014515 0.6736 /
+ CH4 5* 2.3330123281014198 0.029845434940337455 0.49795212671359995 /
+ CO2 2 2 1* 2* 3.5078960896000005 0.0272 0.7602 /
+ NA 5* 1.829765582137095 0.022936246656351728 0 /
+ CL 5* 8.968309840773377 0.05741490564867032 0 /
+ CA 5* 13.648614624925437 0.026219376623551764 0 /
+/
+CPACROSS
+ CO2 H2O SOLVATION -0.009094 -0.172991 0.191728 /
+/
+CPABIC
+ H2O CH4 -1.7845 5.6634 -4.0935 /
+ CO2 H2O -1.5714 2.1014 -0.4921 /
+ CH4 CO2 0.079734 /
+/
+CPAHV
+ H2O NA 1510.65972702866 -7194.09152751678 8929.36434294599 /
+ CH4 NA -190.742121722396 1931.774115949 /
+ CO2 NA 720.090209285542 663.005773394275 /
+ H2O CL 1236.73985961592 -4949.25264531435 3877.7952220998 /
+ CH4 CL 181.640606206399 164.868895838345 /
+ CO2 CL -373.798412316574 972.063988453211 /
+ H2O CA 435.138668401366 -989.569702982349 649.765239443543 /
+ CH4 CA 2099.84653859282 303.42675006014 /
+ CO2 CA 727.648167280728 -333.4977146981 /
+ NA CL 0 /
+ NA CA 0 /
+ CL CA 0 /
+/
+CPAION
+ NA 1 2.63 1.54 /
+ CL -1 3.571 1.99 /
+ CA 2 2.7499349395317135 1.6007056707623875 /
+/
+CPADIEL
+ H2O 1.44999248752064 1.85424363384368 /
+ CH4 2.35074403465582 /
+ CO2 2.42183707734031 /
+ NA 1.99617759547718 /
+ CL 3.19693998519241 /
+ CA 4.61790206463835 /
+/
+CPAKIRK
+ H2O 4 63.4715 94.7939 /
+/
+CPA
+ EXACT /
+)";
+    initFromDeck<MultisaltFS>(deckString(6, multisalt));
+    const auto& deckEos = *MultisaltFS::eosRegion(0).cpa();
+    const auto eos = multisaltEos();
+    for (const auto& split : multisaltSplits()) {
+        for (const auto& x : {split.x, split.y}) {
+            const auto fromDeck = deckEos.phaseProperties(split.T, split.p, x);
+            const auto direct = eos.phaseProperties(split.T, split.p, x);
+            BOOST_CHECK_CLOSE(fromDeck.molarVolume, direct.molarVolume, 1e-10);
+            for (int i = 0; i < 6; ++i) {
+                BOOST_CHECK_SMALL(
+                    fromDeck.lnFugacityCoefficients[i] - direct.lnFugacityCoefficients[i], 1e-10);
+            }
+        }
+    }
+
+    // 60 % of the brine of the split with CaCl2 at 353.15 K and 400 bar.
+    const auto& reference = multisaltSplits()[1];
+    std::array<Scalar, 6> z;
+    for (int i = 0; i < 6; ++i) {
+        z[i] = 0.6 * reference.x[i] + 0.4 * reference.y[i];
+    }
+    const auto split = flash<MultisaltFS>(reference.T, reference.p, z);
+    BOOST_REQUIRE(!split.singlePhase);
+    BOOST_CHECK_CLOSE(split.L, 0.6, 0.5);
+    for (int i = 0; i < 6; ++i) {
+        BOOST_CHECK_CLOSE(split.x[i], reference.x[i], 0.5);
+        BOOST_CHECK_CLOSE(split.y[i], reference.y[i], 0.5);
+    }
+
+    // 6 m NaCl and 2 m CaCl2 at 348.15 K and 200 bar.
+    for (const auto& [na, cl, ca, density] : {std::array {6.0, 6.0, 0.0, 1174.2826486245501},
+                                              std::array {0.0, 4.0, 2.0, 1119.6301734613232}}) {
+        const Scalar water = 1.0 / (1.0 + 0.01801528 * (na + cl + ca));
+        const auto x = multisaltBrine({water, 0.0, 0.0}, na, cl, ca);
+        Opm::CompositionalFluidState<Scalar, MultisaltFS> fs;
+        fs.setPressure(MultisaltFS::oilPhaseIdx, 200e5);
+        fs.setTemperature(348.15);
+        Scalar molarMass = 0.0;
+        for (int i = 0; i < 6; ++i) {
+            fs.setMoleFraction(MultisaltFS::oilPhaseIdx, i, x[i]);
+            molarMass += x[i] * MultisaltFS::molarMass(i);
+        }
+        MultisaltFS::ParameterCache<Scalar> cache(0);
+        cache.updatePhase(fs, MultisaltFS::oilPhaseIdx);
+        BOOST_CHECK_CLOSE(
+            molarMass / cache.correctedMolarVolume(MultisaltFS::oilPhaseIdx), density, 0.02);
     }
 }

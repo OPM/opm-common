@@ -30,6 +30,7 @@ along with OPM.  If not, see <http://www.gnu.org/licenses/>.
 #include <opm/input/eclipse/Parser/Parser.hpp>
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <initializer_list>
 #include <memory>
@@ -2098,6 +2099,100 @@ CPADIEL
     rejected("CPA\n/\nCPADIEL\n 'H2O' 1.4497 1.855 /\n/\n");
     rejected("CPA\n/\nCPADIEL\n 'H2O' -1.4497 /\n/\n");
     rejected("CPA\n/\nCPADIEL\n 'H2O' 1.4497 /\n 'H2O' 1.4497 /\n/\n");
+}
+
+// Huron-Vidal energies and the g-factor of water from its bonds, with the
+// water-Na+ energy, the angles and the association of water of the multisalt
+// eCPA in eCPA Flash v1.1.0 (J. Moortgat, F.M. Coelho and A. Firoozabadi,
+// doi:10.5281/zenodo.22212018).
+BOOST_AUTO_TEST_CASE(CpaHuronVidalTest)
+{
+    const std::string names = "'H2O' 'NA' 'CL'";
+    const std::string water = R"(
+CPA
+/
+
+CPACOMP
+ 'H2O' 2 2 1* 2003.25 0.0692 /
+/
+
+CPAION
+ 'NA' 1 2.63 1.54 /
+ 'CL' -1 3.571 1.99 /
+/
+)";
+    const std::string energies = R"(
+CPAHV
+ 'H2O' 'NA' 1510.66 -7194.09 8929.36 /
+ 'NA' 'CL' 0 /
+/
+
+CPADIEL
+ 'H2O' 1.45 1.8542 /
+/
+
+CPAKIRK
+ 'H2O' 4 63.4715 94.7939 /
+/
+)";
+    constexpr double tolerance = 1.e-10;
+    for (const std::string units : {"METRIC", "FIELD"}) {
+        const Deck deck = createCpaDeck(units, "SRK", water + energies, names);
+        const Runspec runspec{deck};
+        const CompositionalConfig config{deck, runspec};
+        BOOST_REQUIRE(config.cpaProps().has_value());
+        const auto& cpa = *config.cpaProps();
+
+        // The energies over the gas constant are temperatures, in R in FIELD.
+        const double scale = units == "FIELD" ? 5.0 / 9.0 : 1.0;
+        BOOST_REQUIRE_EQUAL(cpa.huron_vidal.size(), 2U);
+        BOOST_CHECK_EQUAL(cpa.huron_vidal[0].first, 0U);
+        BOOST_CHECK_EQUAL(cpa.huron_vidal[0].second, 1U);
+        check_vectors_close(cpa.huron_vidal[0].coefficients,
+                            {1510.66 * scale, -7194.09 * scale, 8929.36 * scale},
+                            tolerance);
+        BOOST_CHECK_EQUAL(cpa.huron_vidal[1].first, 1U);
+        BOOST_CHECK_EQUAL(cpa.huron_vidal[1].second, 2U);
+        check_vectors_close(cpa.huron_vidal[1].coefficients, {0.0}, tolerance);
+
+        BOOST_REQUIRE_EQUAL(cpa.bonded_g_factors.size(), 1U);
+        const auto& bonded = cpa.bonded_g_factors[0];
+        BOOST_CHECK_EQUAL(bonded.index, 0U);
+        BOOST_CHECK_CLOSE(bonded.neighbours, 4.0, tolerance);
+        BOOST_CHECK_CLOSE(std::cos(bonded.gamma), 0.4466429151002713, 1e-8);
+        BOOST_CHECK_CLOSE(std::cos(bonded.theta), -0.08357175116194362, 1e-8);
+        BOOST_REQUIRE_EQUAL(cpa.dielectrics.size(), 1U);
+        BOOST_CHECK(cpa.dielectrics[0].g_factor.empty());
+    }
+
+    const auto rejected = [&names](const std::string& cpa) {
+        const Deck deck = createCpaDeck("METRIC", "SRK", cpa, names);
+        const Runspec runspec{deck};
+        const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
+        BOOST_CHECK_THROW(construct(), OpmInputError);
+    };
+
+    const std::string dipole = "CPADIEL\n 'H2O' 1.45 1.8542 /\n/\n";
+    const std::string bonded = "CPAKIRK\n 'H2O' 4 63.4715 94.7939 /\n/\n";
+    rejected("CPAHV\n 'H2O' 'NA' 1 /\n/\n");
+    rejected(bonded + dipole);
+    rejected(water + "CPAHV\n 'H2O' 'NA' /\n/\n" + dipole + bonded);
+    rejected(water + "CPAHV\n 'H2O' 'NA' 1 /\n 'NA' 'H2O' 2 /\n/\n" + dipole + bonded);
+    rejected(water + "CPABIC\n 'H2O' 'NA' 0.1 /\n/\nCPAHV\n 'NA' 'H2O' 1 /\n/\n" + dipole + bonded);
+    rejected(water + dipole + "CPAKIRK\n 'NA' 4 63.4715 94.7939 /\n/\n");
+    rejected(water + "CPADIEL\n 'H2O' 1.45 /\n/\n" + bonded);
+    rejected(water + "CPADIEL\n 'H2O' 1.45 1.8542 3.185 -0.92 /\n/\n" + bonded);
+    rejected(water + dipole + "CPAKIRK\n 'H2O' 4 63.4715 94.7939 /\n 'H2O' 4 63 94 /\n/\n");
+    rejected(water + "CPAHV\n 'NA' 'H2O' 1 /\n/\n" + dipole + bonded);
+    const std::string twoIons = "CPAHV\n 'H2O' 'NA' 1 /\n 'H2O' 'CL' 2 /\n/\n" + dipole + bonded;
+    rejected(water + twoIons);
+
+    // The pair of two ions may take a binary interaction coefficient instead.
+    const std::string ionPair = "CPABIC\n 'NA' 'CL' 0 /\n/\n";
+    const Deck deck = createCpaDeck("METRIC", "SRK", water + ionPair + twoIons, names);
+    const Runspec runspec{deck};
+    const auto construct = [&deck, &runspec]() { CompositionalConfig config{deck, runspec}; };
+    BOOST_CHECK_NO_THROW(construct());
 }
 
 }

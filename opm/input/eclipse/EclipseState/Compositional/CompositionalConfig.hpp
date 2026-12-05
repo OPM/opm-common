@@ -90,8 +90,8 @@ public:
     };
 
     // The association term of the cubic-plus-association equation of state
-    // (CPA, CPACOMP, CPACROSS, CPABIC) and its ions (CPAION, CPADIEL). It applies to every reservoir EOS
-    // region; component indices follow CNAMES and values are in SI units.
+    // (CPA, CPACOMP, CPACROSS, CPABIC, CPAHV) and its ions (CPAION, CPADIEL, CPAKIRK). It applies
+    // to every reservoir EOS region; component indices follow CNAMES and values are in SI units.
     struct CPAProps {
         enum class SiteFractions { Exact, Explicit };
         enum class CrossRule { CR1, Elliott, Solvation, None };
@@ -199,12 +199,35 @@ public:
             }
         };
 
+        // The Kirkwood g-factor of a self-associating component from its bonds.
+        struct BondedGFactor {
+            std::size_t index = 0;
+            double neighbours = 0.0;
+            // The angles gamma and theta [rad].
+            double gamma = 0.0;
+            double theta = 0.0;
+
+            bool operator==(const BondedGFactor& other) const = default;
+
+            template<class Serializer>
+            void serializeOp(Serializer& serializer)
+            {
+                serializer(index);
+                serializer(neighbours);
+                serializer(gamma);
+                serializer(theta);
+            }
+        };
+
         SiteFractions site_fractions = SiteFractions::Exact;
         std::vector<Component> components;
         std::vector<Cross> cross;
         std::vector<PairPolynomial> interaction_coefficients;
+        // Huron-Vidal energies over the gas constant [K].
+        std::vector<PairPolynomial> huron_vidal;
         std::vector<Ion> ions;
         std::vector<Dielectric> dielectrics;
+        std::vector<BondedGFactor> bonded_g_factors;
 
         bool operator==(const CPAProps& other) const = default;
 
@@ -215,8 +238,10 @@ public:
             serializer(components);
             serializer(cross);
             serializer(interaction_coefficients);
+            serializer(huron_vidal);
             serializer(ions);
             serializer(dielectrics);
+            serializer(bonded_g_factors);
         }
     };
 
