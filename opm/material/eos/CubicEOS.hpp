@@ -55,13 +55,15 @@ class CubicEOS
     static constexpr Scalar R = Constants<Scalar>::R;
 
     // The fugacity coefficient is clamped so a vanishing mole fraction still
-    // yields a usable fugacity; the molar volume is floored so that it stays
-    // positive in an unphysical state.
+    // yields a usable fugacity.
     static constexpr Scalar maxFugacityCoefficient = 1e10;
     static constexpr Scalar minFugacityCoefficient = 1e-10;
-    static constexpr Scalar minMolarVolume = 1e-7;
 
 public:
+    // The molar volume is floored so that it stays positive in an unphysical
+    // state.
+    static constexpr Scalar minMolarVolume = 1e-7;
+
     /*!
      * \brief The fugacity coefficient of a component in a phase.
      *
