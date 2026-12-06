@@ -842,7 +842,7 @@ private:
             return true;
         };
 
-        const auto certifyBoundary = [&fs, &z, &Kp, fromBubble, pSeed,
+        const auto certifyBoundary = [&fs = std::as_const(fs), &z, &Kp, fromBubble, pSeed,
                                       &seedTrial, &press, &liquid](
                                          const Scalar lnp, CompVec Y, const Scalar f) {
             const Scalar p = std::exp(lnp);
@@ -862,15 +862,17 @@ private:
             const bool bubble = direction > 0.0;
             const unsigned knownPhase = bubble ? oilPhaseIdx : gasPhaseIdx;
             const unsigned trialPhase = bubble ? gasPhaseIdx : oilPhaseIdx;
-            fs.setPressure(oilPhaseIdx, p);
-            fs.setPressure(gasPhaseIdx, p);
+            // The continuation evaluates its trials against the feed in fs.
+            auto state = fs;
+            state.setPressure(oilPhaseIdx, p);
+            state.setPressure(gasPhaseIdx, p);
             for (int c = 0; c < numComponents; ++c) {
-                fs.setMoleFraction(knownPhase, c, z[c]);
-                fs.setMoleFraction(trialPhase, c, Y[c]);
+                state.setMoleFraction(knownPhase, c, z[c]);
+                state.setMoleFraction(trialPhase, c, Y[c]);
             }
-            ParameterCache cache(fs.eosRegionIndex());
-            cache.updatePhase(fs, oilPhaseIdx);
-            cache.updatePhase(fs, gasPhaseIdx);
+            ParameterCache cache(state.eosRegionIndex());
+            cache.updatePhase(state, oilPhaseIdx);
+            cache.updatePhase(state, gasPhaseIdx);
             const Scalar vmL = cache.molarVolume(oilPhaseIdx);
             const Scalar vmV = cache.molarVolume(gasPhaseIdx);
             if (!positiveFinite_(vmL) || !positiveFinite_(vmV)
@@ -880,16 +882,16 @@ private:
             for (int c = 0; c < numComponents; ++c) {
                 if (z[c] > 0.0) {
                     const Scalar a = z[c] * FluidSystem::fugacityCoefficient(
-                        fs, cache, knownPhase, c);
+                        state, cache, knownPhase, c);
                     const Scalar b = Y[c] * FluidSystem::fugacityCoefficient(
-                        fs, cache, trialPhase, c);
+                        state, cache, trialPhase, c);
                     if (!positiveFinite_(a) || !positiveFinite_(b)
                         || std::abs(std::log(a / b)) > stabilityTolerance_) {
                         return false;
                     }
                 }
             }
-            if (knownPhaseStability_(fs, z, knownPhase, K, bubble)
+            if (knownPhaseStability_(state, z, knownPhase, K, bubble)
                 != Stability::Stable) {
                 return false;
             }
