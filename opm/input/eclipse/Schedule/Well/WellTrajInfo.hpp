@@ -20,20 +20,16 @@
 #ifndef OPM_WELL_TRAJ_INFO_HPP
 #define OPM_WELL_TRAJ_INFO_HPP
 
-#include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
+#include <opm/input/eclipse/Schedule/MSW/Compsegs.hpp>
 
-#include <array>
 #include <vector>
 
 namespace Opm {
 
 struct WellTrajInfo
 {
-    std::vector<CellCrossing> intersections;
-    // The perforated part of the trajectory: its points and their measured
-    // depths.
-    std::vector<std::array<double, 3>> wellPathPoints;
-    std::vector<double> wellPathMDs;
+    // COMPSEGS-like rows for the current COMPTRAJ record, one per crossing.
+    std::vector<Compsegs::TrajectoryConnection> trajectoryConnections;
 };
 
 } // namespace Opm
