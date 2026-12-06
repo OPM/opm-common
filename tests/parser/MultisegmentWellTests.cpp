@@ -20,6 +20,8 @@
 #define BOOST_TEST_MODULE WellConnectionsTests
 #include <boost/test/unit_test.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/OpmLog/StreamLog.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
@@ -58,8 +60,10 @@
 #include <cstddef>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include <fmt/format.h>
 
@@ -141,7 +145,7 @@ WSEGAICD
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, {}, unit_system);
 
     BOOST_CHECK_EQUAL(7U, segment_set.size());
 
@@ -323,7 +327,7 @@ WSEGSICD
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, {}, unit_system);
 
     BOOST_CHECK_EQUAL(7U, segment_set.size());
 
@@ -915,7 +919,7 @@ BOOST_AUTO_TEST_CASE(WrongDistanceCOMPSEGS)
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, {}, unit_system);
 
     BOOST_CHECK_EQUAL(6U, segment_set.size());
 
@@ -1004,7 +1008,7 @@ BOOST_AUTO_TEST_CASE(NegativeDepthCOMPSEGS)
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, {}, unit_system);
 
     BOOST_CHECK_EQUAL(6U, segment_set.size());
 
@@ -1098,7 +1102,7 @@ BOOST_AUTO_TEST_CASE(testwsegvalv)
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, {}, unit_system);
 
     BOOST_CHECK_EQUAL(8U, segment_set.size());
 
@@ -2578,4 +2582,394 @@ TSTEP
                         "Message must describe problem: " << msg);
     BOOST_CHECK_MESSAGE(contains(msg, "(20,20,1) attached to segments 2, 3"),
                         "Message must name connection and segments: " << msg);
+}
+
+namespace {
+
+    Opm::Deck mswTrajectoryDeck(const std::string& schedule,
+                                const std::string& extra_grid = {},
+                                const std::string& units = "METRIC")
+    {
+        return Opm::Parser{}.parseString("RUNSPEC\n" + units + R"(
+START
+  18 MAR 2026 /
+OIL
+WATER
+DIMENS
+  5 5 3 /
+TABDIMS
+/
+EQLDIMS
+/
+WELLDIMS
+  2 20 1 2 /
+WSEGDIMS
+  2 20 3 /
+GRID
+DXV
+  5*100 /
+DYV
+  5*100 /
+DZV
+  3*10 /
+DEPTHZ
+  36*2000 /
+EQUALS
+  PERMX 100 /
+  PERMY 100 /
+  PERMZ  10 /
+  PORO    0.3 /
+/
+)" + extra_grid + R"(
+PROPS
+DENSITY
+  800 1000 1 /
+SOLUTION
+EQUIL
+  2010 200 2010 1.23 1995 0.0 1* 1* -5 /
+SCHEDULE
+)" + schedule + R"(
+TSTEP
+  5*10 /
+END
+)");
+    }
+
+    Opm::Schedule mswTrajectorySchedule(const Opm::Deck&         deck,
+                                        const Opm::ParseContext& parseContext = Opm::ParseContext{})
+    {
+        const auto es = Opm::EclipseState { deck };
+
+        return Opm::Schedule {
+            deck, es, parseContext, *std::make_unique<Opm::ErrorGuard>(),
+            std::make_shared<Opm::Python>()
+        };
+    }
+
+    Opm::Schedule mswTrajectorySchedule(const std::string&       schedule,
+                                        const std::string&       extra_grid = {},
+                                        const Opm::ParseContext& parseContext = Opm::ParseContext{})
+    {
+        return mswTrajectorySchedule(mswTrajectoryDeck(schedule, extra_grid), parseContext);
+    }
+
+    void checkMswInputError(const Opm::Deck& deck,
+                            const std::string& keyword,
+                            const std::string& reason)
+    {
+        const auto& location = deck[keyword].back().location();
+        const auto expected = fmt::format(
+            "Problem with keyword {}\nIn {} line {}\n{}",
+            keyword, location.filename, location.lineno, reason);
+
+        BOOST_CHECK_EXCEPTION(mswTrajectorySchedule(deck), Opm::OpmInputError,
+            [&expected](const Opm::OpmInputError& error)
+            {
+                BOOST_CHECK_EQUAL(std::string{error.what()}, expected);
+                return true;
+            });
+    }
+
+    std::string mswTrajectoryWarnings(const Opm::Deck& deck)
+    {
+        auto warnings = std::ostringstream{};
+        Opm::OpmLog::addBackend("STREAM",
+            std::make_shared<Opm::StreamLog>(warnings, Opm::Log::MessageType::Warning));
+
+        try {
+            mswTrajectorySchedule(deck);
+        }
+        catch (...) {
+            Opm::OpmLog::removeBackend("STREAM");
+            throw;
+        }
+
+        Opm::OpmLog::removeBackend("STREAM");
+        return warnings.str();
+    }
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(Welsegs_Branch_Without_Trajectory_Is_Rejected)
+{
+    // Segment 5 is put on branch 3, for which WELTRAJ has no trajectory.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+    5    5     3      2     2040   2015  0.10 1.0e-5 /
+/
+)";
+
+    checkMswInputError(mswTrajectoryDeck(schedule), "WELSEGS",
+        "Well W1 has segments on branch 3, but no WELTRAJ trajectory for that branch. "
+        "Every branch used in WELSEGS must first be defined by WELTRAJ.");
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Main_Branch_Without_Trajectory_Is_Rejected)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2015      2015      1*   ABS  'HF-' /
+    2    2     2      1     2115   1*  0.10 1.0e-5 /
+/
+)";
+
+    checkMswInputError(mswTrajectoryDeck(schedule), "WELSEGS",
+        "Well W1 has WELTRAJ trajectory data, but none for the main branch. "
+        "Branch 1 must be defined before WELSEGS can position its segments.");
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Segment_Node_Beyond_Trajectory_Is_Rejected)
+{
+    // Segment 7 sits at MD 2300, past the end of branch 2's trajectory
+    // (MD 2215).  Extrapolating there would invent well geometry.
+    for (const auto* units : {"METRIC", "FIELD"}) {
+        for (const auto* info_type : {"ABS", "INC"}) {
+            for (const bool range : {false, true}) {
+                BOOST_TEST_CONTEXT(units << ", " << info_type << ", range=" << range) {
+                    const bool absolute = std::string_view{info_type} == "ABS";
+                    const auto lateral = range
+                        ? fmt::format(" 5 7 2 2 {} 1* 0.10 1.0e-5 /\n",
+                                      absolute ? 2300 : 95)
+                        : fmt::format(" 5 5 2 2 {} 1* 0.10 1.0e-5 /\n"
+                                      " 6 6 2 5 {} 1* 0.10 1.0e-5 /\n"
+                                      " 7 7 2 6 {} 1* 0.10 1.0e-5 /\n",
+                                      absolute ? 2110 : 95,
+                                      absolute ? 2205 : 95,
+                                      absolute ? 2300 : 95);
+                    const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   {}  'HF-' /
+    2    2     1      1     {}   1*  0.15 1.0e-5 /
+{}
+/
+)", info_type, absolute ? 2015 : 15, lateral);
+
+                    const auto* length_unit = std::string_view{units} == "FIELD" ? "FT" : "M";
+                    checkMswInputError(mswTrajectoryDeck(schedule, {}, units), "WELSEGS",
+                        fmt::format("Segment 7 of well W1 (branch 2) has node measured depth "
+                                    "2300 {}, outside its WELTRAJ trajectory range of "
+                                    "2015 to 2215 {}.", length_unit, length_unit));
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Node_Is_Taken_From_The_Trajectory)
+{
+    // TOP_X/TOP_Y are given, but the trajectory decides where the top node
+    // is; the deck values are only reported and then discarded.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+-- WELL TOP_DEPTH TOP_LENGTH VOL TYPE PRESSURE FLOW TOP_X TOP_Y
+  'W1'    2000      2000     1*  ABS  'HF-'    1*   777   888 /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+    5    5     2      2     2040   2015  0.10 1.0e-5 /
+    6    6     2      5     2115   2015  0.10 1.0e-5 /
+    7    7     2      6     2190   2015  0.10 1.0e-5 /
+/
+)";
+
+    const auto sched = mswTrajectorySchedule(schedule);
+    const auto& segments = sched.getWell("W1", 0).getSegments();
+
+    BOOST_CHECK_CLOSE(segments[0].node_X(), 250.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(segments[0].node_Y(), 250.0, 1.0e-8);
+
+    // The lateral runs in the X direction at constant Y, so its nodes track
+    // the trajectory rather than the main branch's position.
+    const auto& seg6 = segments[sched.getWell("W1", 0).getSegments().segmentNumberToIndex(6)];
+    BOOST_CHECK_CLOSE(seg6.node_X(), 350.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(seg6.node_Y(), 250.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(seg6.depth(), 2015.0, 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Node_Depth_And_Position_Are_Interpolated)
+{
+    for (const auto* info_type : {"ABS", "INC"}) {
+        const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     280    290    2030    2060 /
+/
+WELSEGS
+  'W1'    1900      2010     1*  {}  'HF-'    1*   777   888 /
+    2    2     1      1     {}   1*  0.15 1.0e-5 /
+/
+)", info_type, std::string_view{info_type} == "ABS" ? 2030 : 20);
+
+        const auto sched = mswTrajectorySchedule(schedule);
+        const auto& segments = sched.getWell("W1", 0).getSegments();
+        const auto& top = segments[0];
+
+        BOOST_CHECK_CLOSE(top.totalLength(), 2010.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(top.node_X(), 255.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(top.node_Y(), 250.0 + 40.0 / 6.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(top.depth(), 2005.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(segments[1].depth(), 2015.0, 1.0e-8);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Length_Before_Trajectory_Start_Is_Rejected)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+/
+WELSEGS
+  'W1'    2000      1990      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+/
+)";
+
+    for (const auto* units : {"METRIC", "FIELD"}) {
+        const auto* length_unit = std::string_view{units} == "FIELD" ? "FT" : "M";
+        checkMswInputError(mswTrajectoryDeck(schedule, {}, units), "WELSEGS",
+            fmt::format("TOP_LENGTH 1990 {} in WELSEGS for well W1 is less than "
+                        "the starting measured depth 2000 {} of its WELTRAJ "
+                        "trajectory on branch 1.", length_unit, length_unit));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Items_Ignored_For_A_Trajectory_Well_Are_Reported_Once)
+{
+    // The trajectory supplies every segment node's depth and X/Y position,
+    // so explicit values for those items are listed in a single warning for
+    // the whole keyword rather than one per record.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+-- WELL TOP_DEPTH TOP_LENGTH VOL TYPE PRESSURE FLOW TOP_X TOP_Y
+  'W1'    2000      2000     1*  ABS  'HF-'    1*   1*    888 /
+-- SEG1 SEG2 BRANCH OUTLET LENGTH DEPTH DIAM ROUGH AREA VOL LENGTH_X
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    4     1      2     2025   2025  0.15 1.0e-5 /
+    5    5     2      2     2040   1*    0.10 1.0e-5 /
+    6    6     2      5     2115   2015  0.10 1.0e-5 2*  75 /
+    7    7     2      6     2190   1*    0.10 1.0e-5 2*  75 /
+/
+)";
+
+    const auto deck = mswTrajectoryDeck(schedule);
+    const auto warnings = mswTrajectoryWarnings(deck);
+
+    const auto& location = deck["WELSEGS"].back().location();
+    const auto expected = fmt::format(R"(Problem with keyword WELSEGS
+In {} line {}
+Well W1 takes its segment node depths and X/Y positions from its WELTRAJ trajectory.
+The following WELSEGS items are ignored:
+  TOP_DEPTH (segment 1)
+  TOP_Y (segment 1)
+  DEPTH (segments 2-4, 6)
+  LENGTH_X (segments 6-7)
+Default these items to avoid this warning.)", location.filename, location.lineno);
+
+    BOOST_CHECK_MESSAGE(warnings.find(expected) != std::string::npos, warnings);
+
+    const auto first = warnings.find("Problem with keyword WELSEGS");
+    BOOST_CHECK_MESSAGE(warnings.find("Problem with keyword WELSEGS", first + 1) == std::string::npos,
+                        warnings);
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Depths_May_Be_Defaulted_For_A_Trajectory_Well)
+{
+    for (const auto* info_type : {"ABS", "INC"}) {
+        BOOST_TEST_CONTEXT(info_type) {
+            const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     280    290    2030    2060 /
+/
+WELSEGS
+  'W1'    1*      2010     1*  {}  'HF-' /
+    2    2     1      1     {}   1*  0.15 1.0e-5 /
+/
+)", info_type, std::string_view{info_type} == "ABS" ? 2030 : 20);
+
+            const auto deck = mswTrajectoryDeck(schedule);
+            const auto warnings = mswTrajectoryWarnings(deck);
+            BOOST_CHECK_MESSAGE(warnings.find("WELSEGS") == std::string::npos, warnings);
+
+            const auto sched = mswTrajectorySchedule(deck);
+            const auto& segments = sched.getWell("W1", 0).getSegments();
+            BOOST_CHECK_CLOSE(segments[0].depth(), 2005.0, 1.0e-8);
+            BOOST_CHECK_CLOSE(segments[1].depth(), 2015.0, 1.0e-8);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Defaulted_Depths_Require_A_Trajectory)
+{
+    const auto schedule = [](std::string_view top_depth, std::string_view depth)
+    {
+        return fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELSEGS
+  'W1'    {}      2000      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    4     1      2     2025   {}    0.15 1.0e-5 /
+/
+)", top_depth, depth);
+    };
+
+    checkMswInputError(mswTrajectoryDeck(schedule("1*", "2025")), "WELSEGS",
+        "TOP_DEPTH is defaulted for segment 1 in WELSEGS for well W1, but the well "
+        "has no WELTRAJ trajectory to take segment node depths from. Give an explicit "
+        "TOP_DEPTH, or define the trajectory with WELTRAJ before WELSEGS.");
+
+    checkMswInputError(mswTrajectoryDeck(schedule("2000", "1*")), "WELSEGS",
+        "DEPTH is defaulted for segments 3-4 in WELSEGS for well W1, but the well "
+        "has no WELTRAJ trajectory to take segment node depths from. Give an explicit "
+        "DEPTH, or define the trajectory with WELTRAJ before WELSEGS.");
 }
