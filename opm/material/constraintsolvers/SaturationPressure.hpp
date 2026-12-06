@@ -132,6 +132,8 @@ class SaturationPressure
 
     using FluidState = CompositionalFluidState<Scalar, FluidSystem>;
     using ParameterCache = typename FluidSystem::template ParameterCache<Scalar>;
+    using Vector = Dune::FieldVector<Scalar, numComponents>;
+    using Matrix = Dune::FieldMatrix<Scalar, numComponents, numComponents>;
 
 public:
     using CompVec = std::array<Scalar, numComponents>;
@@ -254,6 +256,9 @@ private:
     // Number of substitution iterations between acceleration attempts. A sweep
     // resolved the most bubble and dew states with intervals from three to five.
     static constexpr int accelerationInterval_ = 4;
+    // Substitution passes of an incipient-phase or stability trial before
+    // Newton steps finish it.
+    static constexpr int maxSubstitutions_ = 500;
     // Upper bound for the acceleration eigenvalue ratio. Keeping it below one
     // bounds r / (1 - r), the extrapolation factor.
     static constexpr Scalar maxAccelerationRatio_ = 0.98;
@@ -318,6 +323,18 @@ private:
             Y[c] = vapourLike ? K[c] * z[c] : z[c] / K[c];
         }
         return Y;
+    }
+
+    // Every equilibrium ratio, Y_i / z_i or its inverse, lies within
+    // trivialKDistance_ of one in log terms.
+    static bool isTrivial_(const CompVec& Y, const CompVec& z)
+    {
+        for (int c = 0; c < numComponents; ++c) {
+            if (z[c] > 0.0 && !(std::abs(std::log(Y[c] / z[c])) < trivialKDistance_)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     static Scalar compositionDistance_(const CompVec& w, const CompVec& z)
@@ -390,59 +407,6 @@ private:
     }
 
     /*!
-     * \brief Apply bounded dominant-eigenvalue extrapolation to a fixed-point
-     *        iterate.
-     *
-     * Let \f$d^n=\ln v^{n+1}-\ln v^n\f$ be the current logarithmic update and
-     * \f$d^{n-1}\f$ the previous one. The dominant contraction factor and the
-     * remaining geometric-series correction are estimated as
-     * \f[
-     *     r = \frac{d^n\mathbin{\cdot}d^{n-1}}
-     *              {d^{n-1}\mathbin{\cdot}d^{n-1}},
-     *     \qquad
-     *     \Delta\ln v_i = \frac{r}{1-r}d_i^n.
-     * \f]
-     * Only aligned updates (\f$r>0\f$) are accelerated. The estimate is capped
-     * at 0.98 and each component correction at \f$|\Delta\ln v_i|\leq\ln 2\f$,
-     * so a single extrapolation changes a positive amount by at most a factor
-     * of two and cannot deliberately underflow it to zero.
-     *
-     * \param[in,out] values Positive fixed-point variables \f$v\f$.
-     * \param[in] d Current logarithmic update \f$d^n\f$.
-     * \param[in] dPrev Previous logarithmic update \f$d^{n-1}\f$.
-     */
-    static void accelerate_(CompVec& values, const CompVec& d, const CompVec& dPrev)
-    {
-        Scalar num = 0.0;
-        Scalar den = 0.0;
-        for (int c = 0; c < numComponents; ++c) {
-            num += d[c] * dPrev[c];
-            den += dPrev[c] * dPrev[c];
-        }
-        if (!positiveFinite_(den) || !positiveFinite_(num)) {
-            return;
-        }
-        const Scalar ratio = std::min(num / den, maxAccelerationRatio_);
-        const Scalar remaining = ratio / (1.0 - ratio);
-        constexpr Scalar maxStep = std::numbers::ln2_v<Scalar>;
-        CompVec next = values;
-        for (int c = 0; c < numComponents; ++c) {
-            if (values[c] == 0.0) { // Absent component in a stability trial.
-                continue;
-            }
-            const Scalar step = remaining * d[c];
-            if (!std::isfinite(step)) {
-                return;
-            }
-            next[c] *= std::exp(std::clamp(step, -maxStep, maxStep));
-            if (!positiveFinite_(next[c])) {
-                return;
-            }
-        }
-        values = next;
-    }
-
-    /*!
      * \brief Evaluate the pressure-independent numerator of the Wilson
      *        equilibrium-ratio estimate.
      *
@@ -478,128 +442,45 @@ private:
         return K;
     }
 
-    /*!
-     * \brief Test a candidate known phase in the omitted tangent-plane trial
-     *        direction.
-     *
-     * The method starts an additional Wilson-initialised trial on the same EOS
-     * root as the known phase, covering the direction omitted by the saturation
-     * iteration. For \f$w_i=Y_i/\sum_jY_j\f$, successive substitution applies
-     * \f[
-     *     Y_i^{n+1} = z_i
-     *       \frac{\phi_i(T,p,z)}{\phi_i(T,p,w^n)}.
-     * \f]
-     * At a converged stationary point, \f$\sum_iY_i>1\f$ is equivalent to a
-     * negative tangent-plane distance and therefore proves that \f$z\f$ is
-     * unstable. A sum at or below one passes this trial within tolerance.
-     * Slowly contracting trials are completed by stationaryTrial_(); numerical
-     * failure produces Stability::Indeterminate rather than a stability claim.
-     *
-     * \param[in] fs Fluid state containing \f$T\f$, \f$p\f$, \f$z\f$, and the EOS region.
-     * \param[in] z Composition of the phase being tested.
-     * \param[in] knownPhaseIdx EOS phase/root used by the known phase and trial.
-     * \param[in] wilsonK Wilson equilibrium-ratio estimate at the trial pressure.
-     * \param[in] knownIsLiquid Selects the heavy or light Wilson trial direction.
-     */
-    static Stability knownPhaseStability_(const FluidState& fs,
-                                          const CompVec& z,
-                                          const unsigned knownPhaseIdx,
-                                          const CompVec& wilsonK,
-                                          const bool knownIsLiquid)
+    enum class TrialStatus { Converged, Unconverged, Failed };
+
+    // A tangent-plane trial: its unnormalised amounts Y and their sum S_Y.
+    struct StationaryTrial
     {
-        // The known phase keeps its own state; the trial takes its root type
-        // through the same phase index in a second state.
-        ParameterCache knownCache(fs.eosRegionIndex());
-        knownCache.updatePhase(fs, knownPhaseIdx);
-        CompVec lnPhiZ;
+        TrialStatus status;
+        CompVec Y;
+        Scalar sum;
+    };
+
+    /*!
+     * \brief Apply bounded dominant-eigenvalue extrapolation to a fixed-point
+     *        iterate in logarithmic variables.
+     *
+     * Let \f$d^n=u^{n+1}-u^n\f$ be the current update and \f$d^{n-1}\f$ the
+     * previous one. The dominant contraction factor and the remaining
+     * geometric-series correction are estimated as
+     * \f[
+     *     r = \frac{d^n\mathbin{\cdot}d^{n-1}}
+     *              {d^{n-1}\mathbin{\cdot}d^{n-1}},
+     *     \qquad
+     *     \Delta u_i = \frac{r}{1-r}d_i^n.
+     * \f]
+     * Only aligned updates (\f$r>0\f$) are accelerated. The estimate is capped
+     * at maxAccelerationRatio_ and each correction at \f$\ln 2\f$, so one
+     * extrapolation changes an amount by at most a factor of two.
+     */
+    static void accelerate_(Vector& u, const Vector& d, const Vector& dPrev)
+    {
+        const Scalar num = d.dot(dPrev);
+        const Scalar den = dPrev.dot(dPrev);
+        if (!positiveFinite_(den) || !positiveFinite_(num)) {
+            return;
+        }
+        const Scalar ratio = std::min(num / den, maxAccelerationRatio_);
+        const Scalar remaining = ratio / (1.0 - ratio);
         for (int c = 0; c < numComponents; ++c) {
-            lnPhiZ[c] = std::log(
-                FluidSystem::fugacityCoefficient(fs, knownCache, knownPhaseIdx, c));
-            if (!std::isfinite(lnPhiZ[c])) {
-                return Stability::Indeterminate;
-            }
+            u[c] += limitLogStep_(remaining * d[c]);
         }
-
-        // A liquid is tested against a heavier liquid, a vapour against a
-        // lighter vapour: the direction the incipient-phase search leaves out.
-        CompVec Y = trialAmounts_(wilsonK, z, /*vapourLike=*/!knownIsLiquid);
-
-        auto trial = fs;
-        ParameterCache trialCache(fs.eosRegionIndex());
-        // Dominant-eigenvalue extrapolation, as in the saturation search.
-        CompVec dPrev{};
-        Scalar sumPrev = std::numeric_limits<Scalar>::quiet_NaN();
-        int settled = 0;
-        constexpr int maxStabilityIterations = 500;
-        for (int iter = 0; iter < maxStabilityIterations; ++iter) {
-            // Seed with Scalar{0} so std::accumulate stays in Scalar rather
-            // than widening float instantiations to double.
-            const Scalar sumY = std::accumulate(Y.begin(), Y.end(), Scalar{0});
-            if (!positiveFinite_(sumY)) {
-                return Stability::Indeterminate;
-            }
-            for (int c = 0; c < numComponents; ++c) {
-                trial.setMoleFraction(knownPhaseIdx, c, Y[c] / sumY);
-            }
-            const int unchanged = iter == 0
-                ? ParameterCache::None : ParameterCache::Temperature | ParameterCache::Pressure;
-            trialCache.updatePhase(trial, knownPhaseIdx, unchanged);
-
-            Scalar change = 0.0;
-            Scalar sumNew = 0.0;
-            CompVec d{};
-            for (int c = 0; c < numComponents; ++c) {
-                if (z[c] <= 0.0) {
-                    Y[c] = 0.0;
-                    continue;
-                }
-                const Scalar lnPhiY =
-                    std::log(FluidSystem::fugacityCoefficient(trial, trialCache, knownPhaseIdx, c));
-                const Scalar Ynew = std::exp(std::log(z[c]) + lnPhiZ[c] - lnPhiY);
-                if (!positiveFinite_(Ynew) || !positiveFinite_(Y[c])) {
-                    return Stability::Indeterminate;
-                }
-                change = std::max(change, std::abs(Ynew - Y[c]) / std::max(Scalar{1}, Ynew));
-                d[c] = std::log(Ynew) - std::log(Y[c]);
-                Y[c] = Ynew;
-                sumNew += Ynew;
-            }
-            // At a stationary point the total decides stability. A flat total
-            // during iteration does not establish stationarity: near critical
-            // states use Newton to finish the slowly contracting trial.
-            const auto verdict = [](const Scalar total) {
-                return total > 1.0 + stabilityTolerance_
-                    ? Stability::Unstable : Stability::Stable;
-            };
-            if (change < boundaryResidualTolerance_) {
-                return verdict(sumNew);
-            }
-            if (std::abs(sumNew - sumPrev)
-                <= nonlinearTolerance_ * std::max(Scalar{1}, sumNew)) {
-                if (++settled == 8) {
-                    CompVec candidate = Y;
-                    Scalar total{};
-                    if (stationaryTrial_(fs, z, knownPhaseIdx, knownPhaseIdx,
-                                         candidate, total)) {
-                        return verdict(total);
-                    }
-                }
-            }
-            else {
-                settled = 0;
-            }
-            sumPrev = sumNew;
-            if (iter % accelerationInterval_ == accelerationInterval_ - 1) {
-                accelerate_(Y, d, dPrev);
-            }
-            dPrev = d;
-        }
-        Scalar total{};
-        if (stationaryTrial_(fs, z, knownPhaseIdx, knownPhaseIdx, Y, total)) {
-            return total > 1.0 + stabilityTolerance_
-                ? Stability::Unstable : Stability::Stable;
-        }
-        return Stability::Indeterminate;
     }
 
     /*!
@@ -610,45 +491,54 @@ private:
      * all present components positive. With \f$S_Y=\sum_j\exp(u_j)\f$ and
      * \f$w_i=\exp(u_i)/S_Y\f$, the nonlinear residual is
      * \f[
-     *     R_i(u) = u_i + \ln\phi_i(T,p,w)
-     *              - \ln z_i - \ln\phi_i(T,p,z).
+     *     R_i(u) = u_i + \ln\phi_i^{trial}(T,p,w)
+     *              - \ln z_i - \ln\phi_i^{known}(T,p,z).
      * \f]
      * Thus \f$R_i=0\f$ is the stationary equation
-     * \f$Y_i=z_i\phi_i(z)/\phi_i(w)\f$. The first iterations use the equivalent
-     * fixed-point update \f$u_i\leftarrow u_i-R_i\f$, limited to \f$\ln 2\f$
-     * per component. The method then forms a finite-difference Jacobian in
-     * \f$u\f$ and accepts damped Newton steps only when they reduce
-     * \f$\lVert R\rVert_\infty\f$.
+     * \f$Y_i=z_i\phi_i^{known}(z)/\phi_i^{trial}(w)\f$. An incipient phase
+     * takes the other EOS root than the known phase; a stability trial takes
+     * the same one.
      *
-     * \param[in] fs Fluid state containing the fixed \f$T\f$ and \f$p\f$, and the EOS region.
-     * \param[in] z Composition and reference fugacity of the known phase.
+     * Successive substitution \f$u\leftarrow u-R\f$ runs first and is
+     * extrapolated every accelerationInterval_ passes. If it has not
+     * converged after \p substitutions passes, damped Newton steps with a
+     * finite-difference Jacobian in \f$u\f$ finish the trial. A Newton step
+     * is accepted only when it reduces \f$\lVert R\rVert_\infty\f$; otherwise
+     * a substitution step limited to \f$\ln 2\f$ per component is taken.
+     *
+     * \param[in] fs State at the trial temperature and pressure with the known
+     *               phase at \p z.
+     * \param[in] z Composition of the known phase.
      * \param[in] knownPhase EOS root used to evaluate \f$\phi_i(T,p,z)\f$.
      * \param[in] trialPhase EOS root used to evaluate \f$\phi_i(T,p,w)\f$.
-     * \param[in,out] Y Initial and converged unnormalised trial amounts.
-     * \param[out] sum Converged value of \f$S_Y=\sum_iY_i\f$.
-     * \return true only when the stationary residual converges.
+     * \param[in] start Initial trial amounts, positive for every present
+     *                  component.
+     * \param[in] substitutions Substitution passes before Newton steps.
+     * \return Failed if substitution reaches a non-finite value; otherwise the
+     *         last iterate, Converged once
+     *         \f$\lVert R\rVert_\infty<\f$ nonlinearTolerance_. An unconverged
+     *         trial returns where substitution stopped.
      */
-    static bool stationaryTrial_(const FluidState& fs,
-                                 const CompVec& z,
-                                 const unsigned knownPhase,
-                                 const unsigned trialPhase,
-                                 CompVec& Y,
-                                 Scalar& sum)
+    static StationaryTrial stationaryTrial_(const FluidState& fs,
+                                            const CompVec& z,
+                                            const unsigned knownPhase,
+                                            const unsigned trialPhase,
+                                            const CompVec& start,
+                                            const int substitutions)
     {
-        using Vector = Dune::FieldVector<Scalar, numComponents>;
-        using Matrix = Dune::FieldMatrix<Scalar, numComponents, numComponents>;
+        const StationaryTrial failed{TrialStatus::Failed, start, Scalar{0}};
         ParameterCache cache(fs.eosRegionIndex());
         cache.updatePhase(fs, knownPhase);
-        CompVec target{};
+        Vector target(0.0);
         Vector u(0.0);
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
-                if (!positiveFinite_(Y[c])) {
-                    return false;
+                if (!positiveFinite_(start[c])) {
+                    return failed;
                 }
                 target[c] = std::log(z[c])
                     + std::log(FluidSystem::fugacityCoefficient(fs, cache, knownPhase, c));
-                u[c] = std::log(Y[c]);
+                u[c] = std::log(start[c]);
             }
         }
         auto trial = fs;
@@ -685,66 +575,91 @@ private:
             }
             return true;
         };
+        const auto result = [&z](const TrialStatus status, const Vector& v) {
+            StationaryTrial out{status, {}, Scalar{0}};
+            for (int c = 0; c < numComponents; ++c) {
+                out.Y[c] = z[c] > 0.0 ? std::exp(v[c]) : Scalar{0};
+                out.sum += out.Y[c];
+            }
+            return out;
+        };
 
-        // Allow substitution to converge before forming the Newton Jacobian.
-        constexpr int maxTrialIterations = 100;
-        constexpr int substitutionPasses = 8;
-        constexpr int maxBacktracks = 10;
-        for (int iter = 0; iter < maxTrialIterations; ++iter) {
-            Vector r;
+        Vector r;
+        Vector dPrev(0.0);
+        Vector evaluated = u;
+        for (int iter = 0; iter < substitutions; ++iter) {
             if (!residual(u, r)) {
-                return false;
+                return failed;
+            }
+            if (r.infinity_norm() < nonlinearTolerance_) {
+                return result(TrialStatus::Converged, u);
+            }
+            evaluated = u;
+            Vector d = r;
+            d *= -1.0;
+            u += d;
+            if (iter % accelerationInterval_ == accelerationInterval_ - 1) {
+                accelerate_(u, d, dPrev);
+            }
+            dPrev = d;
+        }
+
+        // The last substitution step can leave the region where the EOS has a
+        // finite residual; fall back to the iterate before it.
+        if (!residual(u, r)) {
+            u = evaluated;
+        }
+        const Vector substituted = u;
+        constexpr int maxNewtonIterations = 100;
+        constexpr int maxBacktracks = 10;
+        for (int iter = 0; iter < maxNewtonIterations; ++iter) {
+            if (!residual(u, r)) {
+                break;
             }
             const Scalar norm = r.infinity_norm();
             if (norm < nonlinearTolerance_) {
-                sum = 0.0;
-                for (int c = 0; c < numComponents; ++c) {
-                    Y[c] = z[c] > 0.0 ? std::exp(u[c]) : Scalar{0};
-                    sum += Y[c];
-                }
-                return positiveFinite_(sum);
+                return result(TrialStatus::Converged, u);
             }
 
+            Matrix jac(0.0);
+            bool jacobianFinite = true;
+            // A fixed step in ln Y gives a relative perturbation of Y.
+            constexpr Scalar h = jacobianStep_;
+            for (int c = 0; c < numComponents && jacobianFinite; ++c) {
+                Vector v = u;
+                v[c] += h;
+                Vector perturbed;
+                jacobianFinite = residual(v, perturbed);
+                for (int row = 0; row < numComponents; ++row) {
+                    jac[row][c] = (perturbed[row] - r[row]) / h;
+                }
+            }
+            if (!jacobianFinite) {
+                break;
+            }
             bool accepted = false;
-            if (iter >= substitutionPasses) {
-                Matrix jac(0.0);
-                // A fixed step in ln Y gives a relative perturbation of Y.
-                constexpr Scalar h = jacobianStep_;
-                for (int c = 0; c < numComponents; ++c) {
+            Vector step;
+            try {
+                jac.solve(step, r);
+                // Cap the first trial step at two in the log variables.
+                const Scalar stepNorm = step.infinity_norm();
+                Scalar damping = (stepNorm > 0.0)
+                    ? std::min(Scalar{1}, Scalar{2} / stepNorm)
+                    : Scalar{1};
+                for (int backtrack = 0; backtrack < maxBacktracks; ++backtrack) {
                     Vector v = u;
-                    v[c] += h;
-                    Vector perturbed;
-                    if (!residual(v, perturbed)) {
-                        return false;
+                    v.axpy(-damping, step);
+                    Vector next;
+                    if (residual(v, next) && next.infinity_norm() < norm) {
+                        u = v;
+                        accepted = true;
+                        break;
                     }
-                    for (int row = 0; row < numComponents; ++row) {
-                        jac[row][c] = (perturbed[row] - r[row]) / h;
-                    }
+                    damping *= 0.5;
                 }
-                Vector step;
-                try {
-                    jac.solve(step, r);
-                    // Cap the first trial step at two in the log variables.
-                    const Scalar stepNorm = step.infinity_norm();
-                    Scalar damping = (stepNorm > 0.0)
-                        ? std::min(Scalar{1}, Scalar{2} / stepNorm)
-                        : Scalar{1};
-                    for (int backtrack = 0; backtrack < maxBacktracks; ++backtrack) {
-                        Vector v = u;
-                        v.axpy(-damping, step);
-                        Vector next;
-                        if (residual(v, next) && next.infinity_norm() < norm) {
-                            u = v;
-                            accepted = true;
-                            break;
-                        }
-                        damping *= 0.5;
-                    }
-                }
-                catch (const Dune::FMatrixError&) {
-                    // A singular Newton system does not invalidate the
-                    // substitution step or establish phase stability.
-                }
+            }
+            catch (const Dune::FMatrixError&) {
+                // A singular Newton system leaves the substitution step.
             }
             if (!accepted) {
                 for (int c = 0; c < numComponents; ++c) {
@@ -752,7 +667,41 @@ private:
                 }
             }
         }
-        return false;
+        return result(TrialStatus::Unconverged, substituted);
+    }
+
+    /*!
+     * \brief Test a candidate known phase in the omitted tangent-plane trial
+     *        direction.
+     *
+     * A Wilson-initialised trial on the same EOS root as the known phase
+     * covers the direction the saturation iteration leaves out: a liquid is
+     * tested against a heavier liquid, a vapour against a lighter vapour. At
+     * a converged stationary point, \f$\sum_iY_i>1\f$ is equivalent to a
+     * negative tangent-plane distance and therefore proves that \f$z\f$ is
+     * unstable. A sum at or below one passes this trial within tolerance. A
+     * trial that does not converge gives Stability::Indeterminate rather
+     * than a stability claim.
+     *
+     * \param[in] fs Fluid state containing \f$T\f$, \f$p\f$, \f$z\f$, and the EOS region.
+     * \param[in] z Composition of the phase being tested.
+     * \param[in] knownPhaseIdx EOS phase/root used by the known phase and trial.
+     * \param[in] wilsonK Wilson equilibrium-ratio estimate at the trial pressure.
+     * \param[in] knownIsLiquid Selects the heavy or light Wilson trial direction.
+     */
+    static Stability knownPhaseStability_(const FluidState& fs,
+                                          const CompVec& z,
+                                          const unsigned knownPhaseIdx,
+                                          const CompVec& wilsonK,
+                                          const bool knownIsLiquid)
+    {
+        const auto trial = stationaryTrial_(fs, z, knownPhaseIdx, knownPhaseIdx,
+                                            trialAmounts_(wilsonK, z, !knownIsLiquid),
+                                            maxSubstitutions_);
+        if (trial.status != TrialStatus::Converged) {
+            return Stability::Indeterminate;
+        }
+        return trial.sum > 1.0 + stabilityTolerance_ ? Stability::Unstable : Stability::Stable;
     }
 
     // The fixed inputs of an envelope trace: the feed state with both phases
@@ -830,6 +779,9 @@ private:
         if (!knownPhase) {
             return std::nullopt;
         }
+        // Neighbouring pressures supply close starting amounts, so Newton
+        // steps take over early.
+        constexpr int traceSubstitutions = 8;
         Scalar best = -std::numeric_limits<Scalar>::infinity();
         CompVec bestY{};
         bool complete = true;
@@ -840,16 +792,17 @@ private:
                 if (wilsonStart) {
                     candidate = trialAmounts_(wilsonK_(trace.Kp, p), z, trialPhase == gasPhaseIdx);
                 }
-                Scalar sum{};
-                if (!stationaryTrial_(fs, z, *knownPhase, trialPhase, candidate, sum)) {
+                const auto trial = stationaryTrial_(fs, z, *knownPhase, trialPhase, candidate,
+                                                    traceSubstitutions);
+                if (trial.status != TrialStatus::Converged) {
                     continue;
                 }
                 converged = true;
                 // The trivial zero is not a sign for root bracketing.
-                if (compositionDistance_(normalized_(candidate), z) > distinctCompositionDistance_
-                    && std::log(sum) > best) {
-                    best = std::log(sum);
-                    bestY = candidate;
+                if (compositionDistance_(normalized_(trial.Y), z) > distinctCompositionDistance_
+                    && std::log(trial.sum) > best) {
+                    best = std::log(trial.sum);
+                    bestY = trial.Y;
                 }
             }
             complete = complete && converged;
@@ -1120,135 +1073,6 @@ private:
         return end ? dewPointAt(*end) : std::nullopt;
     }
 
-    // Whether the fixed-pressure substitution converged, and whether every
-    // K_i of the result lies within trivialKDistance_ of one.
-    struct FixedPressureSolve
-    {
-        bool converged;
-        bool trivial;
-    };
-
-    /*!
-     * \brief Solve fugacity equality at the pressure of a branch search.
-     *
-     * Successive substitution solves
-     * \f[
-     *     K_i^{n+1}=\frac{\phi_i^L(z)}{\phi_i^V(y^n)}
-     *         \quad\hbox{(bubble)},
-     *     \qquad
-     *     K_i^{n+1}=\frac{\phi_i^L(x^n)}{\phi_i^V(z)}
-     *         \quad\hbox{(dew)},
-     * \f]
-     * with \f$y_i^n=K_i^nz_i/S_b\f$ or \f$x_i^n=z_i/(K_i^nS_d)\f$, and
-     * extrapolates every accelerationInterval_ passes. A slowly contracting
-     * substitution is completed by stationaryTrial_() at the same pressure.
-     *
-     * \param[in] feed State at the search pressure with the known phase at \p z.
-     * \param[in] z Composition of the known phase.
-     * \param[in] bubble Whether the known phase is the liquid.
-     * \param[in,out] K Starting ratios in, the last iterate out.
-     * \return the convergence of K, or no value after a non-finite iterate.
-     */
-    static std::optional<FixedPressureSolve> solveAtPressure_(const FluidState& feed,
-                                                              const CompVec& z,
-                                                              const bool bubble,
-                                                              CompVec& K)
-    {
-        constexpr int maxSubstitutionIterations = 500;
-        const auto knownPhaseIdx = bubble ? oilPhaseIdx : gasPhaseIdx;
-        const auto incipientPhaseIdx = bubble ? gasPhaseIdx : oilPhaseIdx;
-
-        auto fs = feed;
-        ParameterCache paramCache(fs.eosRegionIndex());
-        CompVec phiKnown;
-
-        bool trivial = false;
-        bool converged = false;
-        // The previous change of ln K, for the dominant-eigenvalue
-        // extrapolation below.
-        CompVec dPrev{};
-        for (int inner = 0; inner < maxSubstitutionIterations; ++inner) {
-            if (!std::ranges::all_of(K, positiveFinite_)) {
-                return std::nullopt;
-            }
-            const CompVec incipient = trialAmounts_(K, z, bubble);
-            const Scalar sum = std::accumulate(incipient.begin(), incipient.end(), Scalar{0});
-            if (!positiveFinite_(sum)) {
-                return std::nullopt;
-            }
-            for (int c = 0; c < numComponents; ++c) {
-                fs.setMoleFraction(incipientPhaseIdx, c, incipient[c] / sum);
-            }
-
-            // The known phase is fixed throughout the substitution at this pressure.
-            if (inner == 0) {
-                paramCache.updatePhase(fs, knownPhaseIdx);
-                for (int c = 0; c < numComponents; ++c) {
-                    phiKnown[c] = FluidSystem::fugacityCoefficient(
-                        fs, paramCache, knownPhaseIdx, c);
-                }
-            }
-            const int unchanged = inner == 0
-                ? ParameterCache::None : ParameterCache::Temperature | ParameterCache::Pressure;
-            paramCache.updatePhase(fs, incipientPhaseIdx, unchanged);
-
-            Scalar change = 0.0;
-            trivial = true;
-            CompVec d;
-            for (int c = 0; c < numComponents; ++c) {
-                const Scalar phiIncipient = FluidSystem::fugacityCoefficient(
-                    fs, paramCache, incipientPhaseIdx, c);
-                const Scalar newK = bubble ? phiKnown[c] / phiIncipient
-                                          : phiIncipient / phiKnown[c];
-                if (!positiveFinite_(newK)) {
-                    return std::nullopt;
-                }
-                // Relative to the magnitude of K: an absolute measure is
-                // unreachable for the large K of a light component.
-                change = std::max(change, std::abs(newK - K[c]) /
-                                          std::max(Scalar{1}, std::abs(newK)));
-                trivial = trivial && (std::abs(newK - 1.0) < trivialKDistance_);
-                d[c] = std::log(newK) - std::log(K[c]);
-                K[c] = newK;
-            }
-            if (change < nonlinearTolerance_) {
-                converged = true;
-                break;
-            }
-
-            if (inner % accelerationInterval_ == accelerationInterval_ - 1) {
-                accelerate_(K, d, dPrev);
-            }
-            dPrev = d;
-        }
-        if (converged) {
-            return FixedPressureSolve{true, trivial};
-        }
-
-        CompVec candidate = trialAmounts_(K, z, bubble);
-        Scalar candidateSum{};
-        if (!stationaryTrial_(fs, z, knownPhaseIdx, incipientPhaseIdx, candidate, candidateSum)) {
-            return FixedPressureSolve{false, trivial};
-        }
-        for (int c = 0; c < numComponents; ++c) {
-            fs.setMoleFraction(incipientPhaseIdx, c, candidate[c] / candidateSum);
-        }
-        paramCache.updatePhase(fs, incipientPhaseIdx);
-        trivial = true;
-        for (int c = 0; c < numComponents; ++c) {
-            const Scalar phiIncipient = FluidSystem::fugacityCoefficient(
-                fs, paramCache, incipientPhaseIdx, c);
-            const Scalar newK = bubble ? phiKnown[c] / phiIncipient
-                                      : phiIncipient / phiKnown[c];
-            if (!positiveFinite_(newK)) {
-                return std::nullopt;
-            }
-            trivial = trivial && (std::abs(newK - 1.0) < trivialKDistance_);
-            K[c] = newK;
-        }
-        return FixedPressureSolve{true, trivial};
-    }
-
     /*!
      * \brief The pressure iteration of a branch search, in \f$q=\ln p\f$.
      *
@@ -1450,8 +1274,18 @@ private:
      * Bubble and upper-dew searches move down from the high-pressure estimate;
      * the lower-dew search moves upward from \f$p_0^d\f$.
      *
-     * At each pressure solveAtPressure_() solves fugacity equality. Once it
-     * converges, \f$F=\ln S\f$ classifies the pressure and drives the
+     * At each pressure an incipient-phase stationaryTrial_() solves fugacity
+     * equality,
+     * \f[
+     *     K_i=\frac{\phi_i^L(z)}{\phi_i^V(y)}
+     *         \quad\hbox{(bubble)},
+     *     \qquad
+     *     K_i=\frac{\phi_i^L(x)}{\phi_i^V(z)}
+     *         \quad\hbox{(dew)},
+     * \f]
+     * with incipient amounts \f$Y_i=K_iz_i\f$ or \f$Y_i=z_i/K_i\f$ and
+     * \f$S=\sum_iY_i\f$. Once it converges, \f$F=\ln S\f$ classifies the
+     * pressure and drives the
      * PressureSearch: \f$F>0\f$ is inside the two-phase region and \f$F<0\f$
      * is outside. A converged \f$S=1\f$ state is returned only after rejecting
      * the trivial \f$K=1\f$ solution, confirming from
@@ -1500,7 +1334,10 @@ private:
             }
         }
 
-        CompVec K = wilsonK_(wilsonKp, p);
+        const auto knownPhaseIdx = bubble ? oilPhaseIdx : gasPhaseIdx;
+        const auto incipientPhaseIdx = bubble ? gasPhaseIdx : oilPhaseIdx;
+        // The incipient amounts carry over to the next pressure.
+        CompVec Y = trialAmounts_(wilsonK_(wilsonKp, p), z, bubble);
         auto fs = feedState_(z, temp, eosRegionIdx);
         PressureSearch search(fromAbove);
         constexpr int maxPressureIterations = 200;
@@ -1509,39 +1346,38 @@ private:
                 return std::nullopt;
             }
             setPressure_(fs, p);
-            const auto solved = solveAtPressure_(fs, z, bubble, K);
-            if (!solved) {
+            const auto trial = stationaryTrial_(fs, z, knownPhaseIdx, incipientPhaseIdx, Y,
+                                                maxSubstitutions_);
+            if (trial.status == TrialStatus::Failed) {
                 return std::nullopt;
             }
-            const bool rootsDistinct = solved->converged && rootsDistinctAtComposition_(fs, z);
+            Y = trial.Y;
+            const bool converged = trial.status == TrialStatus::Converged;
+            const bool rootsDistinct = converged && rootsDistinctAtComposition_(fs, z);
 
-            // The looser triviality tolerance can be met before K converges.
             // Only a converged trial may update the scan endpoint.
-            if (solved->converged && solved->trivial && !rootsDistinct) {
+            if (converged && isTrivial_(Y, z) && !rootsDistinct) {
                 // No nontrivial trial was found. Advance the scan endpoint;
                 // collapse onto one root does not establish phase stability.
                 search.markOutside(p);
                 p = search.bisectOrScan(p);
-                K = wilsonK_(wilsonKp, p);
+                Y = trialAmounts_(wilsonK_(wilsonKp, p), z, bubble);
                 continue;
             }
 
-            const CompVec amounts = trialAmounts_(K, z, bubble);
-            const Scalar sum = std::accumulate(amounts.begin(), amounts.end(), Scalar{0});
+            const Scalar sum = trial.sum;
             if (!positiveFinite_(sum)) {
                 return std::nullopt;
             }
-            // The pressure criterion is only meaningful once the fixed-pressure
-            // substitution has actually reached fugacity equality; exhausting
-            // the inner loop is a failure, not a solution.
-            if (solved->converged && std::abs(sum - 1.0) < boundaryResidualTolerance_) {
+            // The pressure criterion is only meaningful once the trial has
+            // reached fugacity equality.
+            if (converged && std::abs(sum - 1.0) < boundaryResidualTolerance_) {
                 CompVec incipient;
                 for (int c = 0; c < numComponents; ++c) {
-                    incipient[c] = amounts[c] / sum;
+                    incipient[c] = Y[c] / sum;
                 }
                 const CompVec wilsonK = wilsonK_(wilsonKp, p);
                 if (isBranchRoot_(z, incipient, wilsonK, bubble, rootsDistinct)) {
-                    const unsigned knownPhaseIdx = bubble ? oilPhaseIdx : gasPhaseIdx;
                     switch (knownPhaseStability_(fs, z, knownPhaseIdx, wilsonK, bubble)) {
                     case Stability::Stable:
                         return SaturationPoint{p, incipient};
@@ -1554,7 +1390,7 @@ private:
                 // Reject this stationary point and continue searching.
                 search.markOutside(p);
                 p = search.bisectOrScan(p);
-                K = wilsonK_(wilsonKp, p);
+                Y = trialAmounts_(wilsonK_(wilsonKp, p), z, bubble);
                 continue;
             }
 
@@ -1562,9 +1398,9 @@ private:
             // positive inside the two-phase region and negative outside it,
             // and the root is where it vanishes.
             const Scalar f = std::log(sum);
-            if (!solved->converged) {
-                // An exhausted substitution classifies nothing. Let the
-                // carried-over K keep converging within the bracket.
+            if (!converged) {
+                // An unconverged trial classifies nothing. Let the carried-over
+                // amounts keep converging within the bracket.
                 p = search.fixedPointStep(p, f);
                 continue;
             }
