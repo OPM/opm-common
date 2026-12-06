@@ -40,6 +40,8 @@
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <opm/common/OpmLog/KeywordLocation.hpp>
+#include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/OpmLog/StreamLog.hpp>
 
 #include <opm/input/eclipse/Units/Units.hpp>
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
@@ -58,10 +60,13 @@
 #include <memory>
 #include <numeric>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
 
 namespace {
     double cp_rm3_per_db()
@@ -1549,6 +1554,20 @@ END
 )");
     }
 
+    /// Convert a connection transmissibility factor from the deck's units.
+    double siCF(const Opm::Deck& deck, const double cf)
+    {
+        return deck.getActiveUnitSystem()
+            .to_si(Opm::UnitSystem::measure::transmissibility, cf);
+    }
+
+    /// Convert a Kh product from the deck's units.
+    double siKh(const Opm::Deck& deck, const double kh)
+    {
+        return deck.getActiveUnitSystem()
+            .to_si(Opm::UnitSystem::measure::effective_Kh, kh);
+    }
+
     Opm::Schedule comptrajSchedule(const Opm::Deck& deck)
     {
         const auto es = Opm::EclipseState { deck };
@@ -1557,6 +1576,19 @@ END
             deck, es, Opm::ParseContext{}, *std::make_unique<Opm::ErrorGuard>(),
             std::make_shared<Opm::Python>()
         };
+    }
+
+    const Opm::Connection&
+    connectionAt(const Opm::WellConnections& connections, const int i, const int j, const int k)
+    {
+        for (const auto& conn : connections) {
+            if (conn.sameCoordinate(i, j, k)) {
+                return conn;
+            }
+        }
+
+        BOOST_FAIL(fmt::format("No connection at ({},{},{})", i, j, k));
+        return connections[0];
     }
 
     // A vertical main branch through column (3,3) and a lateral running in
@@ -1575,7 +1607,141 @@ WELTRAJ
 /
 )";
 
+    // A main branch going down from the top layer into the middle one and
+    // back up again, entering cell (3,3,1) twice: from MD 2002 to 2010 and
+    // from MD 2030 to 2035.  An interval from MD 2002 to 2012 only covers
+    // the first visit, one from MD 2028 to 2035 only the second.
+    const std::string weltraj_u_shape = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+-- WELL BRANCH   X      Y      TVD     MD
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2015    2015 /
+  'W1'    1     260    250    2015    2025 /
+  'W1'    1     260    250    2005    2035 /
+/
+)";
+
+    /// Connection in cell (3,3,1), which weltraj_u_shape enters twice.
+    const Opm::Connection& reenteredConnection(const Opm::Schedule& sched)
+    {
+        return connectionAt(sched.getWell("W1", 0).getConnections(), 2, 2, 0);
+    }
+
 } // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(Comptraj_Direction_Uses_Cell_Fractions)
+{
+    using Direction = Opm::Connection::Direction;
+    struct Example {
+        std::array<double, 3> displacement;
+        Direction expected;
+    };
+    const auto examples = std::array {
+        Example{{60, 0, 0}, Direction::X},
+        Example{{0, 60, 0}, Direction::Y},
+        Example{{0, 0, 6}, Direction::Z},
+        Example{{20, 0, 5}, Direction::Z},
+        Example{{40, 0, 2}, Direction::X},
+        Example{{40, 40, 0}, Direction::Z},
+        Example{{40, 0, 4}, Direction::Z},
+        Example{{0, 40, 4}, Direction::Z},
+    };
+    for (const auto& example : examples) {
+        for (const bool explicit_cf : {false, true}) {
+            // MAPAXES rotates local X to map Y and local Y to map -X.
+            for (const bool rotated : {false, true}) {
+                const auto point = [rotated](const double x, const double y)
+                { return rotated ? std::array{-y, x} : std::array{x, y}; };
+                const auto start = point(210, 210);
+                const auto end = point(210 + example.displacement[0],
+                                       210 + example.displacement[1]);
+                const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000 OIL /
+/
+WELTRAJ
+  'W1' 1 {} {} 2002 0 /
+  'W1' 1 {} {} {} 100 /
+/
+COMPTRAJ
+  'W1' 1 0 100 2* 1* 1* {} 0.25 {} 0 /
+/
+)", start[0], start[1], end[0], end[1], 2002 + example.displacement[2],
+                    explicit_cf ? "10" : "1*", explicit_cf ? "100" : "1*");
+                const auto deck = comptrajDeck(schedule,
+                    std::string{rotated ? "MAPAXES\n -1 0 0 0 0 1 /\n" : ""}
+                    + "EQUALS\n PERMY 25 /\n/\n");
+                const auto sched = comptrajSchedule(deck);
+                const auto& connections = sched.getWell("W1", 0).getConnections();
+                BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{1});
+                const auto& conn = connections[0];
+                BOOST_CHECK(conn.dir() == example.expected);
+                const auto& units = deck.getActiveUnitSystem();
+                const auto permx = units.to_si(Opm::UnitSystem::measure::permeability, 100);
+                const auto permy = units.to_si(Opm::UnitSystem::measure::permeability, 25);
+                const auto permz = units.to_si(Opm::UnitSystem::measure::permeability, 10);
+                const auto expected_ke = example.expected == Direction::X
+                    ? std::sqrt(permy * permz)
+                    : example.expected == Direction::Y
+                    ? std::sqrt(permx * permz)
+                    : std::sqrt(permx * permy);
+                BOOST_CHECK_CLOSE(conn.Ke(), expected_ke, 1.0e-8);
+                if (explicit_cf) {
+                    BOOST_CHECK_CLOSE(conn.CF(), siCF(deck, 10), 1.0e-8);
+                    BOOST_CHECK_CLOSE(conn.Kh(), siKh(deck, 100), 1.0e-8);
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Direction_Combines_Individual_Crossings)
+{
+    using Direction = Opm::Connection::Direction;
+    using Contribution = Opm::Connection::IntervalContribution;
+    const auto weaker = Contribution{
+        .interval = {.branch = 1, .top = 0, .bottom = 10},
+        .ctf = {.CF = 16, .Ke = 2},
+        .direction = Direction::X,
+        .strongest_crossing_cf = 8,
+    };
+    const auto stronger = Contribution{
+        .interval = {.branch = 2, .top = 0, .bottom = 10},
+        .ctf = {.CF = 10, .Ke = 3},
+        .direction = Direction::Y,
+        .strongest_crossing_cf = 10,
+    };
+    for (const bool reversed : {false, true}) {
+        auto conn = Opm::Connection{};
+        conn.addIntervalContribution(reversed ? stronger : weaker);
+        conn.addIntervalContribution(reversed ? weaker : stronger);
+        BOOST_CHECK(conn.dir() == Direction::Y);
+        BOOST_CHECK_EQUAL(conn.Ke(), 3);
+        BOOST_CHECK_EQUAL(conn.CF(), 26);
+        conn.removeIntervalContribution(stronger.interval);
+        BOOST_CHECK(conn.dir() == Direction::X);
+        BOOST_CHECK_EQUAL(conn.Ke(), 2);
+
+        auto tied = stronger;
+        tied.strongest_crossing_cf = weaker.strongest_crossing_cf;
+        conn.addIntervalContribution(tied);
+        BOOST_CHECK(conn.dir() == Direction::X);
+        BOOST_CHECK_EQUAL(conn.Ke(), 2);
+        auto reverse_tie = Opm::Connection{};
+        reverse_tie.addIntervalContribution(tied);
+        reverse_tie.addIntervalContribution(weaker);
+        BOOST_CHECK(reverse_tie.dir() == Direction::X);
+        BOOST_CHECK_EQUAL(reverse_tie.Ke(), 2);
+
+        auto changed = weaker;
+        changed.direction = Direction::Z;
+        BOOST_CHECK(!(changed == weaker));
+        changed = weaker;
+        changed.strongest_crossing_cf += 1;
+        BOOST_CHECK(!(changed == weaker));
+    }
+}
 
 BOOST_AUTO_TEST_CASE(Comptraj_Branch_Number_Must_Be_Positive)
 {
@@ -1655,6 +1821,180 @@ BOOST_AUTO_TEST_CASE(Comptraj_Perforation_Interval_Must_Lie_On_The_Branch)
 
         BOOST_CHECK_THROW(comptrajSchedule(deck), Opm::OpmInputError);
     }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Interval_Wholly_Within_One_Cell_Creates_Connection)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2002    2002 /
+  'W1'    1     260    250    2004    2012.198 /
+  'W1'    1     260    260    2008    2022.968 /
+/
+COMPTRAJ
+-- CF and Kh defaulted, so they are calculated from the cell properties.
+  'W1'    1    2002   2022.968   2*     1*    1*   1*  0.25  1*  0 /
+/
+)";
+    const auto deck = comptrajDeck(schedule);
+    const auto sched = comptrajSchedule(deck);
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{1});
+    const auto& conn = connectionAt(connections, 2, 2, 0);
+    BOOST_CHECK_CLOSE(conn.CF(), siCF(deck, 8.69319), 1.0e-4);
+    BOOST_CHECK_CLOSE(conn.Kh(), siKh(deck, 748.331), 1.0e-4);
+    // A single straight piece from the first to the last point of the interval.
+    BOOST_CHECK_CLOSE(conn.ctfProperties().connection_length,
+                      std::hypot(10.0, 10.0, 6.0),
+                      1.0e-8);
+
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Zero_Projected_Cell_Dimension_IsIgnored)
+{
+    const auto deck = Opm::Parser{}.parseString(R"(
+RUNSPEC
+METRIC
+START
+  18 MAR 2026 /
+OIL
+WATER
+DIMENS
+  1 1 1 /
+TABDIMS
+/
+EQLDIMS
+/
+WELLDIMS
+  1 10 1 1 /
+GRID
+COORD
+  100   0 2000   0   0 2010
+  100   0 2010   0   0 2020
+  100 100 2000   0 100 2010
+  100 100 2010   0 100 2020 /
+ZCORN
+  2000 2010 2000 2010 2010 2020 2010 2020 /
+EQUALS
+  PERMX 100 /
+  PERMY 100 /
+  PERMZ 10 /
+  PORO 0.3 /
+/
+PROPS
+DENSITY
+  800 1000 1 /
+SOLUTION
+EQUIL
+  2010 200 2010 1.23 1995 0.0 1* 1* -5 /
+SCHEDULE
+WELSPECS
+  'W1' 'G' 1 1 2000 OIL /
+/
+WELTRAJ
+  'W1' 1 50 50 2004 2004 /
+  'W1' 1 50 50 2016 2016 /
+/
+COMPTRAJ
+  'W1' 1 2004 2016 2* 1* 1* 10.0 0.25 100 0 /
+/
+TSTEP
+  1 /
+END
+)");
+
+    const auto es = Opm::EclipseState{deck};
+    const auto& grid = es.getInputGrid();
+    const auto cell_dims = grid.getCellDims(0);
+
+    BOOST_REQUIRE(grid.cellActive(0));
+    BOOST_REQUIRE(grid.isValidCellGeomtry(0, deck.getActiveUnitSystem()));
+    BOOST_REQUIRE_EQUAL(cell_dims[0], 0.0);
+    BOOST_REQUIRE_GT(grid.getCellVolume(0), 0.0);
+
+    std::ostringstream warnings;
+    Opm::OpmLog::addBackend("STREAM",
+                            std::make_shared<Opm::StreamLog>(warnings, Opm::Log::MessageType::Warning));
+
+    try {
+        Opm::ErrorGuard errors;
+        const auto sched = Opm::Schedule {
+            deck, es, Opm::ParseContext{}, errors, std::make_shared<Opm::Python>()
+        };
+        BOOST_CHECK(sched.getWell("W1", 0).getConnections().empty());
+    }
+    catch (...) {
+        Opm::OpmLog::removeBackend("STREAM");
+        throw;
+    }
+
+    Opm::OpmLog::removeBackend("STREAM");
+
+    const auto expected = std::string {
+        "cell (1,1,1) of well W1 has non-finite or zero dimensions. "
+        "The connection will be ignored"
+    };
+    BOOST_CHECK_MESSAGE(warnings.str().find(expected) != std::string::npos,
+                        warnings.str());
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Interval_On_Shared_Cell_Face_Creates_One_Connection)
+{
+    // Vertical intervals in the face between two cells, and on the edge between four cells.
+    for (const auto* weltraj : {
+            R"(  'W1'    1     300    250.25    2002    2002 /
+  'W1'    1     300    250.25    2008    2008 /
+)",
+            R"(  'W1'    1     250.5    300    2002    2002 /
+  'W1'    1     250.5    300    2008    2008 /
+)",
+            R"(  'W1'    1     300    300    2002    2002 /
+  'W1'    1     300    300    2008    2008 /
+)" })
+    {
+        const auto schedule = std::string { R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+)" } + weltraj + R"(/
+COMPTRAJ
+  'W1'    1    2002   2008   2*     1*    1*   1*  0.25  1*  0 /
+/
+)";
+        const auto sched = comptrajSchedule(comptrajDeck(schedule));
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+
+        BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{1});
+        BOOST_CHECK_CLOSE(connections[0].ctfProperties().connection_length, 6.0, 1.0e-8);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Interval_On_Shared_Face_Skips_Inactive_Cell)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     300    250.25    2002    2002 /
+  'W1'    1     300    250.25    2008    2008 /
+/
+COMPTRAJ
+  'W1'    1    2002   2008   2*     1*    1*   1*  0.25  1*  0 /
+/
+)";
+    const auto sched = comptrajSchedule(comptrajDeck(
+        schedule,
+        R"(EQUALS
+  ACTNUM 0 3 3 3 3 1 1 /
+/
+)"));
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{1});
+    BOOST_CHECK(connectionAt(connections, 3, 2, 0).state() == Opm::Connection::State::OPEN);
 }
 
 namespace {
@@ -1827,4 +2167,101 @@ BOOST_AUTO_TEST_CASE(Predicate_Same_Except_For_Ordering)
     BOOST_CHECK_MESSAGE(conns != permuted, "Permuted connections should not be equal to the original ordering");
     BOOST_CHECK_MESSAGE(permuted.isSameExceptForOrdering(conns),
                         "Permuted connections should be the same as the original except for ordering");
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Reentering_A_Cell_Sums_Calculated_CTF)
+{
+    // CF and Kh calculated from the cell properties.
+    const auto first_visit = std::string { R"(COMPTRAJ
+-- WELL BRANCH  TOP    BOT   REF NO STATE SAT   CF   DIAM   KH  SKIN
+  'W1'    1    2002   2012   2*     1*    1*    1*  0.25   1*    0 /
+/
+)" };
+
+    const auto second_visit = std::string { R"(COMPTRAJ
+  'W1'    1    2028   2035   2*     1*    1*    1*  0.25   1*    0 /
+/
+)" };
+
+    const auto both_visits = std::string { R"(COMPTRAJ
+  'W1'    1    2002   2035   2*     1*    1*    1*  0.25   1*    0 /
+/
+)" };
+
+    const auto sched_first = comptrajSchedule(comptrajDeck(weltraj_u_shape + first_visit));
+    const auto sched_second = comptrajSchedule(comptrajDeck(weltraj_u_shape + second_visit));
+
+    const auto& first = reenteredConnection(sched_first);
+    const auto& second = reenteredConnection(sched_second);
+
+    BOOST_CHECK_CLOSE(first.connectionLength(), 8.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(second.connectionLength(), 5.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(first.CF() / second.CF(), 8.0 / 5.0, 1.0e-8);
+
+    // Both crossings of one interval contribute.
+    const auto sched_single = comptrajSchedule(comptrajDeck(weltraj_u_shape + both_visits));
+    {
+        const auto& conn = reenteredConnection(sched_single);
+
+        BOOST_CHECK_CLOSE(conn.CF(), first.CF() + second.CF(), 1.0e-8);
+        BOOST_CHECK_CLOSE(conn.Kh(), first.Kh() + second.Kh(), 1.0e-8);
+        BOOST_CHECK_CLOSE(conn.connectionLength(), 8.0 + 5.0, 1.0e-8);
+        BOOST_CHECK(conn.kind() == Opm::Connection::CTFKind::Defaulted);
+    }
+
+
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Reentry_Direction_Uses_Strongest_Crossing)
+{
+    const auto trajectory = std::string{R"(WELSPECS
+  'W1' 'G' 3 3 2000 OIL /
+/
+WELTRAJ
+  'W1' 1 220 250 2005 0 /
+  'W1' 1 350 250 2005 130 /
+  'W1' 1 350 350 2005 230 /
+  'W1' 1 250 350 2005 330 /
+  'W1' 1 250 205 2005 475 /
+/
+)"};
+    const auto record = [](const int top, const int bottom)
+    { return fmt::format("COMPTRAJ\n 'W1' 1 {} {} 2* 1* 1* 1* 0.25 1* 0 /\n/\n", top, bottom); };
+    const auto first = comptrajSchedule(comptrajDeck(trajectory + record(0, 130)));
+    const auto last = comptrajSchedule(comptrajDeck(trajectory + record(330, 475)));
+    const auto& x = connectionAt(first.getWell("W1", 0).getConnections(), 2, 2, 0);
+    const auto& y = connectionAt(last.getWell("W1", 0).getConnections(), 2, 2, 0);
+    BOOST_CHECK(x.dir() == Opm::Connection::Direction::X);
+    BOOST_CHECK(y.dir() == Opm::Connection::Direction::Y);
+    BOOST_REQUIRE(y.CF() > x.CF());
+    const auto sched = comptrajSchedule(comptrajDeck(trajectory + record(0, 475)));
+    const auto& conn = connectionAt(sched.getWell("W1", 0).getConnections(), 2, 2, 0);
+    BOOST_CHECK(conn.dir() == Opm::Connection::Direction::Y);
+    BOOST_CHECK_CLOSE(conn.CF(), x.CF() + y.CF(), 1.0e-8);
+    BOOST_CHECK_CLOSE(conn.Kh(), x.Kh() + y.Kh(), 1.0e-8);
+    // An explicit CF applies once per cell. All its crossings have equal
+    // ranking, so the first crossing supplies the direction.
+    const auto explicit_cf = comptrajSchedule(comptrajDeck(trajectory + R"(COMPTRAJ
+  'W1' 1 0 475 2* 1* 1* 10 0.25 100 0 /
+/
+)"));
+    BOOST_CHECK(connectionAt(explicit_cf.getWell("W1", 0).getConnections(), 2, 2, 0).dir()
+                == Opm::Connection::Direction::X);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Reentering_A_Cell_Counts_Input_CTF_Once)
+{
+    // A single interval entering cell (3,3,1) twice.
+    const auto deck = comptrajDeck(weltraj_u_shape + R"(COMPTRAJ
+-- WELL BRANCH  TOP    BOT   REF NO STATE SAT   CF   DIAM   KH  SKIN
+  'W1'    1    2002   2035   2*     1*    1*   10.0  0.25  100    0 /
+/
+)");
+
+    const auto sched = comptrajSchedule(deck);
+    const auto& conn = reenteredConnection(sched);
+
+    BOOST_CHECK_CLOSE(conn.CF(), siCF(deck, 10.0), 1.0e-8);
+    BOOST_CHECK_CLOSE(conn.Kh(), siKh(deck, 100.0), 1.0e-8);
+    BOOST_CHECK(conn.kind() == Opm::Connection::CTFKind::DeckValue);
 }
