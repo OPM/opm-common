@@ -25,10 +25,10 @@
 
 #include <opm/common/OpmLog/KeywordLocation.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
-
-#include <opm/common/utility/ActiveGridCells.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/numeric/linearInterpolation.hpp>
+
+#include <opm/common/utility/ActiveGridCells.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
@@ -52,6 +52,7 @@
 #include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
 #include "WellTrajInfo.hpp"
 
+#include <cassert>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -70,6 +71,51 @@
 #include <fmt/format.h>
 
 namespace {
+
+    std::pair<std::vector<std::array<double, 3>>, std::vector<double>>
+    trajectoryPoints(const std::array<std::vector<double>, 3>& coords,
+                     const std::vector<double>&                mds,
+                     std::optional<double>                     top_opt = std::nullopt,
+                     std::optional<double>                     bot_opt = std::nullopt)
+    {
+        const double top = top_opt.value_or(mds.front());
+        const double bot = bot_opt.value_or(mds.back());
+
+        if ((top < mds.front()) || (bot > mds.back()) || (bot < top)) {
+            throw std::logic_error {
+                fmt::format("Perforation interval {} to {} is not contained in the "
+                            "branch's trajectory, which covers measured depths "
+                            "{} to {}.", top, bot, mds.front(), mds.back())
+            };
+        }
+
+        std::vector<std::array<double, 3>> points;
+        std::vector<double> measured_depths;
+
+        points.reserve(coords[0].size());
+        measured_depths.reserve(coords[0].size());
+
+        std::array<double, 3> p_top, p_bot;
+        for (std::size_t i = 0; i < 3; ++i) {
+            p_top[i] = Opm::linearInterpolation(mds, coords[i], top);
+            p_bot[i] = Opm::linearInterpolation(mds, coords[i], bot);
+        }
+
+        points.push_back(p_top);
+        measured_depths.push_back(top);
+
+        for (std::size_t i = 0; i < coords[0].size(); ++i) {
+            if ((mds[i] > top) && (mds[i] < bot)) {
+                points.push_back({ coords[0][i], coords[1][i], coords[2][i] });
+                measured_depths.push_back(mds[i]);
+            }
+        }
+
+        points.push_back(p_bot);
+        measured_depths.push_back(bot);
+
+        return { std::move(points), std::move(measured_depths) };
+    }
 
     // Compute direction permutation corresponding to completion's
     // direction.  First two elements of return value are directions
@@ -765,8 +811,6 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
                                   const KeywordLocation& location,
                                   WellTrajInfo&          wellTraj)
     {
-        if (this->coord[0].size() == 0) return;  // No path.
-
         using Kw = ParserKeywords::COMPTRAJ;
 
         if (grid.get_grid() == nullptr) {
@@ -774,6 +818,25 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
                 fmt::format("Well {}: COMPTRAJ cannot be processed without grid geometry. "
                             "This can occur during schedule re-evaluation after an ACTIONX triggers.",
                             wname),
+                location
+            };
+        }
+
+        const auto branch = record.getItem<Kw::BRANCH_NUMBER>().get<int>(0);
+
+        if (branch <= 0) {
+            throw OpmInputError {
+                fmt::format("Branch number {} for well {} must be a positive "
+                            "integer. Branch 1 is the main branch.", branch, wname),
+                location
+            };
+        }
+
+        if (! this->coord.contains(branch)) {
+            throw OpmInputError {
+                fmt::format("Well {} has no WELTRAJ trajectory for branch {}. "
+                            "Every branch referenced by COMPTRAJ must first be "
+                            "defined by WELTRAJ.", wname, branch),
                 location
             };
         }
@@ -810,31 +873,10 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         // The grid that the trajectory is intersected with.
         const auto& trajectory_grid = grid.get_trajectory_grid();
 
-        std::vector<std::array<double, 3>> points;
-        std::vector<double> measured_depths;
-
         // Calulate the x,y,z coordinates of the begin and end of a perforation
-        const auto m_top = perf_top.getSIDouble(0);
-        const auto m_bot = perf_bot.getSIDouble(0);
-        std::array<double, 3> p_top, p_bot;
-        for (std::size_t i = 0; i < 3 ; ++i) {
-            p_top[i] = linearInterpolation(this->md, this->coord[i], m_top);
-            p_bot[i] = linearInterpolation(this->md, this->coord[i], m_bot);
-        }
-        points.push_back(p_top);
-        measured_depths.push_back(m_top);
-
-        points.reserve(this->coord[0].size());
-        measured_depths.reserve(this->coord[0].size());
-        for (std::size_t i = 0; i < coord[0].size(); ++i) {
-            if (this->md[i] > m_top and this->md[i] < m_bot) {
-                points.push_back({ coord[0][i], coord[1][i], coord[2][i] });
-                measured_depths.push_back(this->md[i]);
-            }
-        }
-
-        points.push_back(p_bot);
-        measured_depths.push_back(m_bot);
+        const auto [points, measured_depths] =
+            trajectoryPoints(this->coord.at(branch), this->md.at(branch),
+                             perf_top.getSIDouble(0), perf_bot.getSIDouble(0));
 
         wellTraj.wellPathPoints = points;
         wellTraj.wellPathMDs = measured_depths;
@@ -992,20 +1034,40 @@ CF and Kh items for well {} must both be specified or both defaulted/negative)",
     {
         using Kw = ParserKeywords::WELTRAJ;
 
+        const auto branch = record.getItem<Kw::BRANCH_NUMBER>().get<int>(0);
+
+        if (branch <= 0) {
+            throw OpmInputError {
+                fmt::format("Branch number {} for well {} must be a positive "
+                            "integer. Branch 1 is the main branch.", branch, wname),
+                location
+            };
+        }
+
+        const auto* ecl_grid = grid.get_grid();
+        if (ecl_grid == nullptr) {
+            throw OpmInputError {
+                fmt::format("Well {}: WELTRAJ cannot be processed without grid geometry. "
+                            "This can occur during schedule re-evaluation after an ACTIONX triggers.",
+                            wname),
+                location
+            };
+        }
+
         double x = record.getItem<Kw::X>().getSIDouble(0);
         double y = record.getItem<Kw::Y>().getSIDouble(0);
 
-        if (const auto& mapaxes = grid.get_grid()->getMapAxes();
+        if (const auto& mapaxes = ecl_grid->getMapAxes();
             mapaxes.has_value())
         {
             mapaxes->inv_transform(x, y);
         }
 
-        this->coord[0].push_back(x);
-        this->coord[1].push_back(y);
-        this->coord[2].push_back(record.getItem<Kw::TVD>().getSIDouble(0));
+        this->coord[branch][0].push_back(x);
+        this->coord[branch][1].push_back(y);
+        this->coord[branch][2].push_back(record.getItem<Kw::TVD>().getSIDouble(0));
 
-        this->md.push_back(record.getItem<Kw::MD>().getSIDouble(0));
+        this->md[branch].push_back(record.getItem<Kw::MD>().getSIDouble(0));
     }
 
     void WellConnections::applyDFactorCorrelation(const ScheduleGrid& grid,
@@ -1222,9 +1284,14 @@ CF and Kh items for well {} must both be specified or both defaulted/negative)",
         return this->headJ;
     }
 
-    const std::vector<double>& WellConnections::getMD() const
+    const std::map<int, std::vector<double>>& WellConnections::getMD() const
     {
         return this->md;
+    }
+
+    const std::map<int, std::array<std::vector<double>, 3>>& WellConnections::getCoord() const
+    {
+        return this->coord;
     }
 
     std::optional<int>
