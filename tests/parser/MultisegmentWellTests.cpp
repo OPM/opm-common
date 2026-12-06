@@ -2809,6 +2809,278 @@ COMPSEGS
     }
 }
 
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_SPE1_Laterals_Match_COMPDAT_COMPSEGS)
+{
+    // A reduced SPE1 grid, with a horizontal lateral off the vertical
+    // injector and a lateral off the deviated main bore of the producer.  The
+    // classic input has the COMPDAT, WELSEGS and COMPSEGS keywords exported
+    // by ResInsight for the same trajectories and completions.  The cells
+    // perforated by both branches of a well, (9,9,2) and (3,3,3), are attached
+    // to the main branch, so the lateral segments 6 of INJ and 11 of PROD have
+    // no connection.
+    //
+    // The trajectory input uses the segment lengths of the classic input,
+    // but defaults the segment depths and has no COMPSEGS.  Segment depths,
+    // connection depths, perforated intervals and connection factors are
+    // therefore all derived from the trajectories.
+    const std::string grid = R"(RUNSPEC
+DIMENS
+  10 10 3 /
+OIL
+GAS
+WATER
+FIELD
+START
+  1 'JAN' 2015 /
+WELLDIMS
+  2 13 1 2 /
+WSEGDIMS
+  2 15 2 1 /
+GRID
+MAPUNITS
+  'FEET' /
+MAPAXES
+  2000.0 3100.0 2000.0 3000.0 2100.0 3000.0 /
+DX
+  300*1000 /
+DY
+  300*1000 /
+DZ
+  100*20 100*30 100*50 /
+TOPS
+  100*8325 /
+PORO
+  300*0.3 /
+PERMX
+  100*500 100*50 100*200 /
+PERMY
+  100*500 100*50 100*200 /
+PERMZ
+  100*500 100*50 100*200 /
+SCHEDULE
+)";
+
+    const std::string trajectory_input = R"(WELSPECS
+   'INJ'   'G1'  1*  1*  1*  'GAS'  /
+   'PROD'  'G1'  2   2   1*  'OIL'  /
+/
+WELTRAJ
+-- WELNAME  IBRANCH  XCORD     YCORD     TVD      MD
+   'INJ'    1        10400.00  11600.00  0.00     0.00      /
+   'INJ'    1        10400.00  11600.00  8325.00  8325.00   /
+   'INJ'    1        10400.00  11600.00  8360.00  8360.00   /
+   'INJ'    1        10400.00  11600.00  8425.00  8425.00   /
+   'INJ'    2        10400.00  11600.00  8360.00  8360.00   /
+   'INJ'    2        7400.00   11600.00  8360.00  11360.00  /
+   'PROD'   1        3400.00   4500.00   8325.00  8325.00   /
+   'PROD'   1        3858.19   4688.67   8374.60  8822.99   /
+   'PROD'   1        4436.54   5207.44   8386.17  9600.00   /
+   'PROD'   1        5326.76   6005.95   8403.97  10796.00  /
+   'PROD'   1        6500.00   7300.00   8410.00  12542.70  /
+   'PROD'   2        4436.54   5207.44   8386.17  9600.00   /
+   'PROD'   2        4550.00   5800.00   8400.00  10203.48  /
+   'PROD'   2        4450.00   7500.00   8412.00  11906.46  /
+   'PROD'   2        4300.00   9800.00   8418.00  14211.36  /
+/
+WELSEGS
+-- WELNAME  TOPDEP  TOPLEN  WBORVOL  TUBOPT  PRESOPT
+   INJ      1*      1*      1*       ABS     'HF-'    /
+-- ISEG1  ISEG2  IBRANCH  ISEG3  LENGTH       DEPTH  ID       EPSILON
+   2      2      1        1      4162.50000   1*     0.50000  0.0000328  /
+   3      3      1        2      8335.00000   1*     0.50000  0.0000328  /
+   4      4      1        3      8360.00000   1*     0.50000  0.0000328  /
+   5      5      1        4      8400.00000   1*     0.50000  0.0000328  /
+   6      6      2        4      8560.00000   1*     0.50000  0.0000328  /
+   7      7      2        6      9260.00000   1*     0.50000  0.0000328  /
+   8      8      2        7      10260.00000  1*     0.50000  0.0000328  /
+   9      9      2        8      11060.00000  1*     0.50000  0.0000328  /
+/
+WELSEGS
+-- WELNAME  TOPDEP  TOPLEN  WBORVOL  TUBOPT  PRESOPT
+   PROD     1*      8325    1*       ABS     'HF-'    /
+-- ISEG1  ISEG2  IBRANCH  ISEG3  LENGTH       DEPTH  ID       EPSILON
+   2      2      1        1      8425.40121   1*     0.50000  0.0000328  /
+   3      3      1        2      8687.82767   1*     0.50000  0.0000328  /
+   4      4      1        3      8931.68193   1*     0.50000  0.0000328  /
+   5      5      1        4      9151.40440   1*     0.50000  0.0000328  /
+   6      6      1        5      9823.14983   1*     0.50000  0.0000328  /
+   7      7      1        6      10572.04499  1*     0.50000  0.0000328  /
+   8      8      1        7      11292.69828  1*     0.50000  0.0000328  /
+   9      9      1        8      11968.03521  1*     0.50000  0.0000328  /
+   10     10     1        9      12340.23101  1*     0.50000  0.0000328  /
+   11     11     2        5      10001.91529  1*     0.50000  0.0000328  /
+   12     12     2        11     10904.70706  1*     0.50000  0.0000328  /
+   13     13     2        12     11906.55437  1*     0.50000  0.0000328  /
+   14     14     2        13     12908.59043  1*     0.50000  0.0000328  /
+   15     15     2        14     13810.50783  1*     0.50000  0.0000328  /
+/
+COMPTRAJ
+-- WELNAME  IBRANCH  TOP      BOT       REF  ICOMP  STATUS  SATNUM  CONFACT  DW   KH  SKIN  DFAC
+   'INJ'    1        8325.00  8425.00   1*   1*     1*      1*      1*       0.5  1*  0.1   1*    /
+   'INJ'    2        8360.00  11360.00  1*   1*     1*      1*      1*       0.5  1*  0.1   1*    /
+   'PROD'   1        8325.00  12542.70  1*   1*     1*      1*      1*       0.5  1*  0.1   1*    /
+   'PROD'   2        9600.00  14211.36  1*   1*     1*      1*      1*       0.5  1*  0.1   1*    /
+/
+)";
+
+    const std::string classic_input = R"(WELSPECS
+   'INJ'   'G1'  9  9  1*  'GAS'  /
+   'PROD'  'G1'  2  2  1*  'OIL'  /
+/
+COMPDAT
+-- WELNAME  I  J  K1  K2  STATUS  SATNUM  CONFACT       DW       KH            SKIN     DFAC  DIR
+   INJ      9  9  1   1   OPEN    1*      1.045264E+01  0.50000  1.000000E+04  0.10000  1*    'Z'  /
+   INJ      9  9  2   2   OPEN    1*      2.359877E+01  0.50000  2.150000E+04  0.10000  1*    'X'  /
+   INJ      9  9  3   3   OPEN    1*      1.045264E+01  0.50000  1.000000E+04  0.10000  1*    'Z'  /
+   INJ      8  9  2   2   OPEN    1*      5.507719E+01  0.50000  5.000000E+04  0.10000  1*    'X'  /
+   INJ      7  9  2   2   OPEN    1*      5.507719E+01  0.50000  5.000000E+04  0.10000  1*    'X'  /
+   INJ      6  9  2   2   OPEN    1*      3.304632E+01  0.50000  3.000000E+04  0.10000  1*    'X'  /
+   PROD     2  2  1   1   OPEN    1*      1.105461E+02  0.50000  1.004013E+05  0.10000  1*    'Z'  /
+   PROD     2  2  2   2   OPEN    1*      1.775756E+01  0.50000  1.612756E+04  0.10000  1*    'Z'  /
+   PROD     2  2  3   3   OPEN    1*      3.605043E+01  0.50000  3.273161E+04  0.10000  1*    'X'  /
+   PROD     3  2  3   3   OPEN    1*      6.075008E+01  0.50000  5.515740E+04  0.10000  1*    'X'  /
+   PROD     3  3  3   3   OPEN    1*      4.112398E+02  0.50000  3.733820E+05  0.10000  1*    'X'  /
+   PROD     4  3  3   3   OPEN    1*      9.473933E+01  0.50000  8.601759E+04  0.10000  1*    'X'  /
+   PROD     3  4  3   3   OPEN    1*      2.206671E+02  0.50000  2.003507E+05  0.10000  1*    'Y'  /
+   PROD     4  4  3   3   OPEN    1*      2.227472E+02  0.50000  2.022389E+05  0.10000  1*    'Y'  /
+   PROD     3  5  3   3   OPEN    1*      2.207070E+02  0.50000  2.003866E+05  0.10000  1*    'Y'  /
+   PROD     5  4  3   3   OPEN    1*      7.477690E+01  0.50000  6.789220E+04  0.10000  1*    'Y'  /
+   PROD     5  5  3   3   OPEN    1*      8.920220E+01  0.50000  8.098936E+04  0.10000  1*    'Y'  /
+   PROD     3  6  3   3   OPEN    1*      2.207500E+02  0.50000  2.004256E+05  0.10000  1*    'Y'  /
+   PROD     3  7  3   3   OPEN    1*      1.766000E+02  0.50000  1.603404E+05  0.10000  1*    'Y'  /
+/
+WELSEGS
+-- WELNAME  TOPDEP  TOPLEN  WBORVOL  TUBOPT  PRESOPT
+   INJ      0.00    0.00    1*       ABS     'HF-'    /
+-- ISEG1  ISEG2  IBRANCH  ISEG3  LENGTH       DEPTH       ID       EPSILON
+   2      2      1        1      4162.50000   4162.50000  0.50000  0.0000328  /
+   3      3      1        2      8335.00000   8335.00000  0.50000  0.0000328  /
+   4      4      1        3      8360.00000   8360.00000  0.50000  0.0000328  /
+   5      5      1        4      8400.00000   8400.00000  0.50000  0.0000328  /
+   6      6      2        4      8560.00000   8360.00000  0.50000  0.0000328  /
+   7      7      2        6      9260.00000   8360.00000  0.50000  0.0000328  /
+   8      8      2        7      10260.00000  8360.00000  0.50000  0.0000328  /
+   9      9      2        8      11060.00000  8360.00000  0.50000  0.0000328  /
+/
+WELSEGS
+-- WELNAME  TOPDEP   TOPLEN   WBORVOL  TUBOPT  PRESOPT
+   PROD     8325.00  8325.00  1*       ABS     'HF-'    /
+-- ISEG1  ISEG2  IBRANCH  ISEG3  LENGTH       DEPTH       ID       EPSILON
+   2      2      1        1      8425.40121   8335.00000  0.50000  0.0000328  /
+   3      3      1        2      8687.82767   8361.13778  0.50000  0.0000328  /
+   4      4      1        3      8931.68193   8376.21847  0.50000  0.0000328  /
+   5      5      1        4      9151.40440   8379.49023  0.50000  0.0000328  /
+   6      6      1        5      9823.14983   8389.49113  0.50000  0.0000328  /
+   7      7      1        6      10572.04499  8400.63689  0.50000  0.0000328  /
+   8      8      1        7      11292.69828  8405.68471  0.50000  0.0000328  /
+   9      9      1        8      11968.03521  8408.01613  0.50000  0.0000328  /
+   10     10     1        9      12340.23101  8409.30103  0.50000  0.0000328  /
+   11     11     2        5      10001.91529  8395.38073  0.50000  0.0000328  /
+   12     12     2        11     10904.70706  8404.94118  0.50000  0.0000328  /
+   13     13     2        12     11906.55437  8412.00025  0.50000  0.0000328  /
+   14     14     2        13     12908.59043  8414.60870  0.50000  0.0000328  /
+   15     15     2        14     13810.50783  8416.95652  0.50000  0.0000328  /
+/
+COMPSEGS
+-- WELNAME
+   INJ   /
+-- I  J  K  IBRANCH  LENGTH1      LENGTH2
+   9  9  1  1        8325.00000   8345.00000   /
+   9  9  2  1        8345.00000   8375.00000   /
+   9  9  3  1        8375.00000   8425.00000   /
+   8  9  2  2        8760.00000   9760.00000   /
+   7  9  2  2        9760.00000   10760.00000  /
+   6  9  2  2        10760.00000  11360.00000  /
+/
+COMPSEGS
+-- WELNAME
+   PROD  /
+-- I  J  K  IBRANCH  LENGTH1      LENGTH2
+   2  2  1  1        8325.00000   8525.80242   /
+   2  2  2  1        8525.80242   8849.85292   /
+   2  2  3  1        8849.85292   9013.51094   /
+   3  2  3  1        9013.51094   9289.29785   /
+   3  3  3  1        9289.29785   10357.00182  /
+   4  3  3  1        10357.00182  10787.08815  /
+   4  4  3  1        10787.08815  11798.30840  /
+   5  4  3  1        11798.30840  12137.76201  /
+   5  5  3  1        12137.76201  12542.70000  /
+   3  4  3  2        10403.83059  11405.58353  /
+   3  5  3  2        11405.58353  12407.52522  /
+   3  6  3  2        12407.52522  13409.65565  /
+   3  7  3  2        13409.65565  14211.36000  /
+/
+)";
+
+    const auto deck = Opm::Parser{}.parseString(grid + trajectory_input + "END\n");
+    const auto sched = mswTrajectorySchedule(deck);
+    const auto reference = mswTrajectorySchedule(
+        Opm::Parser{}.parseString(grid + classic_input + "END\n"));
+
+    // The classic input has lengths and depths with five decimals, and CF
+    // and Kh with seven significant digits.  The 0.1% tolerance for CF and
+    // Kh also covers the slightly different Darcy constant used for the
+    // exported connection factors.
+    const auto tolerance = deck.getActiveUnitSystem()
+        .to_si(Opm::UnitSystem::measure::length, 1.0e-3);
+
+    for (const auto* name : {"INJ", "PROD"}) {
+        BOOST_TEST_CONTEXT("Well " << name) {
+            const auto& well = sched.getWell(name, 0);
+            const auto& expected = reference.getWell(name, 0);
+
+            BOOST_CHECK_EQUAL(well.getHeadI(), expected.getHeadI());
+            BOOST_CHECK_EQUAL(well.getHeadJ(), expected.getHeadJ());
+
+            const auto& segments = well.getSegments();
+            const auto& expected_segments = expected.getSegments();
+            BOOST_REQUIRE_EQUAL(segments.size(), expected_segments.size());
+
+            for (std::size_t i = 0; i < segments.size(); ++i) {
+                const auto& actual = segments[i];
+                const auto& native = expected_segments[i];
+
+                BOOST_TEST_CONTEXT("Segment " << native.segmentNumber()) {
+                    BOOST_CHECK_EQUAL(actual.segmentNumber(), native.segmentNumber());
+                    BOOST_CHECK_EQUAL(actual.branchNumber(), native.branchNumber());
+                    BOOST_CHECK_EQUAL(actual.outletSegment(), native.outletSegment());
+                    BOOST_CHECK_SMALL(actual.totalLength() - native.totalLength(), tolerance);
+                    BOOST_CHECK_SMALL(actual.depth() - native.depth(), tolerance);
+                }
+            }
+
+            const auto& connections = well.getConnections();
+            const auto& expected_connections = expected.getConnections();
+            BOOST_REQUIRE_EQUAL(connections.size(), expected_connections.size());
+
+            for (std::size_t i = 0; i < connections.size(); ++i) {
+                const auto& actual = connections[i];
+                const auto& native = expected_connections[i];
+
+                BOOST_TEST_CONTEXT("Connection " << i + 1) {
+                    BOOST_CHECK_EQUAL(actual.global_index(), native.global_index());
+                    BOOST_CHECK_EQUAL(actual.segment(), native.segment());
+                    BOOST_CHECK(actual.dir() == native.dir());
+                    BOOST_CHECK_SMALL(actual.depth() - native.depth(), tolerance);
+                    BOOST_REQUIRE(actual.perf_range().has_value());
+                    BOOST_REQUIRE(native.perf_range().has_value());
+                    BOOST_CHECK_SMALL(actual.perf_range()->first - native.perf_range()->first, tolerance);
+                    BOOST_CHECK_SMALL(actual.perf_range()->second - native.perf_range()->second, tolerance);
+                    BOOST_CHECK_CLOSE(actual.CF(), native.CF(), 0.1);
+                    BOOST_CHECK_CLOSE(actual.Kh(), native.Kh(), 0.1);
+
+                    // The completion numbers follow the COMPTRAJ records and
+                    // the cells along each trajectory: 1-9 on the main branch
+                    // of PROD and 10-13 on its lateral.  The classic input
+                    // interleaves the two branches in COMPDAT, so it numbers
+                    // the completions differently.
+                    BOOST_CHECK_EQUAL(actual.complnum(), static_cast<int>(i) + 1);
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE(Comptraj_MSW_Laterals_With_Equal_Measured_Depths)
 {
     // Two laterals kick off from the main branch in cell (3,3,2), one in the
