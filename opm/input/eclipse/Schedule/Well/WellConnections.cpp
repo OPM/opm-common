@@ -37,6 +37,7 @@
 #include <opm/input/eclipse/Schedule/Well/TrackOrderingTSP.hpp>
 #include <opm/input/eclipse/Schedule/Well/WDFAC.hpp>
 
+#include <opm/input/eclipse/Units/Dimension.hpp>
 #include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
@@ -52,6 +53,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -70,27 +72,18 @@
 
 namespace {
 
+    // The points of a trajectory, and their measured depths, from measured
+    // depth top to bot.  The end points are interpolated.
     std::pair<std::vector<std::array<double, 3>>, std::vector<double>>
     trajectoryPoints(const std::array<std::vector<double>, 3>& coords,
                      const std::vector<double>&                mds,
-                     const std::string&                        well,
-                     const int                                 branch,
-                     const Opm::KeywordLocation&               location,
                      std::optional<double>                     top_opt = std::nullopt,
                      std::optional<double>                     bot_opt = std::nullopt)
     {
         const double top = top_opt.value_or(mds.front());
         const double bot = bot_opt.value_or(mds.back());
 
-        if ((top < mds.front()) || (bot > mds.back()) || (bot < top)) {
-            throw Opm::OpmInputError {
-                fmt::format("Well {}: perforation interval {} to {} of branch {} "
-                            "is not contained in its trajectory, which covers "
-                            "measured depths {} to {}.",
-                            well, top, bot, branch, mds.front(), mds.back()),
-                location
-            };
-        }
+        assert((mds.front() <= top) && (top <= bot) && (bot <= mds.back()));
 
         std::vector<std::array<double, 3>> points;
         std::vector<double> measured_depths;
@@ -120,6 +113,27 @@ namespace {
         return { std::move(points), std::move(measured_depths) };
     }
 
+    std::pair<std::vector<std::array<double, 3>>, std::vector<double>>
+    trajectoryPointsForInterval(const std::array<std::vector<double>, 3>& coords,
+                                const std::vector<double>&                mds,
+                                const std::string&                        well,
+                                const int                                 branch,
+                                const Opm::KeywordLocation&               location,
+                                const double                              top,
+                                const double                              bot)
+    {
+        if ((top < mds.front()) || (bot > mds.back()) || (bot < top)) {
+            throw Opm::OpmInputError {
+                fmt::format("The perforation interval from {} to {} of branch {} "
+                            "of well {} is not contained in the branch's trajectory, "
+                            "which covers measured depths {} to {}.",
+                            top, bot, branch, well, mds.front(), mds.back()),
+                location
+            };
+        }
+
+        return trajectoryPoints(coords, mds, top, bot);
+    }
     // Compute direction permutation corresponding to completion's
     // direction.  First two elements of return value are directions
     // perpendicular to completion while last element is direction
@@ -325,7 +339,9 @@ Connection ({},{},{}) (direction '{}') for well {} ignored because
         return perm_thickness;
     }
 
-    // Calculate directional (x,y,z) peaceman connection factors CFx, CFy, CFz
+    // Calculate directional (x,y,z) peaceman connection factors CFx, CFy,
+    // CFz.  A direction that the trajectory does not cross, or that has no
+    // permeability across it, contributes nothing.
     std::array<double, 3>
     connectionFactor(const std::array<double,3>& cell_perm,
                      const std::array<double,3>& cell_size,
@@ -350,6 +366,10 @@ Connection ({},{},{}) (direction '{}') for well {} ignored because
                                    constexpr auto angle = 2 * std::numbers::pi;
 
                                    const auto K = permComponents(d, cell_perm);
+                                   if (! ((kh > 0.0) && (K[0] > 0.0) && (K[1] > 0.0))) {
+                                       return 0.0;
+                                   }
+
                                    const auto D = effectiveExtent(d, ntg, cell_size);
                                    const auto r0 = effectiveRadius(K, D);
 
@@ -357,6 +377,27 @@ Connection ({},{},{}) (direction '{}') for well {} ignored because
                                });
 
         return connection_factor;
+    }
+
+    // The (I,J,K) location of the first active cell that a trajectory
+    // enters, if it enters any.
+    std::optional<std::array<int, 3>>
+    firstActiveCell(const std::array<std::vector<double>, 3>& coords,
+                    const std::vector<double>&                mds,
+                    const Opm::ScheduleGrid&                  grid)
+    {
+        const auto& trajectory_grid = grid.get_trajectory_grid();
+        const auto [points, path_mds] = trajectoryPoints(coords, mds);
+
+        for (const auto& crossing : trajectory_grid.crossings(points, path_mds)) {
+            const auto& ijk = crossing.ijk;
+
+            if (grid.get_cell(ijk[0], ijk[1], ijk[2]).is_active()) {
+                return ijk;
+            }
+        }
+
+        return std::nullopt;
     }
 
 } // anonymous namespace
@@ -870,6 +911,44 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
 
         const auto& perf_top = record.getItem<Kw::PERF_TOP>();
         const auto& perf_bot = record.getItem<Kw::PERF_BOT>();
+        const auto interval = Connection::PerforationInterval {
+            .branch = branch,
+            .top = perf_top.getSIDouble(0),
+            .bottom = perf_bot.getSIDouble(0),
+        };
+        const auto& mds = this->md.at(branch);
+
+        // Report the interval in the deck's units.  getSIDouble() converts
+        // the items' values to SI in place, so get<double>() cannot be used.
+        const auto& length = perf_top.getActiveDimensions().front();
+        const auto deck_top = length.convertSiToRaw(interval.top);
+        const auto deck_bottom = length.convertSiToRaw(interval.bottom);
+
+        if (! ((mds.front() <= interval.top) && (interval.top <= interval.bottom) &&
+               (interval.bottom <= mds.back())))
+        {
+            throw OpmInputError {
+                fmt::format("The perforation interval from {:g} to {:g} of branch {} of well {} "
+                            "is not contained in the branch's trajectory, which covers measured "
+                            "depths {:g} to {:g}.",
+                            deck_top, deck_bottom,
+                            branch, wname, length.convertSiToRaw(mds.front()),
+                            length.convertSiToRaw(mds.back())),
+                location
+            };
+        }
+
+        // When WELSPECS defaults the well head's I/J location, it is that
+        // of the first active cell entered by the main branch's trajectory,
+        // irrespective of the perforation intervals and record order.
+        if (((this->headI < 0) || (this->headJ < 0)) && this->coord.contains(1)) {
+            const auto head = firstActiveCell(this->coord.at(1), this->md.at(1), grid);
+
+            if (head.has_value()) {
+                if (this->headI < 0) { this->headI = (*head)[0]; }
+                if (this->headJ < 0) { this->headJ = (*head)[1]; }
+            }
+        }
 
         const auto& CFItem = record.getItem<Kw::CONNECTION_TRANSMISSIBILITY_FACTOR>();
         const auto& diameterItem = record.getItem<Kw::DIAMETER>();
@@ -923,14 +1002,21 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             };
         }
 
+        // A record repeating the perforation interval of an earlier one
+        // replaces all of that interval's contributions, including those to
+        // cells that it no longer perforates.
+        for (auto& connection : this->m_connections) {
+            connection.removeIntervalContribution(interval);
+        }
+
         // The grid that the trajectory is intersected with.
         const auto& trajectory_grid = grid.get_trajectory_grid();
 
         // Calulate the x,y,z coordinates of the begin and end of a perforation
         const auto [points, measured_depths] =
-            trajectoryPoints(this->coord.at(branch), this->md.at(branch),
-                             wname, branch, location,
-                             perf_top.getSIDouble(0), perf_bot.getSIDouble(0));
+            trajectoryPointsForInterval(this->coord.at(branch), mds,
+                                        wname, branch, location,
+                                        interval.top, interval.bottom);
 
         wellTraj.wellPathPoints = points;
         wellTraj.wellPathMDs = measured_depths;
@@ -961,20 +1047,19 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             }
         }
 
+        // Number new connections past the existing ones.  Counting the
+        // existing connections does not do, as re-specifying an interval
+        // may have removed some of them.
+        auto next_complnum = 1;
+        auto next_sort_value = std::size_t{0};
+        for (const auto& connection : this->m_connections) {
+            next_complnum = std::max(next_complnum, connection.complnum() + 1);
+            next_sort_value = std::max(next_sort_value, connection.sort_value() + 1);
+        }
+
         for (std::size_t ic = 0; ic < cell_pieces.size(); ++ic) {
             const auto& pieces = cell_pieces[ic];
             const auto& ijk = intersections[pieces.front()].ijk;
-
-            // When using WELTRAJ & COMPTRAJ one may use default settings in
-            // WELSPECS for headI/J and let the headI/J be calculated by the
-            // trajectory data.
-            //
-            // If these defaults are used the headI/J are set to the first
-            // intersection.
-            if (ic == 0) {
-                if (this->headI < 0) { this->headI = ijk[0]; }
-                if (this->headJ < 0) { this->headJ = ijk[1]; }
-            }
 
             const auto& cell = grid.get_cell(ijk[0], ijk[1], ijk[2]);
 
@@ -1029,6 +1114,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
                 // however often the trajectory enters it.
                 ctf_props.CF = deck_CF;
                 ctf_props.Kh = deck_Kh;
+                strongest_crossing_cf = deck_CF;
             }
             else {
                 // We must calculate CF and Kh from the items in the
@@ -1066,17 +1152,22 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             }
 
             if (! (std::isfinite(ctf_props.CF) && std::isfinite(ctf_props.Kh) &&
-                   (ctf_props.CF >= 0.0) && (ctf_props.Kh >= 0.0)))
+                   (ctf_props.CF > 0.0) && (ctf_props.Kh >= 0.0)))
             {
-                // Degenerate cell geometry, e.g. a zero thickness cell.  A
-                // single such contribution would poison the combined CTF of
-                // every interval reaching this cell, so leave it out entirely.
+                // No permeability across the trajectory, or degenerate cell
+                // geometry.  A single non-finite contribution would poison
+                // the combined CTF of every interval reaching this cell, so
+                // leave it out entirely.
                 OpmLog::warning(fmt::format(R"(Problem with COMPTRAJ keyword
 In {} line {}
-Branch {} of well {} yields a non-representable connection transmissibility factor ({}) or Kh ({}) in cell ({},{},{}). The connection will be ignored)",
+The interval from {:g} to {:g} of branch {} of well {} yields a zero or non-representable connection transmissibility factor ({:g}) or Kh ({:g}) in cell ({},{},{}). This interval does not connect the cell)",
                                             location.filename, location.lineno,
+                                            deck_top, deck_bottom,
                                             branch, wname,
-                                            ctf_props.CF, ctf_props.Kh,
+                                            CFItem.getActiveDimensions().front()
+                                                .convertSiToRaw(ctf_props.CF),
+                                            KhItem.getActiveDimensions().front()
+                                                .convertSiToRaw(ctf_props.Kh),
                                             ijk[0] + 1, ijk[1] + 1, ijk[2] + 1));
 
                 continue;
@@ -1090,19 +1181,28 @@ Branch {} of well {} yields a non-representable connection transmissibility fact
                 ctf_props.Ke = std::sqrt(K[0] * K[1]);
             }
 
+            const auto contribution = Connection::IntervalContribution {
+                .interval = interval,
+                .kind = ctf_kind,
+                .ctf = ctf_props,
+                .direction = direction,
+                .strongest_crossing_cf = strongest_crossing_cf,
+            };
+
             const auto prev =
                 std::ranges::find_if(this->m_connections,
                                      [&ijk](const Connection& c)
                                      { return c.sameCoordinate(ijk[0], ijk[1], ijk[2]); });
 
             if (prev == this->m_connections.end()) {
-                const std::size_t noConn = this->m_connections.size();
                 this->addConnection(ijk[0], ijk[1], ijk[2],
-                                    cell.global_index, state,
+                                    cell.global_index, next_complnum++, state,
                                     cell.depth, ctf_props, satTableId,
                                     direction, ctf_kind,
-                                    noConn, 0,
+                                    next_sort_value++, 0,
                                     defaultSatTable);
+
+                this->m_connections.back().addIntervalContribution(contribution);
             }
             else {
                 const auto compl_num = prev->complnum();
@@ -1110,6 +1210,55 @@ Branch {} of well {} yields a non-representable connection transmissibility fact
                 const auto conSegNo = prev->segment();
                 const auto perf_range = prev->perf_range();
                 const auto thermal_length = prev->thermalLength();
+
+                // The connection is rebuilt so that this record's state and
+                // saturation table win.  The contributions of the other
+                // intervals perforating the cell are kept.  This record's
+                // interval was removed from them above.
+                const auto others = prev->intervalContributions();
+                const auto shared = ! others.empty();
+
+                // Positive D-factors are well-level and negative D-factors
+                // are connection-level values, which cannot be combined.
+                const auto opposite_d_factor =
+                    std::ranges::any_of(others, [d_factor](const auto& other)
+                                        { return other.ctf.d_factor * d_factor < 0.0; });
+                if (opposite_d_factor) {
+                    throw OpmInputError {
+                        fmt::format("Cell ({},{},{}) of well {} is perforated by several "
+                                    "COMPTRAJ intervals with D-factors of opposite sign. "
+                                    "A positive D-factor is a well-level value and a "
+                                    "negative D-factor a connection-level value; they "
+                                    "cannot be combined in one connection.",
+                                    ijk[0] + 1, ijk[1] + 1, ijk[2] + 1, wname),
+                        location
+                    };
+                }
+
+                // There is only one state and saturation table per
+                // connection, so this record changes those of the other
+                // intervals perforating the cell too.
+                if (shared && (state != prev->state())) {
+                    OpmLog::warning(fmt::format(R"(Problem with COMPTRAJ keyword
+In {} line {}
+Cell ({},{},{}) of well {} is perforated by several COMPTRAJ intervals. The interval from {:g} to {:g} of branch {} changes the state of the cell from {} to {}, for all of them)",
+                                                location.filename, location.lineno,
+                                                ijk[0] + 1, ijk[1] + 1, ijk[2] + 1, wname,
+                                                deck_top, deck_bottom,
+                                                branch,
+                                                Connection::State2String(prev->state()),
+                                                Connection::State2String(state)));
+                }
+
+                if (shared && (satTableId != prev->satTableId())) {
+                    OpmLog::warning(fmt::format(R"(Problem with COMPTRAJ keyword
+In {} line {}
+Cell ({},{},{}) of well {} is perforated by several COMPTRAJ intervals. The interval from {:g} to {:g} of branch {} changes the saturation table of the cell from {} to {}, for all of them)",
+                                                location.filename, location.lineno,
+                                                ijk[0] + 1, ijk[1] + 1, ijk[2] + 1, wname,
+                                                deck_top, deck_bottom,
+                                                branch, prev->satTableId(), satTableId));
+                }
 
                 *prev = Connection {
                     ijk[0], ijk[1], ijk[2],
@@ -1120,9 +1269,35 @@ Branch {} of well {} yields a non-representable connection transmissibility fact
                 };
 
                 prev->updateSegment(conSegNo, cell.depth, thermal_length,
-                                    css_ind, *perf_range);
+                                    css_ind, perf_range);
+
+                for (const auto& other : others) {
+                    prev->addIntervalContribution(other);
+                }
+                prev->addIntervalContribution(contribution);
             }
         }
+
+        // The old interval's contributions were removed before adding its
+        // replacements. Warn about and remove connections that now have no
+        // contributions from any interval; keep those still perforated.
+        for (const auto& connection : this->m_connections) {
+            if (!connection.intervalContributions().empty()) {
+                continue;
+            }
+
+            OpmLog::warning(fmt::format(R"(Problem with COMPTRAJ keyword
+In {} line {}
+The interval from {:g} to {:g} of branch {} of well {} no longer perforates cell ({},{},{}), which no other COMPTRAJ interval perforates. The connection is removed)",
+                                        location.filename, location.lineno,
+                                        deck_top, deck_bottom,
+                                        branch, wname,
+                                        connection.getI() + 1, connection.getJ() + 1,
+                                        connection.getK() + 1));
+        }
+
+        std::erase_if(this->m_connections,
+                      [](const Connection& c) { return c.intervalContributions().empty(); });
     }
 
     void WellConnections::loadWELTRAJ(const DeckRecord& record,
