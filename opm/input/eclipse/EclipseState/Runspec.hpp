@@ -291,6 +291,12 @@ public:
     EclHysterConfig() = default;
     explicit EclHysterConfig(const Deck& deck);
 
+    /*!
+     * \brief Return whether hysteresis is enabled in a deck, without
+     * emitting configuration diagnostics.
+     */
+    static bool activeInDeck(const Deck& deck);
+
     static EclHysterConfig serializationTestObject();
 
     /*!
