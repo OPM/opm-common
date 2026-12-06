@@ -65,6 +65,7 @@ class EnvelopeTracer : private Common<Scalar, FluidSystem>
     using Base::setPressure;
     using Base::trialAmounts;
     using Base::compositionDistance;
+    using Base::fugacityCoefficient;
     using Base::isVapourLike;
     using Base::physicalRoots;
     using Base::wilsonKp;
@@ -174,8 +175,8 @@ private:
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
                 gibbsDifference += z[c] * std::log(
-                    FluidSystem::fugacityCoefficient(fs, cache, oilPhaseIdx, c)
-                    / FluidSystem::fugacityCoefficient(fs, cache, gasPhaseIdx, c));
+                    fugacityCoefficient(fs, cache, oilPhaseIdx, c)
+                    / fugacityCoefficient(fs, cache, gasPhaseIdx, c));
             }
         }
         if (!std::isfinite(gibbsDifference)) {
@@ -285,8 +286,8 @@ private:
         }
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
-                const Scalar a = z[c] * FluidSystem::fugacityCoefficient(fs, cache, knownPhase, c);
-                const Scalar b = w[c] * FluidSystem::fugacityCoefficient(fs, cache, trialPhase, c);
+                const Scalar a = z[c] * fugacityCoefficient(fs, cache, knownPhase, c);
+                const Scalar b = w[c] * fugacityCoefficient(fs, cache, trialPhase, c);
                 if (!positiveFinite(a) || !positiveFinite(b)
                     || std::abs(std::log(a / b)) > stabilityTolerance) {
                     return std::nullopt;
