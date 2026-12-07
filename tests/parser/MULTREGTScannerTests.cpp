@@ -277,6 +277,83 @@ BOOST_AUTO_TEST_CASE(DefaultedRegions) {
 }
 
 namespace {
+    Opm::Deck createSingleRegionWildcardDeck()
+    {
+        // Only a single OPERNUM region exists.  A wildcard region ID in
+        // MULTREGT expands to pairs of *different* regions, so none of
+        // these records must apply a multiplier anywhere.
+        return Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 3 3 2 /
+GRID
+DX
+18*0.25 /
+DY
+18*0.25 /
+DZ
+18*0.25 /
+BOX
+1 3 1 3 1 1 /
+TOPS
+9*0.25 /
+ENDBOX
+OPERNUM
+18*2 /
+MULTREGT
+-1  2   0.1   XYZ   ALL    O /
+/
+MULTREGT
+2  -1   0.1   XYZ   ALL    O /
+/
+MULTREGT
+-1  -1  0.1   XYZ   ALL    O /
+/
+MULTREGT
+1*  1*  0.1   XYZ   ALL    O /
+/
+MULTREGT
+2  2    0.1   XYZ   ALL    O / -- explicit same region: applies everywhere
+/
+EDIT
+)");
+    }
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(SingleRegionWildcard) {
+    Opm::Deck deck = createSingleRegionWildcardDeck();
+    Opm::EclipseGrid grid(deck);
+    Opm::TableManager tm(deck);
+    Opm::FieldPropsManager fp(deck, Opm::Phases{true, true, true}, grid, tm);
+
+    const auto c0 = grid.getGlobalIndex(0,0,0);
+    const auto cx = grid.getGlobalIndex(1,0,0);
+    const auto cy = grid.getGlobalIndex(0,1,0);
+    const auto cz = grid.getGlobalIndex(0,0,1);
+
+    const auto& multregt = deck["MULTREGT"];
+    BOOST_REQUIRE_EQUAL(multregt.size(), std::size_t{5});
+
+    for (std::size_t kw = 0; kw < 4; ++kw) {
+        std::vector<const Opm::DeckKeyword*> keywords { &multregt[kw] };
+        Opm::MULTREGTScanner scanner(grid, &fp, keywords);
+
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplier(c0, cx, Opm::FaceDir::XPlus), 1.0);
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplier(c0, cy, Opm::FaceDir::YPlus), 1.0);
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplier(c0, cz, Opm::FaceDir::ZPlus), 1.0);
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplierNNC(c0, cz), 1.0);
+    }
+
+    {
+        std::vector<const Opm::DeckKeyword*> keywords { &multregt[4] };
+        Opm::MULTREGTScanner scanner(grid, &fp, keywords);
+
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplier(c0, cx, Opm::FaceDir::XPlus), 0.1);
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplier(c0, cy, Opm::FaceDir::YPlus), 0.1);
+        BOOST_CHECK_EQUAL(scanner.getRegionMultiplier(c0, cz, Opm::FaceDir::ZPlus), 0.1);
+    }
+}
+
+namespace {
     Opm::Deck createCopyMULTNUMDeck()
     {
         return Opm::Parser{}.parseString(R"(RUNSPEC
