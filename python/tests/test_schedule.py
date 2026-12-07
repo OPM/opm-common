@@ -32,6 +32,11 @@ class TestSchedule(unittest.TestCase):
         self.assertTrue('NOT'  not in self.sch)
         self.assertFalse('NOT' in self.sch)
 
+    # insert_keywords is only for PYACTION. For plain Python, opm_embedded._action_mode is not set
+    def test_insert_keywords_outside_pyaction(self):
+        with self.assertRaises(RuntimeError):
+            self.sch.insert_keywords("WELTARG\n 'PROD' ORAT 100 /\n/\n")
+
     def testStartEnd(self):
         self.assertEqual(dt.datetime(2015, 1, 1),   self.sch.start)
         self.assertEqual(dt.datetime(2029, 12, 28), self.sch.end)
