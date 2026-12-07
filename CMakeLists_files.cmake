@@ -884,6 +884,7 @@ list(APPEND TEST_DATA_FILES
   tests/msim/MSIM_PYACTION_CHANGING_SCHEDULE.DATA
   tests/msim/MSIM_PYACTION_CHANGING_SCHEDULE_ACTIONX_CALLBACK.DATA
   tests/msim/MSIM_PYACTION_EXIT.DATA
+  tests/msim/MSIM_PYACTION_INSERT_ACTION_MATCHES.DATA
   tests/msim/MSIM_PYACTION_INSERT_INVALID_KEYWORD.DATA
   tests/msim/MSIM_PYACTION_INSERT_KEYWORD.DATA
   tests/msim/MSIM_PYACTION_INSERT_MATCHED_WELLS.DATA
@@ -900,6 +901,7 @@ list(APPEND TEST_DATA_FILES
   tests/msim/action_count.py
   tests/msim/action_count_no_run_function.py
   tests/msim/exit.py
+  tests/msim/insert_action_matches.py
   tests/msim/insert_invalid_keyword.py
   tests/msim/insert_keyword.py
   tests/msim/insert_matched_wells.py

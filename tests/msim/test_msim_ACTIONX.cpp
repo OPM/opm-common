@@ -692,6 +692,26 @@ BOOST_AUTO_TEST_CASE(MSIM_PYACTION_INSERT_UDQ_EMPTY_MATCHES) {
     }
 }
 
+BOOST_AUTO_TEST_CASE(MSIM_PYACTION_INSERT_ACTION_MATCHES) {
+    test_data td("msim/MSIM_PYACTION_INSERT_ACTION_MATCHES.DATA");
+    msim sim(td.state, td.schedule);
+
+    {
+        WorkArea work_area("test_msim");
+        EclipseIO io(td.state, td.state.getInputGrid(), sim.schedule, td.summary_config);
+
+        // Step 2: action_matches = ["P1"] and a plain call: P1 gets 99.
+        // Step 3: action_matches = ["P1"], but matched_wells=["P2"]: P2 gets 98, P1 keeps 99.
+        // Step 4: nothing set and a plain call: no well changes, because action_matches was reset.
+        BOOST_CHECK_NO_THROW(sim.run(io, false));
+
+        BOOST_CHECK_EQUAL(sim.st.get_well_var("P1", "WUBHP"), 99); // 97 here would mean the reset is missing
+        BOOST_CHECK_EQUAL(sim.st.get_well_var("P2", "WUBHP"), 98); // 12 here would mean matched_wells did not win
+        BOOST_CHECK_EQUAL(sim.st.get_well_var("P3", "WUBHP"), 13); // never matched: deck value
+        BOOST_CHECK_EQUAL(sim.st.get_well_var("P4", "WUBHP"), 14);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(PYTHON_WELL_CLOSE_EXAMPLE) {
     for (const auto& deck : {
             "msim/MSIM_PYACTION.DATA",
