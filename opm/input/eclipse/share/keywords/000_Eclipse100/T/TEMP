@@ -3,5 +3,5 @@
   "sections": [
     "RUNSPEC"
   ],
-  "prohibits": ["THERMAL"]
+  "prohibits": ["THERMAL", "ENTHALPY"]
 }

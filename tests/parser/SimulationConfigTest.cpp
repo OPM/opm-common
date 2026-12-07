@@ -32,6 +32,8 @@
 #include <opm/input/eclipse/EclipseState/SimulationConfig/SimulationConfig.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/TableManager.hpp>
 
+#include <opm/input/eclipse/Parser/InputErrorAction.hpp>
+#include <opm/input/eclipse/Parser/ParseContext.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 
@@ -39,6 +41,7 @@
 #include <opm/input/eclipse/Deck/DeckSection.hpp>
 
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 
 using namespace Opm;
@@ -198,6 +201,11 @@ TEMP
 DIMENS
   10 3 4 /
 )";
+    }
+
+    std::string simDeckStringRunspec(const std::string& keywords)
+    {
+        return "RUNSPEC\n\n" + keywords + "\n\nDIMENS\n  10 3 4 /\n";
     }
 
     std::string simDeckStringCO2STORE()
@@ -371,6 +379,66 @@ BOOST_AUTO_TEST_CASE(SimulationConfig_VAPOIL_DISGAS_VAPWAT) {
     BOOST_CHECK_EQUAL( true , simulationConfig_vd.hasVAPOIL());
     BOOST_CHECK_EQUAL( true , simulationConfig_vd.hasVAPWAT());
 
+}
+
+BOOST_AUTO_TEST_CASE(SimulationConfig_ENTHALPY)
+{
+    const auto simConfig = [](const std::string& keywords)
+    {
+        const auto deck = createDeck(simDeckStringRunspec(keywords));
+        const auto tm = TableManager(deck);
+        auto eg = EclipseGrid(10, 3, 4);
+        const auto fp = FieldPropsManager(deck, Phases{true, true, true}, eg, tm);
+        return Opm::SimulationConfig(false, deck, fp);
+    };
+
+    {
+        const auto config = simConfig("ENTHALPY");
+        BOOST_CHECK(config.enthalpyIsPrimaryVariable());
+        // the energy equation is that of THERMAL, with another primary variable
+        BOOST_CHECK(config.isThermal());
+        BOOST_CHECK(!config.isTemp());
+        BOOST_CHECK(config.energyModuleType() == EnergyModules::FullyImplicitThermal);
+        // as for THERMAL, the enthalpy of the fluid is h = u + p/rho
+        BOOST_CHECK(config.useEnthalpy());
+        BOOST_CHECK(simConfig("THERMAL").useEnthalpy());
+        BOOST_CHECK(!simConfig("TEMP").useEnthalpy());
+        // THERMAL has the same energy module, ENTHALPY differs by the primary variable
+        BOOST_CHECK(!(config == simConfig("THERMAL")));
+        BOOST_CHECK(!(config == simConfig("TEMP")));
+        BOOST_CHECK(config == simConfig("ENTHALPY"));
+    }
+
+    // ENTHALPY activates the energy "phase". It is not TEMP (the sequential thermal model):
+    // temp() is false, as for THERMAL
+    {
+        const auto deck = createDeck(simDeckStringRunspec("ENTHALPY"));
+        const Opm::Runspec runspec(deck);
+        BOOST_CHECK(runspec.phases().active(Opm::Phase::ENERGY));
+        BOOST_CHECK(!runspec.temp());
+    }
+
+    BOOST_CHECK_THROW(createDeck(simDeckStringRunspec("ENTHALPY\nTHERMAL")), Opm::OpmInputError);
+    BOOST_CHECK_THROW(createDeck(simDeckStringRunspec("THERMAL\nENTHALPY")), Opm::OpmInputError);
+    BOOST_CHECK_THROW(createDeck(simDeckStringRunspec("ENTHALPY\nTEMP")), Opm::OpmInputError);
+    BOOST_CHECK_THROW(createDeck(simDeckStringRunspec("TEMP\nENTHALPY")), Opm::OpmInputError);
+
+    // The check of SimulationConfig itself, reached by ignoring the keyword combination
+    // when parsing
+    {
+        Opm::ParseContext parseContext;
+        parseContext.update(Opm::ParseContext::PARSE_INVALID_KEYWORD_COMBINATION,
+                            Opm::InputErrorAction::IGNORE);
+        const Opm::Parser parser;
+        for (const std::string other : {"THERMAL", "TEMP"}) {
+            const auto deck = parser.parseString(simDeckStringRunspec("ENTHALPY\n" + other),
+                                                 parseContext);
+            const auto tm = TableManager(deck);
+            auto eg = EclipseGrid(10, 3, 4);
+            const auto fp = FieldPropsManager(deck, Phases{true, true, true}, eg, tm);
+            BOOST_CHECK_THROW(Opm::SimulationConfig(false, deck, fp), std::invalid_argument);
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(SimulationConfig_TEMP_THERMAL)
