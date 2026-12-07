@@ -51,6 +51,14 @@ public:
         return omegaA() / sqrt(Tr);
     }
 
+    //! \f$T \, d \ln \Omega_a / dT\f$ of calcOmegaA(): \f$\Omega_a \propto T^{-1/2}\f$.
+    template <class Eval>
+    static Eval calcOmegaALogSlope(const Eval& /*temperature*/, const typename FluidSystem::EosRegion& /*eosRegion*/,
+                                   unsigned /*compIdx*/)
+    {
+        return Eval(-0.5);
+    }
+
     static Scalar calcOmegaB()
     {
         return Scalar(0.08664035);
