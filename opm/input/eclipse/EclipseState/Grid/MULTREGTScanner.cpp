@@ -499,24 +499,31 @@ namespace Opm {
                 ? this->m_records.back().region_name
                 : MULTREGT::RegionNameFromDeckValue(regionItem.get<std::string>(0));
 
-            if (srcItem.defaultApplied(0) || srcItem.get<int>(0) < 0) {
+            const bool srcWildcard = srcItem.defaultApplied(0) || srcItem.get<int>(0) < 0;
+            const bool targetWildcard = targetItem.defaultApplied(0) || targetItem.get<int>(0) < 0;
+
+            if (srcWildcard) {
                 src_regions = unique(this->fp->get_int(region_name));
             }
             else {
                 src_regions.push_back(srcItem.get<int>(0));
             }
 
-            if (targetItem.defaultApplied(0) || targetItem.get<int>(0) < 0) {
+            if (targetWildcard) {
                 target_regions = unique(fp->get_int(region_name));
             }
             else {
                 target_regions.push_back(targetItem.get<int>(0));
             }
 
-            if (target_regions.size() == 1 && src_regions.size() == 1 &&
+            if (!srcWildcard && !targetWildcard &&
                 src_regions[0] == target_regions[0]) {
-                // MULTREGT with same source and target region.
-                // Use connections to self and all other regions
+                // MULTREGT with the same source and target region given
+                // explicitly.  Use connections to self and all other
+                // regions.  A wildcard (defaulted or negative) region ID
+                // only expands to pairs of *different* regions, so a
+                // wildcard expanding to a single region must not be
+                // treated as an explicit same-region record.
                 m_records_same.push_back({src_regions[0], src_regions[0], trans_mult, directions, nnc_behaviour, region_name});
             }
             else {
