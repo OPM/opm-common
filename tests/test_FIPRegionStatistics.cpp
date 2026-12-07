@@ -203,9 +203,12 @@ FIPRE2
     fipStats.raiseMaximumRegionID("FIPRE2", 7);
     BOOST_CHECK_EQUAL(fipStats.maximumRegionID("RE2"), 7);
 
+    fipStats.raiseMaximumRegionID("RE2", 9);
+    BOOST_CHECK_EQUAL(fipStats.maximumRegionID("FIPRE2"), 9);
+
     // Never lowered.
     fipStats.raiseMaximumRegionID("RE2", 4);
-    BOOST_CHECK_EQUAL(fipStats.maximumRegionID("FIPRE2"), 7);
+    BOOST_CHECK_EQUAL(fipStats.maximumRegionID("FIPRE2"), 9);
 
     // An unknown region set is added, and the sets stay sorted.
     fipStats.raiseMaximumRegionID("FIPABC", 3);
