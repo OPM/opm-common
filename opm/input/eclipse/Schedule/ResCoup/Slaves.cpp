@@ -87,7 +87,7 @@ void handleSLAVES(HandlerContext& handlerContext)
         }
         const unsigned int numprocs = static_cast<unsigned int>(numprocs_int);
         ReservoirCoupling::Slave slave{ slave_name, data_filename, directory_path, numprocs};
-        rescoup.slaves().emplace( slave_name, std::move( slave ));
+        rescoup.slaves().insert_or_assign( slave_name, std::move( slave ));
     }
 
     handlerContext.state().rescoup.update( std::move( rescoup ));
