@@ -1047,7 +1047,8 @@ protected:
      * the unknowns. The convergence test follows its assembly, so the
      * Jacobian returned belongs to the converged state.
      *
-     * \throws NumericalProblem when Newton does not converge.
+     * \throws NumericalProblem when Newton does not converge, or converges
+     *         to coincident phases.
      */
     template <class FlashFluidState, class ComponentVector>
     static auto newtonComposition_(ComponentVector& K,
@@ -1210,6 +1211,12 @@ protected:
                             fmt::format(" Newton composition update did not converge "
                                         "within {} iterations",
                                         max_iterations));
+        }
+        // Coincident phases solve the equations for any liquid fraction.
+        if (phasesCoincide_(newton_state)) {
+            OPM_THROW_NOLOG(NumericalProblem,
+                            " Newton converged to coincident phases, where the liquid fraction "
+                            "is undetermined");
         }
 
         // A small equation residual does not enforce composition bounds. A
