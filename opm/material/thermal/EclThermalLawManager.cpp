@@ -32,6 +32,7 @@
 
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 #include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
+#include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
 
 #include <cassert>
 #include <cstddef>
@@ -282,5 +283,15 @@ using FS = BlackOilFluidSystem<T, BlackOilDefaultFluidSystemIndices>;
 
 template class EclThermalLawManager<double, FS<double>>;
 template class EclThermalLawManager<float,  FS<float>>;
+// the compositional oil-gas(-water) system, for the simulators with an energy equation
+// (2 to 5 components)
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 2, false>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 3, false>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 4, false>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 5, false>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 2, true>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 3, true>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 4, true>>;
+template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 5, true>>;
 
 } // namespace Opm

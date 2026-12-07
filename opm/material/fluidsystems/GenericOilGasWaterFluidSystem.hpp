@@ -30,6 +30,7 @@
 
 #include <opm/input/eclipse/EclipseState/Compositional/CompositionalConfig.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Tables/TableManager.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
 #include <opm/material/Constants.hpp>
@@ -190,6 +191,9 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         // TODO: I do not think these should be constant in fluidsystem, will try to make it non-constant later
         static constexpr bool waterEnabled = enableWater;
         static constexpr int numPhases = enableWater ? 3 : 2;
+        //! Reference temperature of the solid energy law (HEATCRT): the standard
+        //! temperature of STCOND, as in the black-oil fluid system (15.56 C without a deck)
+        static Scalar surfaceTemperature;
         static constexpr int numComponents = NumComp;
         static constexpr int numMisciblePhases = 2;
         // \Note: not totally sure when we should distinguish numMiscibleComponents and numComponents.
@@ -336,6 +340,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             }
 
             FluidSystem::init();
+            surfaceTemperature = eclState.getTableManager().stCond().temperature;
             eos_regions_ = std::move(eos_regions);
             eos_type_from_deck_ = true;
             std::ranges::copy(comp_config.lbcCoefficients(), lbc_coefficients_.begin());
@@ -345,6 +350,9 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
 
         }
 
+        static constexpr Scalar defaultSurfaceTemperature()
+        { return 273.15 + 15.56; }
+
         static void init()
         {
             waterPvt_ = std::make_shared<WaterPvt>();
@@ -353,6 +361,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             eos_regions_.assign(1, EosRegion{});
             eos_regions_.front().components.reserve(numComponents);
             eos_type_from_deck_ = false;
+            surfaceTemperature = defaultSurfaceTemperature();
             lbc_coefficients_ = ViscosityModel::defaultLBCCoefficients();
         }
 
@@ -761,6 +770,11 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
     template <class Scalar, int NumComp, bool enableWater>
     std::vector<typename GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::EosRegion>
     GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::eos_regions_(1);
+
+    template <class Scalar, int NumComp, bool enableWater>
+    Scalar
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::surfaceTemperature =
+        GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::defaultSurfaceTemperature();
 
     template <class Scalar, int NumComp, bool enableWater>
     bool
