@@ -148,9 +148,11 @@ BOOST_AUTO_TEST_CASE(SplitIsInEquilibrium)
 BOOST_AUTO_TEST_CASE(HeavyLiquidSplitIsInEquilibrium)
 {
     // Two pseudo-components of a heavy oil, about C15 and C20, split into two
-    // liquids. Their fugacity coefficients lie between 4e-9 and 4e-6, so the
-    // fugacity differences scaled by the pressure met the tolerance while the
-    // fugacities still differed by 0.3 %.
+    // liquids. The interaction coefficient kij = 0.0774 is what makes them
+    // split: with kij = 0 the mixture is a single liquid. Their fugacity
+    // coefficients lie between 4e-9 and 4e-6, so the fugacity differences
+    // scaled by the pressure met the tolerance while the fugacities still
+    // differed by 0.3 %.
     using HeavyFluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 2, false>;
     using HeavyEvaluation = Opm::DenseAd::Evaluation<Scalar, 3>;
     using HeavyFluidState = Opm::CompositionalFluidState<HeavyEvaluation, HeavyFluidSystem>;
@@ -183,10 +185,14 @@ BOOST_AUTO_TEST_CASE(HeavyLiquidSplitIsInEquilibrium)
     typename HeavyFluidSystem::template ParameterCache<HeavyEvaluation> paramCache(/*eosRegionIdx=*/0);
     paramCache.updatePhase(fs, HeavyFluidSystem::oilPhaseIdx);
     paramCache.updatePhase(fs, HeavyFluidSystem::gasPhaseIdx);
+
+    const Scalar L = Opm::getValue(fs.L());
     for (unsigned compIdx = 0; compIdx < 2; ++compIdx) {
         BOOST_TEST_CONTEXT("component " << compIdx) {
             const Scalar x = Opm::getValue(fs.moleFraction(HeavyFluidSystem::oilPhaseIdx, compIdx));
             const Scalar y = Opm::getValue(fs.moleFraction(HeavyFluidSystem::gasPhaseIdx, compIdx));
+            BOOST_CHECK_SMALL(L * x + (1.0 - L) * y - z[compIdx], 1e-10);
+
             const Scalar phiL = Opm::getValue(HeavyFluidSystem::fugacityCoefficient(
                 fs, paramCache, HeavyFluidSystem::oilPhaseIdx, compIdx));
             const Scalar phiV = Opm::getValue(HeavyFluidSystem::fugacityCoefficient(
