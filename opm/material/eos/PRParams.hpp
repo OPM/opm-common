@@ -45,20 +45,35 @@ public:
         return 0.457235529;
     }
 
+    //! The correlation of the acentric factor in the temperature dependence of \f$\Omega_a\f$.
+    static Scalar fOmega(Scalar omega, bool modified)
+    {
+        if (!modified || omega <= 0.49)
+            return 0.37464 + omega * (1.54226 + omega * (-0.26992));
+        return 0.379642 + omega * (1.48503 + omega * (-0.164423 + omega * 0.016666));
+    }
+
     static Scalar calcOmegaA(Scalar temperature, const typename FluidSystem::EosRegion& eosRegion,
                              unsigned compIdx, bool modified)
     {
         Scalar Tr = temperature / eosRegion.criticalTemperature(compIdx);
         Scalar omega = eosRegion.acentricFactor(compIdx);
-        Scalar f_omega;
-        if (!modified || omega <= 0.49)
-            f_omega = 0.37464 + omega * (1.54226 + omega * (-0.26992));
-        else
-            f_omega = 0.379642 + omega * (1.48503 + omega * (-0.164423 + omega * 0.016666));
+        Scalar f_omega = fOmega(omega, modified);
         Valgrind::CheckDefined(f_omega);
 
         Scalar tmp = 1 + f_omega*(1 - sqrt(Tr));
         return omegaA() * tmp * tmp;
+    }
+
+    //! \f$T \, d \ln \Omega_a / dT\f$ of calcOmegaA(), in the arithmetic of the temperature (an AD evaluation carries
+    //! the derivatives of the temperature).
+    template <class Eval>
+    static Eval calcOmegaALogSlope(const Eval& temperature, const typename FluidSystem::EosRegion& eosRegion,
+                                   unsigned compIdx, bool modified)
+    {
+        const Eval sqrtTr = sqrt(temperature / eosRegion.criticalTemperature(compIdx));
+        const Scalar f_omega = fOmega(eosRegion.acentricFactor(compIdx), modified);
+        return -f_omega * sqrtTr / (1.0 + f_omega * (1.0 - sqrtTr));
     }
 
     static Scalar calcOmegaB()

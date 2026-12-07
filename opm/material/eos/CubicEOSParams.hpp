@@ -57,6 +57,19 @@ class CubicEOSParams
 
 public:
 
+    /*!
+     * \brief \f$T \, d \ln A_i / dT\f$ at fixed pressure: the logarithmic temperature slope of the dimensionless attraction
+     *        parameter of component compIdx (Ai() below, \f$A_i = \Omega_a p_r / T_r^2\f$), in the arithmetic of the temperature.
+     *        The slope of \f$\Omega_a\f$ is that of the equation of state of the region (calcOmegaALogSlope of PRParams,
+     *        SRKParams, RKParams, next to calcOmegaA, which OmegaA_ dispatches in the same way); the \f$-2\f$ is the
+     *        \f$1/T_r^2\f$. Scaling \f$\Omega_a\f$ per component (OMEGAA) does not change it.
+     */
+    template <class Eval>
+    static Eval attractionLogSlope(const Eval& temperature, unsigned compIdx, unsigned eosRegionIdx)
+    {
+        return omegaALogSlope_(temperature, FluidSystem::eosRegion(eosRegionIdx), compIdx) - 2.0;
+    }
+
     void setEOSType(const EOSType eos_type)
     {
         EosType_= eos_type;
@@ -252,6 +265,24 @@ private:
 
                 aCache_[compIIdx][compJIdx] = sqrt(Ai(compIIdx) * Ai(compJIdx)) * (1 - Psi);
             }
+        }
+    }
+
+    template <class Eval>
+    static Eval omegaALogSlope_(const Eval& temperature, const typename FluidSystem::EosRegion& eosRegion,
+                                unsigned compIdx)
+    {
+        switch (eosRegion.eosType()) {
+            case EOSType::PRCORR:
+                return PR::calcOmegaALogSlope(temperature, eosRegion, compIdx, /*modified=*/true);
+            case EOSType::PR:
+                return PR::calcOmegaALogSlope(temperature, eosRegion, compIdx, /*modified=*/false);
+            case EOSType::RK:
+                return RK::calcOmegaALogSlope(temperature, eosRegion, compIdx);
+            case EOSType::SRK:
+                return SRK::calcOmegaALogSlope(temperature, eosRegion, compIdx);
+            default:
+                throw std::runtime_error("EOS type not implemented!");
         }
     }
 

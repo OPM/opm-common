@@ -192,7 +192,7 @@ struct PHFlash {
      *      split and T together for two phases, on T with the enthalpy of the
      *      phase for one, without an isothermal flash. The two-phase Jacobian
      *      is by AD, with the temperature derivative of the residual enthalpy
-     *      as a central difference (MixtureEnthalpy::departurePhaseEnthalpy);
+     *      in closed form (MixtureEnthalpy::departurePhaseEnthalpy);
      *      the single-phase slope is taken as in stage 2. Where the flash at
      *      the solution finds another number of phases or misses the
      *      tolerance, the stage runs once more from the state that flash left.
