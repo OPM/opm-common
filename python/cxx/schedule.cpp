@@ -163,29 +163,24 @@ namespace {
         return keywords;
     }
 
-    // Action mode for keywords inserted from PYACTION
-    bool getActionMode() {
-        // false outside PYACTION: opm_embedded can't be imported,
-        // or _action_mode was never set (only PyRunModule::run sets it)
-        try {
-            py::module opm_embedded = py::module::import("opm_embedded");
-            if (py::hasattr(opm_embedded, "_action_mode"))
-                return opm_embedded.attr("_action_mode").cast<bool>();
-        } catch (const py::error_already_set&) {}
-        return false;
+    // insert_keywords is only for PYACTION: PyRunModule::run sets these attributes of opm_embedded
+    // before it runs the script. Without them we are not in PYACTION, so throw instead of guessing.
+    py::object getPyActionAttr(const char* name) {
+        py::module opm_embedded = py::module::import("opm_embedded");
+        if (!py::hasattr(opm_embedded, name))
+            throw std::runtime_error(fmt::format(
+                "insert_keywords can only be used in a PYACTION script (opm_embedded.{} is not set)", name));
+        return opm_embedded.attr(name);
     }
 
+    // Action mode for keywords inserted from PYACTION
+    bool getActionMode() {
+        return getPyActionAttr("_action_mode").cast<bool>();
+    }
 
     // Matched wells for keywords inserted from PYACTION, set in the script as opm_embedded.action_matches
     std::vector<std::string> getActionMatches() {
-        // empty outside PYACTION, like getActionMode(): opm_embedded can't be imported,
-        // or action_matches was never set (only PyRunModule::run sets it)
-        try {
-            py::module opm_embedded = py::module::import("opm_embedded");
-            if (py::hasattr(opm_embedded, "action_matches"))
-                return opm_embedded.attr("action_matches").cast<std::vector<std::string>>();
-        } catch (const py::error_already_set&) {}
-        return {};
+        return getPyActionAttr("action_matches").cast<std::vector<std::string>>();
     }
 
     // The wells for '?': the matched_wells arg if it is given, otherwise opm_embedded.action_matches
@@ -194,10 +189,8 @@ namespace {
     }
 
     std::pair<std::unordered_map<std::string, double>, bool> getTargetWellPIAndActionMode() {
-        py::module opm_embedded = py::module::import("opm_embedded");
-        py::object target_wellpi_obj = opm_embedded.attr("_target_wellpi");
-        py::object action_mode_obj = opm_embedded.attr("_action_mode");
-        return std::make_pair(target_wellpi_obj.cast<std::unordered_map<std::string, double>>(), action_mode_obj.cast<bool>());
+        auto target_wellpi = getPyActionAttr("_target_wellpi").cast<std::unordered_map<std::string, double>>();
+        return std::make_pair(target_wellpi, getActionMode());
     }
 
     std::pair<std::unordered_map<std::string, double>,bool> possiblyGetTargetWellPIAndActionMode(const std::string& deck_string) {
