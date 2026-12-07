@@ -1193,12 +1193,9 @@ protected:
         const Eval& liquid_fraction = fluid_state.L();
         jacobian = 0.;
         residual = 0.;
-        // Each fugacity row is scaled by the larger fugacity of its
-        // component, so the tolerance bounds the relative fugacity
-        // difference, as in successive substitution. Rows scaled by the
-        // pressure accept large relative differences where the fugacity
-        // coefficients are far below one, as in a cold heavy liquid. A
-        // component absent from the feed keeps the pressure.
+        // Scale each fugacity row by the larger fugacity of its component, so
+        // the tolerance bounds the relative difference, as in successive
+        // substitution. A component absent from the feed keeps the pressure.
         const double pref = Opm::getValue(fluid_state.pressure(oilPhaseIdx));
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             {
