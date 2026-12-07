@@ -195,3 +195,20 @@ BOOST_AUTO_TEST_CASE(HeavyLiquidSplitIsInEquilibrium)
         }
     }
 }
+
+BOOST_AUTO_TEST_CASE(FlashWithAnAbsentComponentConverges)
+{
+    // Methane and propane near their critical points, without the eicosane of
+    // the fixture. After a Newton step the eicosane fractions are round-off,
+    // not zero, so its row must keep the pressure as its scale.
+    struct Sweep { Scalar temperature; Composition z; int pMinBar; int pMaxBar; };
+    for (const auto& sweep : {Sweep{323.15, {0.5, 0.5, 0.0}, 60, 100},
+                              Sweep{300.0, {0.65, 0.35, 0.0}, 80, 110}}) {
+        for (int pBar = sweep.pMinBar; pBar <= sweep.pMaxBar; ++pBar) {
+            BOOST_TEST_CONTEXT("T = " << sweep.temperature << " K, p = " << pBar << " bar") {
+                auto fs = makeColdState(pBar * 1.0e5, sweep.temperature, sweep.z);
+                BOOST_CHECK_NO_THROW(PtFlash::solve(fs, Opm::PTFlashMethod::SsiNewton, 1e-8));
+            }
+        }
+    }
+}
