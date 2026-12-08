@@ -31,8 +31,10 @@
  *        luck.  For the lean gases below, Newton took anything from three to a
  *        thousand iterations from one pressure to the next, and at some
  *        pressures it stalled on both attempts, so the whole flash failed.
- *        Scaling the fugacity rows by the pressure makes the criterion
- *        dimensionless.
+ *        Scaling each fugacity row by the fugacity of its component makes the
+ *        criterion dimensionless and relative. Scaled by the pressure instead,
+ *        the rows of fluids whose fugacity coefficients are all far below one
+ *        meet the tolerance before the fugacities agree.
  */
 #include "config.h"
 
@@ -139,6 +141,80 @@ BOOST_AUTO_TEST_CASE(SplitIsInEquilibrium)
             const Scalar phiV = Opm::getValue(FluidSystem::fugacityCoefficient(
                 fs, paramCache, FluidSystem::gasPhaseIdx, compIdx));
             BOOST_CHECK_SMALL(x * phiL / (y * phiV) - 1.0, 1e-8);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(HeavyLiquidSplitIsInEquilibrium)
+{
+    // Two pseudo-components of a heavy oil, about C15 and C20, split into two
+    // liquids. The interaction coefficient kij = 0.0774 is what makes them
+    // split: with kij = 0 the mixture is a single liquid. Their fugacity
+    // coefficients lie between 4e-9 and 4e-6, so the fugacity differences
+    // scaled by the pressure met the tolerance while the fugacities still
+    // differed by 0.3 %.
+    using HeavyFluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 2, false>;
+    using HeavyEvaluation = Opm::DenseAd::Evaluation<Scalar, 3>;
+    using HeavyFluidState = Opm::CompositionalFluidState<HeavyEvaluation, HeavyFluidSystem>;
+    using HeavyPtFlash = Opm::PTFlash<Scalar, HeavyFluidSystem>;
+    using CompParam = typename HeavyFluidSystem::ComponentParam;
+    HeavyFluidSystem::init();
+    HeavyFluidSystem::addComponent(CompParam{"P15", 206.0, 705.56, 13.79e5, 1.0423, 0.65});
+    HeavyFluidSystem::addComponent(CompParam{"P20", 282.0, 766.67, 11.17e5, 1.3412, 0.85});
+    HeavyFluidSystem::setInteractionCoefficients({0.0774});
+
+    constexpr std::array<Scalar, 2> z{0.44, 0.56};
+    HeavyFluidState fs;
+    for (unsigned phaseIdx = 0; phaseIdx < 2; ++phaseIdx) {
+        fs.setPressure(phaseIdx, 150.0e5);
+    }
+    fs.setTemperature(288.15);
+    for (unsigned compIdx = 0; compIdx < 2; ++compIdx) {
+        fs.setMoleFraction(compIdx, z[compIdx]);
+    }
+    for (unsigned compIdx = 0; compIdx < 2; ++compIdx) {
+        fs.setKvalue(compIdx, fs.wilsonK_(compIdx));
+    }
+    fs.setLvalue(-1.0);
+
+    bool singlePhase = true;
+    BOOST_REQUIRE_NO_THROW(singlePhase
+                           = HeavyPtFlash::solve(fs, Opm::PTFlashMethod::SsiNewton, 1e-8));
+    BOOST_REQUIRE(!singlePhase);
+
+    typename HeavyFluidSystem::template ParameterCache<HeavyEvaluation> paramCache(/*eosRegionIdx=*/0);
+    paramCache.updatePhase(fs, HeavyFluidSystem::oilPhaseIdx);
+    paramCache.updatePhase(fs, HeavyFluidSystem::gasPhaseIdx);
+
+    const Scalar L = Opm::getValue(fs.L());
+    for (unsigned compIdx = 0; compIdx < 2; ++compIdx) {
+        BOOST_TEST_CONTEXT("component " << compIdx) {
+            const Scalar x = Opm::getValue(fs.moleFraction(HeavyFluidSystem::oilPhaseIdx, compIdx));
+            const Scalar y = Opm::getValue(fs.moleFraction(HeavyFluidSystem::gasPhaseIdx, compIdx));
+            BOOST_CHECK_SMALL(L * x + (1.0 - L) * y - z[compIdx], 1e-10);
+
+            const Scalar phiL = Opm::getValue(HeavyFluidSystem::fugacityCoefficient(
+                fs, paramCache, HeavyFluidSystem::oilPhaseIdx, compIdx));
+            const Scalar phiV = Opm::getValue(HeavyFluidSystem::fugacityCoefficient(
+                fs, paramCache, HeavyFluidSystem::gasPhaseIdx, compIdx));
+            BOOST_CHECK_SMALL(x * phiL / (y * phiV) - 1.0, 1e-8);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(FlashWithAnAbsentComponentConverges)
+{
+    // Methane and propane near their critical points, without the eicosane of
+    // the fixture. After a Newton step the eicosane fractions are round-off,
+    // not zero, so its row must keep the pressure as its scale.
+    struct Sweep { Scalar temperature; Composition z; int pMinBar; int pMaxBar; };
+    for (const auto& sweep : {Sweep{323.15, {0.5, 0.5, 0.0}, 60, 100},
+                              Sweep{300.0, {0.65, 0.35, 0.0}, 80, 110}}) {
+        for (int pBar = sweep.pMinBar; pBar <= sweep.pMaxBar; ++pBar) {
+            BOOST_TEST_CONTEXT("T = " << sweep.temperature << " K, p = " << pBar << " bar") {
+                auto fs = makeColdState(pBar * 1.0e5, sweep.temperature, sweep.z);
+                BOOST_CHECK_NO_THROW(PtFlash::solve(fs, Opm::PTFlashMethod::SsiNewton, 1e-8));
+            }
         }
     }
 }
