@@ -188,38 +188,37 @@ namespace {
         return matched_wells ? *matched_wells : getActionMatches();
     }
 
-    std::pair<std::unordered_map<std::string, double>, bool> getTargetWellPIAndActionMode() {
-        auto target_wellpi = getPyActionAttr("_target_wellpi").cast<std::unordered_map<std::string, double>>();
-        return std::make_pair(target_wellpi, getActionMode());
+    std::unordered_map<std::string, double> getTargetWellPI() {
+        return getPyActionAttr("_target_wellpi").cast<std::unordered_map<std::string, double>>();
     }
 
-    std::pair<std::unordered_map<std::string, double>,bool> possiblyGetTargetWellPIAndActionMode(const std::string& deck_string) {
+    std::unordered_map<std::string, double> possiblyGetTargetWellPI(const std::string& deck_string) {
         if (deck_string.find("WELPI", 0) != std::string::npos) {
-            return getTargetWellPIAndActionMode();
+            return getTargetWellPI();
         }
-        // Return an empty map and action_mode if the keyword WELPI, which needs the target_wellpi map, is not in the deck_string
-        return std::make_pair(std::unordered_map<std::string, double>{}, getActionMode());
+        // Return an empty map if the keyword WELPI is not in the deck_string
+        return {};
     }
 
     void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const UnitSystem& unit_system, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string, unit_system);
-        auto twpiaam = possiblyGetTargetWellPIAndActionMode(deck_string);
-        sch.applyKeywords(kws, twpiaam.first, twpiaam.second , report_step, resolveMatchedWells(matched_wells));
+        auto target_wellpi = possiblyGetTargetWellPI(deck_string);
+        sch.applyKeywords(kws, target_wellpi, getActionMode(), report_step, resolveMatchedWells(matched_wells));
     }
 
     void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string,sch.getUnits());
-        auto twpiaam = possiblyGetTargetWellPIAndActionMode(deck_string);
-        sch.applyKeywords(kws, twpiaam.first, twpiaam.second , report_step, resolveMatchedWells(matched_wells));
+        auto target_wellpi = possiblyGetTargetWellPI(deck_string);
+        sch.applyKeywords(kws, target_wellpi, getActionMode(), report_step, resolveMatchedWells(matched_wells));
     }
 
     void insert_keywords(Schedule& sch, const std::string& deck_string, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string,sch.getUnits());
-        auto twpiaam = possiblyGetTargetWellPIAndActionMode(deck_string);
-        sch.applyKeywords(kws, twpiaam.first, twpiaam.second, resolveMatchedWells(matched_wells));
+        auto target_wellpi = possiblyGetTargetWellPI(deck_string);
+        sch.applyKeywords(kws, target_wellpi, getActionMode(), resolveMatchedWells(matched_wells));
     }
 
     // NOTE: this overload does currently not work, see PR #2833. The plan
@@ -240,9 +239,9 @@ namespace {
                 contains_wellpi_keywords = true;
             }
         }
-        // Return an empty map and action_mode if the keyword WELPI, which needs the target_wellpi map, is not in the deck_keywords
-        auto twpiaam = contains_wellpi_keywords ? getTargetWellPIAndActionMode() : std::make_pair(std::unordered_map<std::string, double>{}, getActionMode());
-        sch.applyKeywords(keywords, twpiaam.first, twpiaam.second , report_step, getActionMatches());
+        // Use an empty map if the keyword WELPI, which needs the target_wellpi map, is not in the deck_keywords
+        auto target_wellpi = contains_wellpi_keywords ? getTargetWellPI() : std::unordered_map<std::string, double>{};
+        sch.applyKeywords(keywords, target_wellpi, getActionMode(), report_step, getActionMatches());
     }
 }
 
