@@ -307,6 +307,25 @@ readParentWellsFrom(Opm::EclIO::EclFile& file, const std::string& filename)
     return wells;
 }
 
+void checkParentActions(const Opm::EclIO::FluxFile::ParentActions& actions, const std::string& context)
+{
+    if (std::ranges::any_of(actions.wellCount, [](const int count) { return count < 0; })) {
+        OPM_THROW(std::runtime_error,
+                  fmt::format("{}: FLXACTC holds a negative number of matching wells", context));
+    }
+
+    const auto wellTotal = std::accumulate(actions.wellCount.begin(), actions.wellCount.end(), std::size_t{0},
+                                           [](std::size_t sum, int count) { return sum + static_cast<std::size_t>(count); });
+    if ((actions.times.size() != actions.names.size())
+        || (actions.wellCount.size() != actions.names.size())
+        || (wellTotal != actions.wells.size()))
+    {
+        OPM_THROW(std::runtime_error,
+                  fmt::format("{}: the ACTIONX triggers (FLXACTN, FLXACTT, FLXACTC, FLXACTW) "
+                              "do not have matching sizes", context));
+    }
+}
+
 Opm::EclIO::FluxFile::ParentActions
 readParentActionsFrom(Opm::EclIO::EclFile& file, const std::string& filename)
 {
@@ -320,16 +339,7 @@ readParentActionsFrom(Opm::EclIO::EclFile& file, const std::string& filename)
     actions.wellCount = optionalArray<int>(file, "FLXACTC");
     actions.wells = optionalArray<std::string>(file, "FLXACTW");
 
-    const auto wellTotal = std::accumulate(actions.wellCount.begin(), actions.wellCount.end(), std::size_t{0},
-                                           [](std::size_t sum, int count) { return sum + static_cast<std::size_t>(std::max(count, 0)); });
-    if ((actions.times.size() != actions.names.size())
-        || (actions.wellCount.size() != actions.names.size())
-        || (wellTotal != actions.wells.size()))
-    {
-        OPM_THROW(std::runtime_error,
-                  fmt::format("FLUX file '{}': the ACTIONX triggers (FLXACTN, FLXACTT, FLXACTC, FLXACTW) "
-                              "do not have matching sizes", filename));
-    }
+    checkParentActions(actions, fmt::format("FLUX file '{}'", filename));
     return actions;
 }
 
@@ -934,6 +944,7 @@ void FluxFile::validateStaticForWrite(const Data& data)
     }
 
     checkParentWells(data.parentWells, "FluxFile writer");
+    checkParentActions(data.parentActions, "FluxFile writer");
 }
 
 void FluxFile::validateRecordsForWrite(const Data& data,

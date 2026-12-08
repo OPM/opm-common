@@ -310,6 +310,10 @@ public:
     /// producer met only between two samples, or only just, may then come out
     /// otherwise. With these the sector can trigger such an action when the
     /// producer did, with the wells the producer matched.
+    ///
+    /// They are written with the static section, so only a producer that
+    /// knows them all beforehand, such as one reading a finished run, can
+    /// record them.
     struct ParentActions {
         std::vector<std::string> names;
 

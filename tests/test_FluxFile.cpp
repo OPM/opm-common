@@ -627,6 +627,37 @@ BOOST_AUTO_TEST_CASE(RejectsMisSizedRelPermAndCapPressure)
     }
 }
 
+BOOST_AUTO_TEST_CASE(RejectsInconsistentParentActions)
+{
+    WorkArea work;
+
+    const auto rejected = [](auto modify)
+    {
+        auto data = sampleData();
+        modify(data.parentActions);
+        BOOST_CHECK_THROW(writeAll("BADACT.FLUX", false, data), std::runtime_error);
+        BOOST_CHECK(!std::filesystem::exists("BADACT.FLUX"));
+    };
+
+    rejected([](auto& actions) { actions.times.pop_back(); });
+    rejected([](auto& actions) { actions.wellCount.push_back(0); });
+    rejected([](auto& actions) { actions.wells.pop_back(); });
+    rejected([](auto& actions) { actions.wellCount = {-1, 2, 1}; });
+
+    // A negative count that the others make up for is caught on reading too.
+    auto data = sampleData();
+    data.parentActions = {};
+    Opm::EclIO::FluxFile::Writer writer("NEGACT.FLUX", false, data);
+    writer.close();
+    {
+        Opm::EclIO::EclOutput output("NEGACT.FLUX", false, std::ios::app);
+        output.write("FLXACTN", std::vector<std::string>{"A", "B"}, 32);
+        output.write("FLXACTT", std::vector<double>{1.0, 2.0});
+        output.write("FLXACTC", std::vector<int>{-1, 1});
+    }
+    BOOST_CHECK_THROW(Opm::EclIO::FluxFile::read("NEGACT.FLUX"), std::runtime_error);
+}
+
 BOOST_AUTO_TEST_CASE(ABlockCountIsCheckedBeforeItIsUsed)
 {
     // The count in FLXSEQ comes from the file. A damaged one must be reported
