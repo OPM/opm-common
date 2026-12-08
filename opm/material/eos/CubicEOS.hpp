@@ -83,6 +83,38 @@ public:
                                               unsigned phaseIdx,
                                               unsigned compIdx)
     {
+        LhsEval fugCoeff = exp(computeLogFugacityCoefficient<FluidState, Params, LhsEval>(
+            fs, params, phaseIdx, compIdx));
+
+        ////////
+        // limit the fugacity coefficient to a reasonable range:
+        //
+        // on one side, we want the mole fraction to be at
+        // least 10^-3 if the fugacity is at the current pressure
+        //
+        fugCoeff = min(maxFugacityCoefficient, fugCoeff);
+        //
+        // on the other hand, if the mole fraction of the component is 100%, we want the
+        // fugacity to be at least 10^-3 Pa
+        //
+        fugCoeff = max(minFugacityCoefficient, fugCoeff);
+        ///////////
+
+        return fugCoeff;
+    }
+
+    /*!
+     * \brief The natural logarithm of computeFugacityCoefficient(), without
+     *        its clamp to a range of coefficients.
+     *
+     * \throws NumericalProblem when \f$Z \le B\f$ or \f$\ln \phi_i\f$ is not finite.
+     */
+    template <class FluidState, class Params, class LhsEval = typename FluidState::ValueType>
+    static LhsEval computeLogFugacityCoefficient(const FluidState& fs,
+                                                 const Params& params,
+                                                 unsigned phaseIdx,
+                                                 unsigned compIdx)
+    {
         // note that we normalize the component mole fractions, so
         // that their sum is 100%. This increases numerical stability
         // considerably if the fluid state is not physical.
@@ -115,7 +147,6 @@ public:
         LhsEval beta;
         LhsEval gamma;
         LhsEval ln_phi;
-        LhsEval fugCoeff;
 
         alpha = -log(Z - B) + Bi_B * (Z - 1);
         beta  = log((Z + m2 * B) / (Z + m1 * B)) * A / ((m1 - m2) * B);
@@ -123,8 +154,9 @@ public:
         ln_phi = alpha + (beta * gamma);
 
         // At or below the covolume ln(Z - B) is not finite, and the clamps
-        // below would turn that into the bound for plain scalars but pass
-        // NaN on for AD values. Throw a NumericalProblem instead.
+        // of computeFugacityCoefficient() would turn that into the bound for
+        // plain scalars but pass NaN on for AD values. Throw a
+        // NumericalProblem instead.
         if (!(scalarValue(Z) > scalarValue(B)) || !std::isfinite(scalarValue(ln_phi))) {
             OPM_THROW_NOLOG(
                 NumericalProblem,
@@ -141,23 +173,7 @@ public:
                             scalarValue(ln_phi)));
         }
 
-        fugCoeff = exp(ln_phi);
-
-        ////////
-        // limit the fugacity coefficient to a reasonable range:
-        //
-        // on one side, we want the mole fraction to be at
-        // least 10^-3 if the fugacity is at the current pressure
-        //
-        fugCoeff = min(maxFugacityCoefficient, fugCoeff);
-        //
-        // on the other hand, if the mole fraction of the component is 100%, we want the
-        // fugacity to be at least 10^-3 Pa
-        //
-        fugCoeff = max(minFugacityCoefficient, fugCoeff);
-        ///////////
-
-        return fugCoeff;
+        return ln_phi;
     }
 
     /*!
