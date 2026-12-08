@@ -746,6 +746,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_ptflash_pressure_derivatives.cpp
   tests/material/test_ptflash_ssi_newton_fallback.cpp
   tests/material/test_ptflash_trivial_root.cpp
+  tests/material/test_ptflash_unclamped_fugacity.cpp
   tests/material/test_rachford_rice.cpp
   tests/material/test_saturation_pressure.cpp
   tests/material/test_tabulation.cpp
