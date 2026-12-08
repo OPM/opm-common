@@ -165,8 +165,6 @@ endmacro()
 
 macro(opm-common_files_hook)
   if (OPM_ENABLE_PYTHON)
-    make_directory(${OPM_COMMON_PYTHON_BUILD_DIR})
-    set_directory_properties(PROPERTIES ADDITIONAL_MAKE_CLEAN_FILES ${OPM_COMMON_PYTHON_BUILD_DIR})
     set(opm-common_PYTHON_PACKAGE_VERSION ${OPM_PYTHON_PACKAGE_VERSION_TAG})
 
     # Generate a versioned setup.py per configuration, next to the package it
@@ -339,21 +337,8 @@ macro(opm-common_targets_hook)
   endif()
 
   if(OPM_ENABLE_PYTHON)
-    # Copy the python source files to the build directory, so that they can be installed from there
-    # together with the generated files.
-    set(_copy_python_commands)
-    foreach(_dir opm opm_embedded tests examples)
-      list(APPEND _copy_python_commands
-        COMMAND
-          $<TARGET_FILE:Python3::Interpreter>
-          ${PROJECT_SOURCE_DIR}/python/install.py
-          ${PROJECT_SOURCE_DIR}/python/${_dir}
-          ${OPM_COMMON_PYTHON_BUILD_DIR}
-          0
-      )
-    endforeach()
     # Packaging files read by the generated setup.py (setup-*.sh, wheel builds).
-    list(APPEND _copy_python_commands
+    add_custom_target(copy_python ALL
       COMMAND
         ${CMAKE_COMMAND} -E copy_if_different
         ${PROJECT_SOURCE_DIR}/python/README.md
@@ -363,8 +348,32 @@ macro(opm-common_targets_hook)
         ${PROJECT_SOURCE_DIR}/python/generate_docstring_hpp.py
         ${PROJECT_SOURCE_DIR}/python/install.py
         ${OPM_COMMON_PYTHON_BUILD_DIR}
+      BYPRODUCTS
+        ${OPM_COMMON_PYTHON_BUILD_DIR}/README.md
+        ${OPM_COMMON_PYTHON_BUILD_DIR}/MANIFEST.in
+        ${OPM_COMMON_PYTHON_BUILD_DIR}/requirements.txt
+        ${OPM_COMMON_PYTHON_BUILD_DIR}/pyproject.toml
+        ${OPM_COMMON_PYTHON_BUILD_DIR}/generate_docstring_hpp.py
+        ${OPM_COMMON_PYTHON_BUILD_DIR}/install.py
     )
-    add_custom_target(copy_python ALL ${_copy_python_commands})
+
+    # Copy the python source files to the build directory, so that they can be installed from there
+    # together with the generated files.
+    foreach(_dir opm opm_embedded tests examples)
+      file(GLOB_RECURSE _copy_python_files RELATIVE ${PROJECT_SOURCE_DIR}/python/${_dir} "${PROJECT_SOURCE_DIR}/python/${_dir}/*") 
+      list(TRANSFORM _copy_python_files PREPEND ${OPM_COMMON_PYTHON_BUILD_DIR}/${_dir}/)
+      add_custom_command(TARGET copy_python
+        POST_BUILD
+        COMMAND
+          $<TARGET_FILE:Python3::Interpreter>
+          ${PROJECT_SOURCE_DIR}/python/install.py
+          ${PROJECT_SOURCE_DIR}/python/${_dir}
+          ${OPM_COMMON_PYTHON_BUILD_DIR}
+          0
+        BYPRODUCTS
+          ${_copy_python_files}
+      )
+    endforeach()
 
     pybind11_add_module(opmcommon_python
                         ${PYTHON_CXX_SOURCE_FILES}
