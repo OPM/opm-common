@@ -1281,6 +1281,16 @@ BOOST_AUTO_TEST_CASE(Mech) {
     BOOST_CHECK( runspec.mech() );
 }
 
+BOOST_AUTO_TEST_CASE(CprTrueImpesAnalytic) {
+    Parser parser;
+
+    const Runspec without(parser.parseString("RUNSPEC\nOIL\nWATER\n"));
+    BOOST_CHECK( !without.cprTrueImpesAnalytic() );
+
+    const Runspec with(parser.parseString("RUNSPEC\nOIL\nWATER\nCPRTIA\n"));
+    BOOST_CHECK( with.cprTrueImpesAnalytic() );
+}
+
 BOOST_AUTO_TEST_CASE(MechSolvTpsaLaggedTest)
 {
     const std::string input = R"(

@@ -1048,6 +1048,10 @@ Runspec::Runspec(const Deck& deck)
 
             OpmLog::note(msg);
         }
+
+        if (runspecSection.hasKeyword<ParserKeywords::CPRTIA>()) {
+            m_cpr_true_impes_analytic = true;
+        }
     }
 }
 
@@ -1081,6 +1085,7 @@ Runspec Runspec::serializationTestObject()
     result.m_mech = true;
     result.m_temp = true;
     result.m_biof = true;
+    result.m_cpr_true_impes_analytic = true;
     result.m_geochem = Geochem::serializationTestObject();
     result.m_saltmc = Saltmc::serializationTestObject();
     result.m_porosity_model = PorosityModel::serializationTestObject();
@@ -1218,6 +1223,11 @@ bool Runspec::biof() const noexcept
     return this->m_biof;
 }
 
+bool Runspec::cprTrueImpesAnalytic() const noexcept
+{
+    return this->m_cpr_true_impes_analytic;
+}
+
 const PorosityModel& Runspec::porosityModel() const noexcept
 {
     return this->m_porosity_model;
@@ -1312,6 +1322,7 @@ bool Runspec::operator==(const Runspec& data) const
         && (this->m_geochem == data.m_geochem)
         && (this->m_saltmc == data.m_saltmc)
         && (this->m_porosity_model == data.m_porosity_model)
+        && (this->m_cpr_true_impes_analytic == data.m_cpr_true_impes_analytic)
         ;
 }
 
