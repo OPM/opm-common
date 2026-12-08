@@ -24,4 +24,8 @@ if(dune-grid_FOUND)
   # make version number available in config.h
   include (UseDuneVer)
   find_dune_version ("dune" "grid")
+  if(dune-grid_VERSION VERSION_LESS 2.11)
+    target_include_directories(dunegrid INTERFACE ${dune-grid_INCLUDE_DIRS})
+    target_link_libraries(dunegrid INTERFACE dunegeometry)
+  endif()
 endif()
