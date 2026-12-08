@@ -30,6 +30,7 @@
 #include <opm/material/components/MgIon.hpp>
 #include <opm/material/components/NaIon.hpp>
 #include <opm/material/components/SO4Ion.hpp>
+#include <opm/material/densead/Evaluation.hpp>
 
 #include <algorithm>
 #include <array>
@@ -199,9 +200,16 @@ public:
     static constexpr std::size_t ncomp = static_cast<std::size_t>(SaltIndex::NCOMP);
 
     /*!
-     * Default constructor
+     * Default constructor, sets all elements to zero
+     *
+     * The elements are assigned since a value-initialized dynamic evaluation holds no value.
      */
-    SaltArray() = default;
+    OPM_HOST_DEVICE SaltArray()
+    {
+        for (auto& elem : saltData_) {
+            elem = T(0.0);
+        }
+    }
 
     /*!
      * Default (not converting) copy constructor.
@@ -352,7 +360,7 @@ public:
      */
     OPM_HOST_DEVICE T sum() const
     {
-        T s{};
+        T s(0.0);
         for (std::size_t i = 0; i < size(); ++i) {
             s += saltData_[i];
         }
@@ -364,7 +372,7 @@ public:
      */
     void clear() noexcept
     {
-        saltData_.fill(T{});
+        saltData_.fill(T(0.0));
     }
 
     /*!
@@ -375,7 +383,7 @@ public:
     [[nodiscard]] OPM_HOST_DEVICE bool any_nonzero() const noexcept
     {
         for (std::size_t i = 0; i < size(); ++i) {
-            if (saltData_[i] != T{}) {
+            if (!isZero(saltData_[i])) {
                 return true;
             }
         }
@@ -396,7 +404,7 @@ public:
         for (std::size_t i = 0; i < size(); ++i) {
             auto ind = static_cast<SaltIndex>(i);
             auto ionStr = ionStrength(ind);
-            if ((*this)[ind] != T{}) {
+            if (!isZero((*this)[ind])) {
                 if (categorizeIon(ind) == IonType::Cation) {
                     cations.emplace_back(ionStr, ind);
 
@@ -444,6 +452,29 @@ public:
     }
 
 private:
+    // Zero only if the value and all derivatives are, so a dynamic evaluation with a zero value
+    // and nonzero derivatives counts as nonzero, as a static evaluation does.
+    OPM_HOST_DEVICE static bool isZero(const T& value)
+    {
+        if constexpr (DenseAd::is_evaluation<T>::value) {
+            // a default constructed dynamic evaluation holds no value; it counts as zero
+            if (value.size() < 0) {
+                return true;
+            }
+            if (value.value() != 0) {
+                return false;
+            }
+            for (int i = 0; i < value.size(); ++i) {
+                if (value.derivative(i) != 0) {
+                    return false;
+                }
+            }
+            return true;
+        } else {
+            return value == 0;
+        }
+    }
+
     std::array<T, ncomp> saltData_{}; ///< Array of salt ion values
 }; // class SaltArray
 
