@@ -94,7 +94,6 @@ list(APPEND _tmp_output
 )
 
 set(GEN_DEPS ${_tmp_output})
-set(_copy_headers_python_args)
 if (OPM_ENABLE_PYTHON)
   list(APPEND genkw_argv ${PROJECT_BINARY_DIR}/tmp_gen/builtin_pybind11.cpp)
   list(APPEND _tmp_output ${PROJECT_BINARY_DIR}/tmp_gen/builtin_pybind11.cpp)
