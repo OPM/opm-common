@@ -1,0 +1,27 @@
+{
+  "name": "CPACROSS",
+  "description": "Cross-association rule of a pair of CPA components: CR1, ELLIOTT, SOLVATION or NONE. SOLVATION scales the self-association strength of the one self-associating component of the pair by sum_m S_m Tr^m, with Tr the temperature over the critical temperature of COMPONENT1.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT1",
+      "value_type": "STRING"
+    },
+    {
+      "name": "COMPONENT2",
+      "value_type": "STRING"
+    },
+    {
+      "name": "RULE",
+      "value_type": "STRING"
+    },
+    {
+      "name": "COEFFICIENTS",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "1"
+    }
+  ]
+}
