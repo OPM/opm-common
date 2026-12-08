@@ -151,6 +151,22 @@ public:
                                fieldPropIntOnLeafAssigner,
                                const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner);
 
+    /// Outcome of applySwatinit() in one cell.
+    struct SwatinitResult
+    {
+        /// Water saturation, moved to the connate saturation if within
+        /// roundoff of it.
+        Scalar sw{};
+
+        /// Whether the initial water saturation must be recalculated from
+        /// the capillary pressure curve.
+        bool newSwatInit{false};
+
+        /// Whether PPCWMAX item 2 = YES applied, i.e., the maximum
+        /// capillary pressure was kept and the end points were moved.
+        bool modifiedSwl{false};
+    };
+
     /*!
      * \brief Modify the initial condition according to the SWATINIT keyword.
      *
@@ -162,8 +178,13 @@ public:
      * In runs with an active oil phase the oil/water capillary pressure curve is
      * scaled and \p pcow is Po - Pw.  In two-phase gas/water runs the gas/water
      * capillary pressure curve is scaled instead and \p pcow must be Pg - Pw.
+     *
+     * Where PPCWMAX item 2 = YES applies, the connate water saturation is
+     * set to \p Sw.  The critical water saturation is set to \p Sw if
+     * defaulted, and raised to it if input.  The maximum gas saturation is
+     * capped at 1 - \p Sw.
      */
-    std::pair<Scalar, bool>
+    SwatinitResult
     applySwatinit(unsigned elemIdx,
                   Scalar pcow,
                   Scalar Sw);
@@ -515,6 +536,12 @@ private:
 
     void readGlobalThreePhaseOptions_(const Runspec& runspec);
 
+    void readSwcrFromDeck_(const EclipseState& eclState,
+                           std::size_t numCompressedElems,
+                           const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner);
+
+    void updateThreePhaseConnateWater_(unsigned elemIdx);
+
     // Snapshot of one set of material law parameters: the cell parameters,
     // or one direction of the directional ones.
     void captureHysteresisState_(
@@ -602,6 +629,9 @@ private:
     bool enablePpcwmax_{false};
     std::vector<Scalar> maxAllowPc_;
     std::vector<bool> modifySwl_;
+    // Per cell: SWCR given in the deck.  Empty unless PPCWMAX item 2 = YES
+    // is used with SWCR.
+    std::vector<bool> swcrFromDeck_;
 
     bool swatinitScaleUpAtConnate_{false};
 

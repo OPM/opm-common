@@ -129,12 +129,35 @@ initParamsForElements(const EclipseState& eclState, std::size_t numCompressedEle
     InitParams<Traits> initParams {*this, eclState, numCompressedElems};
     initParams.run(fieldPropIntOnLeafAssigner, lookupIdxOnLevelZeroAssigner);
     params_ = std::move(initParams.params_);
+    readSwcrFromDeck_(eclState, numCompressedElems, lookupIdxOnLevelZeroAssigner);
+}
+
+template<class TraitsT>
+void Manager<TraitsT>::
+readSwcrFromDeck_(const EclipseState& eclState, std::size_t numCompressedElems,
+                  const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner)
+{
+    // PPCWMAX item 2 = YES treats an input critical water saturation
+    // differently from a defaulted one.
+    swcrFromDeck_.clear();
+    const auto& fp = eclState.fieldProps();
+    if (std::find(modifySwl_.begin(), modifySwl_.end(), true) == modifySwl_.end() ||
+        !fp.has_double("SWCR"))
+    {
+        return;
+    }
+
+    const auto defaulted = fp.defaulted<double>("SWCR");
+    swcrFromDeck_.resize(numCompressedElems);
+    for (unsigned elemIdx = 0; elemIdx < numCompressedElems; ++elemIdx) {
+        swcrFromDeck_[elemIdx] = !defaulted[lookupIdxOnLevelZeroAssigner(elemIdx)];
+    }
 }
 
 // TODO: Better (proper?) handling of mixed wettability systems - see ecl kw OPTIONS switch 74
 // Note: Without OPTIONS[74] the negative part of the Pcow curve is not scaled
 template<class TraitsT>
-std::pair<typename TraitsT::Scalar, bool>
+typename Manager<TraitsT>::SwatinitResult
 Manager<TraitsT>::
 applySwatinit(unsigned elemIdx,
               Scalar pcow,
@@ -198,6 +221,7 @@ applySwatinit(unsigned elemIdx,
 
     // Limit max. capillary pressure with PPCWMAX
     bool newSwatInit = false;
+    bool modifiedSwl = false;
     int satRegionIdx = satnumRegionIdx(elemIdx);
     if (enablePpcwmax() && (newMaxPcow > maxAllowPc_[satRegionIdx])) {
         // Two options in PPCWMAX to modify connate Sw or not.  In both cases, init. Sw needs to be
@@ -208,8 +232,15 @@ applySwatinit(unsigned elemIdx,
             maxPc = maxAllowPc_[satRegionIdx];
         }
         else {
-            // Max. cap. pressure remains unscaled and connate Sw is set to SWATINIT value
+            // Max. cap. pressure remains unscaled and connate Sw is set to
+            // SWATINIT value.  The critical water saturation follows it,
+            // unless input and larger, and the maximum gas saturation
+            // leaves room for the connate water.
+            const bool swcrFromDeck = !swcrFromDeck_.empty() && swcrFromDeck_[elemIdx];
             elemScaledEpsInfo.Swl = Sw;
+            elemScaledEpsInfo.Swcr = swcrFromDeck ? std::max(elemScaledEpsInfo.Swcr, Sw) : Sw;
+            elemScaledEpsInfo.Sgu = std::min(elemScaledEpsInfo.Sgu, 1 - Sw);
+            modifiedSwl = true;
         }
     }
     // Max. cap. pressure adjusted from SWATINIT data
@@ -225,9 +256,12 @@ applySwatinit(unsigned elemIdx,
         oilWaterScaledEpsPointsDrainage(elemIdx).init(elemScaledEpsInfo,
                                                       oilWaterConfig_,
                                                       EclTwoPhaseSystemType::OilWater);
+        if (modifiedSwl) {
+            updateThreePhaseConnateWater_(elemIdx);
+        }
     }
 
-    return {Sw, newSwatInit};
+    return {Sw, newSwatInit, modifiedSwl};
 }
 
 template<class TraitsT>
@@ -471,6 +505,17 @@ gwsepdHelper(MaterialLawParamsT& mlp)
         return mlp.gasWaterParams().scaledPoints();
     }
 }
+
+template<class TraitsT, class MaterialLawParamsT>
+EclEpsScalingPoints<typename TraitsT::Scalar>&
+gosepdHelper(MaterialLawParamsT& mlp)
+{
+    if constexpr(TraitsT::enableHysteresis) {
+        return mlp.gasOilParams().drainageParams().scaledPoints();
+    } else {
+        return mlp.gasOilParams().scaledPoints();
+    }
+}
 } // anon namespace
 
 template<class TraitsT>
@@ -517,6 +562,41 @@ gasWaterScaledEpsPointsDrainage(unsigned elemIdx)
 
     auto& realParams = materialParams.template getRealParams<EclMultiplexerApproach::TwoPhase>();
     return gwsepdHelper<Traits>(realParams);
+}
+
+template<class TraitsT>
+void
+Manager<TraitsT>::
+updateThreePhaseConnateWater_(unsigned elemIdx)
+{
+    // The gas/oil end points and the three-phase law also depend on the
+    // connate water saturation.
+    const auto& info = params_.oilWaterScaledEpsInfoDrainage[elemIdx];
+    const auto update = [this, &info](auto& realParams)
+    {
+        gosepdHelper<Traits>(realParams).init(info, gasOilConfig_, EclTwoPhaseSystemType::GasOil);
+        realParams.setSwl(info.Swl);
+        realParams.finalize(); // Stone1 caches kro at connate water
+    };
+
+    auto& materialParams = params_.materialLawParams[elemIdx];
+    switch (materialParams.approach()) {
+    case EclMultiplexerApproach::Stone1:
+        update(materialParams.template getRealParams<EclMultiplexerApproach::Stone1>());
+        break;
+
+    case EclMultiplexerApproach::Stone2:
+        update(materialParams.template getRealParams<EclMultiplexerApproach::Stone2>());
+        break;
+
+    case EclMultiplexerApproach::Default:
+        update(materialParams.template getRealParams<EclMultiplexerApproach::Default>());
+        break;
+
+    default:
+        // Two-phase runs have no three-phase connate water.
+        break;
+    }
 }
 
 template<class TraitsT>
