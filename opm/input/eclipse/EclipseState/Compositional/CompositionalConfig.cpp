@@ -55,6 +55,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -411,6 +412,327 @@ namespace {
         }
     }
 
+    std::size_t cpaComponentIndex(const std::vector<std::string>& names,
+                                  const std::string& name,
+                                  const Opm::DeckKeyword& kw)
+    {
+        const auto it = std::ranges::find(names, name);
+        if (it == names.end()) {
+            throw Opm::OpmInputError {
+                fmt::format("{} refers to the component {}, which is not in CNAMES",
+                            kw.name(), name),
+                kw.location()
+            };
+        }
+        return static_cast<std::size_t>(std::distance(names.begin(), it));
+    }
+
+    // The two components of a CPACROSS or CPABIC record, which must differ and
+    // must not repeat a pair of an earlier record.
+    std::pair<std::size_t, std::size_t>
+    cpaPair(const std::vector<std::string>& names,
+            const Opm::DeckRecord& record,
+            const Opm::DeckKeyword& kw,
+            std::vector<std::pair<std::size_t, std::size_t>>& seen)
+    {
+        const auto first = cpaComponentIndex(names, record.getItem(0).getTrimmedString(0), kw);
+        const auto second = cpaComponentIndex(names, record.getItem(1).getTrimmedString(0), kw);
+        if (first == second) {
+            throw Opm::OpmInputError {
+                fmt::format("{} pairs the component {} with itself", kw.name(), names[first]),
+                kw.location()
+            };
+        }
+        const auto key = std::pair {std::min(first, second), std::max(first, second)};
+        if (std::ranges::find(seen, key) != seen.end()) {
+            throw Opm::OpmInputError {
+                fmt::format("{} repeats the pair {} {}", kw.name(), names[first], names[second]),
+                kw.location()
+            };
+        }
+        seen.push_back(key);
+        return {first, second};
+    }
+
+    Opm::CompositionalConfig::CPAProps
+    parseCpa(const Opm::PROPSSection& props_section,
+             const Opm::DeckKeyword& cpa_kw,
+             const std::vector<std::string>& names,
+             const std::vector<Opm::CompositionalConfig::EOSProps>& regions)
+    {
+        using CPAProps = Opm::CompositionalConfig::CPAProps;
+        using EOSType = Opm::CompositionalConfig::EOSType;
+
+        for (std::size_t region = 0; region < regions.size(); ++region) {
+            const auto type = regions[region].eos_type;
+            if (type != EOSType::PR && type != EOSType::PRCORR && type != EOSType::SRK) {
+                throw Opm::OpmInputError {
+                    fmt::format("CPA needs the PR, PRCORR or SRK equation of state, "
+                                "but EOS region {} uses {}",
+                                region + 1, Opm::CompositionalConfig::eosTypeToString(type)),
+                    cpa_kw.location()
+                };
+            }
+        }
+
+        CPAProps cpa;
+        {
+            using KW = Opm::ParserKeywords::CPA;
+            const auto method
+                = cpa_kw.getRecord(0).getItem<KW::SITE_FRACTIONS>().getTrimmedString(0);
+            if (method == "EXACT") {
+                cpa.site_fractions = CPAProps::SiteFractions::Exact;
+            } else if (method == "EXPLICIT") {
+                cpa.site_fractions = CPAProps::SiteFractions::Explicit;
+            } else {
+                throw Opm::OpmInputError {
+                    fmt::format("CPA site fractions must be EXACT or EXPLICIT, not {}", method),
+                    cpa_kw.location()
+                };
+            }
+        }
+
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::CPACOMP>(props_section);
+            kw != nullptr)
+        {
+            using KW = Opm::ParserKeywords::CPACOMP;
+            for (const auto& record : *kw) {
+                CPAProps::Component component;
+                component.index = cpaComponentIndex(
+                    names, record.getItem<KW::COMPONENT>().getTrimmedString(0), *kw);
+                const auto& name = names[component.index];
+                if (std::ranges::any_of(cpa.components, [&component](const auto& c)
+                                        { return c.index == component.index; })) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACOMP repeats the component {}", name), kw->location()
+                    };
+                }
+
+                component.positive_sites = record.getItem<KW::POSITIVE_SITES>().get<int>(0);
+                component.negative_sites = record.getItem<KW::NEGATIVE_SITES>().get<int>(0);
+                component.bipolar_sites = record.getItem<KW::BIPOLAR_SITES>().get<int>(0);
+                const bool has_sites = component.positive_sites > 0
+                    || component.negative_sites > 0 || component.bipolar_sites > 0;
+                if (component.positive_sites < 0 || component.negative_sites < 0
+                    || component.bipolar_sites < 0
+                    || (component.bipolar_sites > 0
+                        && (component.positive_sites > 0 || component.negative_sites > 0))) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACOMP gives the component {} a negative number of sites, "
+                                    "or bipolar sites together with positive or negative ones",
+                                    name),
+                        kw->location()
+                    };
+                }
+
+                component.energy = record.getItem<KW::ENERGY>().getSIDouble(0);
+                component.volume = record.getItem<KW::VOLUME>().getSIDouble(0);
+                if (component.energy < 0.0 || component.volume < 0.0
+                    || ((component.energy > 0.0) != (component.volume > 0.0))
+                    || (component.energy > 0.0 && !has_sites)) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACOMP: the self-association of the component {} needs a "
+                                    "positive energy and volume, and association sites",
+                                    name),
+                        kw->location()
+                    };
+                }
+
+                const auto optional_value = [&record](const auto& item) -> std::optional<double> {
+                    if (item.defaultApplied(0)) {
+                        return std::nullopt;
+                    }
+                    return item.getSIDouble(0);
+                };
+                component.a0 = optional_value(record.getItem<KW::A0>());
+                component.b = optional_value(record.getItem<KW::B>());
+                component.c1 = optional_value(record.getItem<KW::C1>());
+                if ((component.a0 && *component.a0 <= 0.0)
+                    || (component.b && *component.b <= 0.0)) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACOMP: A0 and B of the component {} must be positive", name),
+                        kw->location()
+                    };
+                }
+                cpa.components.push_back(component);
+            }
+        }
+
+        const auto self_associates = [&cpa](const std::size_t index) {
+            return std::ranges::any_of(cpa.components, [index](const auto& c)
+                                       { return c.index == index && c.energy > 0.0; });
+        };
+        const auto has_sites = [&cpa](const std::size_t index) {
+            return std::ranges::any_of(cpa.components, [index](const auto& c) {
+                return c.index == index
+                    && (c.positive_sites > 0 || c.negative_sites > 0 || c.bipolar_sites > 0);
+            });
+        };
+
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::CPACROSS>(props_section);
+            kw != nullptr)
+        {
+            using KW = Opm::ParserKeywords::CPACROSS;
+            std::vector<std::pair<std::size_t, std::size_t>> seen;
+            for (const auto& record : *kw) {
+                CPAProps::Cross cross;
+                std::tie(cross.pair.first, cross.pair.second) = cpaPair(names, record, *kw, seen);
+                const auto& first = names[cross.pair.first];
+                const auto& second = names[cross.pair.second];
+
+                const auto rule = record.getItem<KW::RULE>().getTrimmedString(0);
+                if (rule == "CR1") {
+                    cross.rule = CPAProps::CrossRule::CR1;
+                } else if (rule == "ELLIOTT") {
+                    cross.rule = CPAProps::CrossRule::Elliott;
+                } else if (rule == "SOLVATION") {
+                    cross.rule = CPAProps::CrossRule::Solvation;
+                } else if (rule == "NONE") {
+                    cross.rule = CPAProps::CrossRule::None;
+                } else {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACROSS rule {} for {} {} is not one of CR1, ELLIOTT, "
+                                    "SOLVATION and NONE", rule, first, second),
+                        kw->location()
+                    };
+                }
+
+                const auto& coefficients = record.getItem<KW::COEFFICIENTS>();
+                if (coefficients.data_size() > 0) {
+                    cross.pair.coefficients = coefficients.getSIDoubleData();
+                }
+                const bool solvation = cross.rule == CPAProps::CrossRule::Solvation;
+                if (solvation == cross.pair.coefficients.empty()) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACROSS: the pair {} {} needs coefficients with the "
+                                    "SOLVATION rule and none with the others", first, second),
+                        kw->location()
+                    };
+                }
+                if (cross.rule != CPAProps::CrossRule::None
+                    && !(has_sites(cross.pair.first) && has_sites(cross.pair.second))) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACROSS: both {} and {} need association sites in CPACOMP",
+                                    first, second),
+                        kw->location()
+                    };
+                }
+                if (solvation
+                    && self_associates(cross.pair.first) == self_associates(cross.pair.second)) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACROSS: SOLVATION needs exactly one of {} and {} to "
+                                    "self-associate", first, second),
+                        kw->location()
+                    };
+                }
+                if ((cross.rule == CPAProps::CrossRule::CR1
+                     || cross.rule == CPAProps::CrossRule::Elliott)
+                    && !(self_associates(cross.pair.first) && self_associates(cross.pair.second))) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPACROSS: {} needs both {} and {} to self-associate",
+                                    rule, first, second),
+                        kw->location()
+                    };
+                }
+                cpa.cross.push_back(std::move(cross));
+            }
+        }
+
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::CPABIC>(props_section);
+            kw != nullptr)
+        {
+            using KW = Opm::ParserKeywords::CPABIC;
+            std::vector<std::pair<std::size_t, std::size_t>> seen;
+            for (const auto& record : *kw) {
+                CPAProps::PairPolynomial bic;
+                std::tie(bic.first, bic.second) = cpaPair(names, record, *kw, seen);
+                const auto& coefficients = record.getItem<KW::COEFFICIENTS>();
+                if (coefficients.data_size() == 0) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPABIC gives no coefficients for {} {}",
+                                    names[bic.first], names[bic.second]),
+                        kw->location()
+                    };
+                }
+                bic.coefficients = coefficients.getSIDoubleData();
+                cpa.interaction_coefficients.push_back(std::move(bic));
+            }
+        }
+
+        constexpr double angstrom = 1e-10;
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::CPAION>(props_section);
+            kw != nullptr)
+        {
+            using KW = Opm::ParserKeywords::CPAION;
+            if (getSinglePropsKeyword<Opm::ParserKeywords::CPADIEL>(props_section) == nullptr) {
+                throw Opm::OpmInputError {
+                    "CPAION needs the static permittivity from CPADIEL", kw->location()
+                };
+            }
+            for (const auto& record : *kw) {
+                CPAProps::Ion ion;
+                ion.index = cpaComponentIndex(
+                    names, record.getItem<KW::COMPONENT>().getTrimmedString(0), *kw);
+                const auto& name = names[ion.index];
+                if (std::ranges::any_of(cpa.ions, [&ion](const auto& i)
+                                        { return i.index == ion.index; })) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPAION repeats the component {}", name), kw->location()
+                    };
+                }
+                ion.charge = record.getItem<KW::CHARGE>().get<int>(0);
+                ion.diameter = record.getItem<KW::DIAMETER>().get<double>(0) * angstrom;
+                ion.born_radius = record.getItem<KW::BORN_RADIUS>().get<double>(0) * angstrom;
+                if (ion.charge == 0 || !(ion.diameter > 0.0) || !(ion.born_radius > 0.0)) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPAION: the ion {} needs a charge, and a positive "
+                                    "diameter and Born radius",
+                                    name),
+                        kw->location()
+                    };
+                }
+                cpa.ions.push_back(ion);
+            }
+        }
+
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::CPADIEL>(props_section);
+            kw != nullptr)
+        {
+            using KW = Opm::ParserKeywords::CPADIEL;
+            constexpr double debye = 1e-21 / 299792458.0;
+            for (const auto& record : *kw) {
+                CPAProps::Dielectric dielectric;
+                dielectric.index = cpaComponentIndex(
+                    names, record.getItem<KW::COMPONENT>().getTrimmedString(0), *kw);
+                const auto& name = names[dielectric.index];
+                if (std::ranges::any_of(cpa.dielectrics, [&dielectric](const auto& d)
+                                        { return d.index == dielectric.index; })) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPADIEL repeats the component {}", name), kw->location()
+                    };
+                }
+                const double volume = record.getItem<KW::POLARIZABILITY>().get<double>(0);
+                const double dipole = record.getItem<KW::DIPOLE>().get<double>(0);
+                const auto& g_factor = record.getItem<KW::G_FACTOR>();
+                if (volume < 0.0 || dipole < 0.0 || (dipole > 0.0 && g_factor.data_size() == 0)) {
+                    throw Opm::OpmInputError {
+                        fmt::format("CPADIEL: the component {} needs a polarizability and a "
+                                    "dipole moment that are not negative, and a g-factor "
+                                    "with its dipole moment",
+                                    name),
+                        kw->location()
+                    };
+                }
+                dielectric.polarizability_volume = volume * angstrom * angstrom * angstrom;
+                dielectric.dipole_moment = dipole * debye;
+                dielectric.g_factor = g_factor.getSIDoubleData();
+                cpa.dielectrics.push_back(std::move(dielectric));
+            }
+        }
+
+        return cpa;
+    }
+
     // Co2StoreConfig reads CNAMES for the Ezrokhi tables of a CO2STORE run, so
     // that run must not be told the keyword is ignored.
     void
@@ -452,6 +774,12 @@ namespace {
             std::pair {"LBCCOEF"sv, section.hasKeyword<Opm::ParserKeywords::LBCCOEF>() },
             std::pair {"FACTLI"sv,  section.hasKeyword<Opm::ParserKeywords::FACTLI>() },
             std::pair {"PARACHOR"sv, section.hasKeyword<Opm::ParserKeywords::PARACHOR>() },
+            std::pair {"CPA"sv,      section.hasKeyword<Opm::ParserKeywords::CPA>() },
+            std::pair {"CPACOMP"sv,  section.hasKeyword<Opm::ParserKeywords::CPACOMP>() },
+            std::pair {"CPACROSS"sv, section.hasKeyword<Opm::ParserKeywords::CPACROSS>() },
+            std::pair {"CPABIC"sv,   section.hasKeyword<Opm::ParserKeywords::CPABIC>() },
+            std::pair {"CPAION"sv,   section.hasKeyword<Opm::ParserKeywords::CPAION>() },
+            std::pair {"CPADIEL"sv,  section.hasKeyword<Opm::ParserKeywords::CPADIEL>() },
         };
 
         bool any_comp_prop_kw = false;
@@ -757,6 +1085,20 @@ CompositionalConfig::CompositionalConfig(const Deck& deck, const Runspec& runspe
             std::ranges::copy(data, this->li_correlation_factors.begin());
         }
     }
+
+    if (const auto* kw = getSinglePropsKeyword<ParserKeywords::CPA>(props_section); kw != nullptr) {
+        this->cpa_props = parseCpa(props_section, *kw, this->comp_names, this->reservoir_props);
+    }
+    else {
+        for (const std::string name : {"CPACOMP", "CPACROSS", "CPABIC", "CPAION", "CPADIEL"}) {
+            if (props_section.hasKeyword(name)) {
+                throw OpmInputError {
+                    fmt::format("{} needs the CPA keyword", name),
+                    props_section[name].back().location()
+                };
+            }
+        }
+    }
 }
 
 bool CompositionalConfig::EOSProps::operator==(const EOSProps& other) const {
@@ -783,7 +1125,8 @@ bool CompositionalConfig::operator==(const CompositionalConfig& other) const {
            this->reservoir_props == other.reservoir_props &&
            this->surface_props == other.surface_props &&
            this->lbc_coefficients == other.lbc_coefficients &&
-           this->li_correlation_factors == other.li_correlation_factors;
+           this->li_correlation_factors == other.li_correlation_factors &&
+           this->cpa_props == other.cpa_props;
 }
 
 
@@ -829,6 +1172,30 @@ CompositionalConfig CompositionalConfig::serializationTestObject() {
     surf_props.omega_a = std::vector<double>(result.num_comps, 0.4274802);
     surf_props.omega_b = std::vector<double>(result.num_comps, 0.08664035);
     result.surface_props.assign(3, surf_props);
+
+    CPAProps cpa;
+    cpa.site_fractions = CPAProps::SiteFractions::Explicit;
+    CPAProps::Component water;
+    water.positive_sites = 2;
+    water.negative_sites = 2;
+    water.energy = 2007.0;
+    water.volume = 0.067;
+    water.a0 = 0.145;
+    water.b = 1.45e-5;
+    water.c1 = 0.599;
+    cpa.components.push_back(water);
+    CPAProps::Component co2;
+    co2.index = 1;
+    co2.negative_sites = 1;
+    cpa.components.push_back(co2);
+    cpa.cross.push_back({.rule = CPAProps::CrossRule::Solvation,
+                         .pair = {.first = 1, .second = 0, .coefficients = {-0.4683, 0.592}}});
+    cpa.interaction_coefficients.push_back({.first = 1, .second = 0,
+                                            .coefficients = {-0.78, 1.29, -0.41}});
+    cpa.ions.push_back({.index = 2, .charge = 1, .diameter = 3.09e-10, .born_radius = 2.395e-10});
+    cpa.dielectrics.push_back({.index = 0, .polarizability_volume = 1.4497e-30,
+                               .dipole_moment = 6.1876e-30, .g_factor = {3.185, -0.92}});
+    result.cpa_props = cpa;
 
     return result;
 }
@@ -993,6 +1360,10 @@ const std::vector<double>& CompositionalConfig::omegaASurf(std::size_t eos_regio
 
 const std::vector<double>& CompositionalConfig::omegaBSurf(std::size_t eos_region) const {
     return this->surface_props[eos_region].omega_b;
+}
+
+const std::optional<CompositionalConfig::CPAProps>& CompositionalConfig::cpaProps() const {
+    return this->cpa_props;
 }
 
 std::size_t CompositionalConfig::numComps() const {

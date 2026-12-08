@@ -1,0 +1,31 @@
+{
+  "name": "CPADIEL",
+  "description": "Contribution of a CPA component to the static permittivity of a phase. POLARIZABILITY is the polarizability volume in cubic Angstrom and DIPOLE the dipole moment in vacuum in Debye. The Kirkwood g-factor is sum_m G_m Tr^m, with Tr the temperature over the critical temperature of the component.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT",
+      "value_type": "STRING"
+    },
+    {
+      "name": "POLARIZABILITY",
+      "value_type": "DOUBLE",
+      "dimension": "1",
+      "default": 0
+    },
+    {
+      "name": "DIPOLE",
+      "value_type": "DOUBLE",
+      "dimension": "1",
+      "default": 0
+    },
+    {
+      "name": "G_FACTOR",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "1"
+    }
+  ]
+}
