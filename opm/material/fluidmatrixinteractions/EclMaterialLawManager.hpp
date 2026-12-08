@@ -191,6 +191,14 @@ public:
         return this->isTwoPhaseGasWater_() ? info.maxPcgo : info.maxPcow;
     }
 
+    /// Whether SWATINIT scaled the capillary pressure curve of a cell, in
+    /// applySwatinit() or applyRestartSwatInit().  Not where there was no
+    /// positive capillary pressure to honour, e.g., below the water contact.
+    ///
+    /// \param[in] elemIdx Active cell index
+    bool swatinitScaled(const std::size_t elemIdx) const
+    { return this->swatinitScaled_[elemIdx]; }
+
     /// Whether SWATINIT may scale the maximum capillary pressure up in
     /// cells where the SWATINIT value is at or below the connate water
     /// saturation.  If disabled, the capillary pressure curve of such a
@@ -604,6 +612,8 @@ private:
     std::vector<bool> modifySwl_;
 
     bool swatinitScaleUpAtConnate_{false};
+    // Per cell: whether SWATINIT scaled the capillary pressure curve.
+    std::vector<bool> swatinitScaled_;
 
     bool hasGas_{true};
     bool hasOil_{true};

@@ -1089,12 +1089,22 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitMaxPcAndRestart, Scalar, Types)
             BOOST_CHECK_CLOSE(maxPcScaled, 3 * maxPcUnscaled, 1.0e-3);
             BOOST_CHECK_CLOSE(waterPc<Scalar>(scaled, elemIdx, swatinit, gasWater),
                               pcTarget, 1.0e-3);
+            BOOST_CHECK(scaled.swatinitScaled(elemIdx));
+
+            // Without a positive capillary pressure to honour, as below the
+            // water contact, the curve stays unscaled.
+            auto unscaled = makeManager();
+            BOOST_CHECK(!unscaled.swatinitScaled(elemIdx));
+            unscaled.applySwatinit(elemIdx, -bar, swatinit);
+            BOOST_CHECK(!unscaled.swatinitScaled(elemIdx));
+            BOOST_CHECK_CLOSE(unscaled.swatinitMaxPc(elemIdx), maxPcUnscaled, 1.0e-5);
 
             // Restoring the scaled maximum, as at restart from PPCW, must
             // reproduce the scaled capillary pressure curve.
             auto restarted = makeManager();
             restarted.applyRestartSwatInit(elemIdx, maxPcScaled);
             BOOST_CHECK_CLOSE(restarted.swatinitMaxPc(elemIdx), maxPcScaled, 1.0e-5);
+            BOOST_CHECK(restarted.swatinitScaled(elemIdx));
 
             for (const Scalar s : {0.1, 0.3, 0.5, 0.7, 0.9, 1.0}) {
                 BOOST_TEST_CONTEXT("Sw = " << s) {

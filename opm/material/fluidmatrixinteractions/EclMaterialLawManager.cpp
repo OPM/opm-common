@@ -126,6 +126,7 @@ initParamsForElements(const EclipseState& eclState, std::size_t numCompressedEle
                       const std::function<std::vector<int>(const FieldPropsManager&, const std::string&, bool)>& fieldPropIntOnLeafAssigner,
                       const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner)
 {
+    this->swatinitScaled_.assign(numCompressedElems, false);
     InitParams<Traits> initParams {*this, eclState, numCompressedElems};
     initParams.run(fieldPropIntOnLeafAssigner, lookupIdxOnLevelZeroAssigner);
     params_ = std::move(initParams.params_);
@@ -190,6 +191,8 @@ applySwatinit(unsigned elemIdx,
         return {Sw, /*newSwatInit*/ true};
     }
 
+    this->swatinitScaled_[elemIdx] = true;
+
     // Scaled maximum capillary pressure honouring SWATINIT.  Optionally keep
     // the unscaled maximum at connate saturation if honouring SWATINIT would
     // require a larger maximum capillary pressure.
@@ -240,6 +243,7 @@ applyRestartSwatInit(const unsigned elemIdx,
 
     auto& elemScaledEpsInfo =
         this->params_.oilWaterScaledEpsInfoDrainage[elemIdx];
+    this->swatinitScaled_[elemIdx] = true;
 
     if (this->isTwoPhaseGasWater_()) {
         elemScaledEpsInfo.maxPcgo = maxPc;
