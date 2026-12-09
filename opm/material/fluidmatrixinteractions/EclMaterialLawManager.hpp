@@ -182,7 +182,8 @@ public:
      * Where PPCWMAX item 2 = YES applies, the connate water saturation is
      * set to \p Sw.  The critical water saturation is set to \p Sw if
      * defaulted, and raised to it if input.  The maximum gas saturation is
-     * capped at 1 - \p Sw.
+     * capped at 1 - \p Sw, unless that is at or below the critical gas
+     * saturation.
      */
     SwatinitResult
     applySwatinit(unsigned elemIdx,
