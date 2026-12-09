@@ -205,6 +205,9 @@ struct DiffCoeffWatRecord {
 struct DiffCoeffWatTable : public FlatTable< DiffCoeffWatRecord > {
     using FlatTable< DiffCoeffWatRecord >::FlatTable;
 
+    //! Reads two values, for CO2 and H2O, from each record of the keyword.
+    explicit DiffCoeffWatTable(const DeckKeyword& kw);
+
     static DiffCoeffWatTable serializationTestObject()
     {
         return DiffCoeffWatTable({{1.0, 2.0}});
@@ -232,6 +235,9 @@ struct DiffCoeffGasRecord {
 
 struct DiffCoeffGasTable : public FlatTable< DiffCoeffGasRecord > {
     using FlatTable< DiffCoeffGasRecord >::FlatTable;
+
+    //! Reads two values, for CO2 and H2O, from each record of the keyword.
+    explicit DiffCoeffGasTable(const DeckKeyword& kw);
 
     static DiffCoeffGasTable serializationTestObject()
     {

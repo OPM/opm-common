@@ -1,0 +1,18 @@
+{
+  "name": "DIFFCOIL",
+  "description": "Molecular diffusion coefficients in the oil phase of a compositional run, driven by mole-fraction differences. One record of one value per component.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": "SPECIAL_CASE_DIFFUSION",
+  "prohibits": ["DIFFAWAT", "DIFFAGAS"],
+  "items": [
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "default": 0.0,
+      "dimension": "Length*Length/Time"
+    }
+  ]
+}
