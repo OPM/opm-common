@@ -247,6 +247,39 @@ function clone_module {
   fi
   git log HEAD -1 || exit 1
   popd
+  if [[ "$2" == pull/*/merge ]]
+  then
+    check_merge_base $1 "$WORKSPACE/deps/$1"
+  fi
+}
+
+# $1 = Name of module
+# $2 = Directory of its checkout, a pull request merged into its target branch
+# Fails the build if the merge is based on an older head of the target branch
+# than the current one, which the other modules are cloned at.
+function check_merge_base {
+  local target=${OPM_TARGET_BRANCH:-master}
+  local current
+  local base
+  if test "$(git -C "$2" rev-parse --is-shallow-repository)" = true
+  then
+    current=$(git -C "$2" ls-remote origin "refs/heads/$target" | cut -f1)
+    base=$(git -C "$2" cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)
+    if test -z "$current"
+    then
+      echo "Failed to look up the head of $1 $target" >&2
+      exit 1
+    fi
+    test "$base" = "$current" && return
+  else
+    git -C "$2" fetch -q --no-tags origin "refs/heads/$target" || exit 1
+    current=$(git -C "$2" rev-parse FETCH_HEAD)
+    git -C "$2" merge-base --is-ancestor "$current" HEAD && return
+    base=$(git -C "$2" rev-parse -q --verify HEAD^2)
+  fi
+  echo "The $1 pull request is merged into $target at ${base:-an older commit}, but $target is now at $current." >&2
+  echo "The merge has not been updated yet; trigger the build again in a few minutes." >&2
+  exit 1
 }
 
 # $1 = Name of module
@@ -315,12 +348,20 @@ function build_downstreams {
 
 # $1 = Name of main module
 function clone_repositories {
+  if [[ "$sha1" == pull/*/merge ]]
+  then
+    check_merge_base $1 "$WORKSPACE"
+  fi
+
   mkdir -p $WORKSPACE/deps
   for upstream in ${upstreams[*]}
   do
     if test "$upstream" != "opm-common"
     then
       clone_module ${upstream} ${upstreamRev[$upstream]}
+    elif [[ "${upstreamRev[$upstream]}" == pull/*/merge ]]
+    then
+      check_merge_base $upstream "$WORKSPACE/deps/$upstream"
     fi
   done
 

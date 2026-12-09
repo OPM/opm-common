@@ -168,12 +168,13 @@ exit 1
     withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment}",
              "OPM_CONFIGURATION=${name}",
+             "OPM_TARGET_BRANCH=${env.CHANGE_TARGET ?: ''}",
              "OPM_IMAGE=${opts.image}"]) {
       // The output is also kept in a log of its own for the warnings parsers,
       // as the console log mixes the parallel configurations
       sh "#!/bin/bash\nset -o pipefail\n" +
          "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
-         '-e sha1 -e ghprbCommentBody -e OPM_CONFIGURATION ' +
+         '-e sha1 -e ghprbCommentBody -e OPM_CONFIGURATION -e OPM_TARGET_BRANCH ' +
          '--entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-build-config.sh ' +
          "2>&1 | tee build-${name}.log"
 
@@ -236,9 +237,10 @@ exec bash -c "$(sed '/^clone_repositories/q' /build/jenkins/build.sh)" /build/je
     // The wheels are tested with opm-simulators, also for opm-common
     withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment} with downstreams",
+             "OPM_TARGET_BRANCH=${env.CHANGE_TARGET ?: ''}",
              "OPM_IMAGE=${opts.image}"]) {
       sh "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
-         '-e sha1 -e ghprbCommentBody --entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-clone.sh'
+         '-e sha1 -e ghprbCommentBody -e OPM_TARGET_BRANCH --entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-clone.sh'
       try {
         sh "${opts.hostScripts}/build-pypi-pr.sh ${opts.module}"
         sh "${opts.hostScripts}/test-pypi-wheels.sh \"\$WORKSPACE/deps/opm-simulators\" \"\$WORKSPACE\""
