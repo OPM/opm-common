@@ -689,6 +689,7 @@ public:
     bool co2Sol() const noexcept;
     bool h2Sol() const noexcept;
     bool h2Storage() const noexcept;
+    bool gasWat() const noexcept;
     bool micp() const noexcept;
     bool mech() const noexcept;
     bool frac() const noexcept;
@@ -726,6 +727,7 @@ public:
         serializer(m_co2sol);
         serializer(m_h2sol);
         serializer(m_h2storage);
+        serializer(m_gaswat);
         serializer(m_micp);
         serializer(m_mech);
         serializer(m_frac);
@@ -765,6 +767,7 @@ private:
     bool m_co2sol{false};
     bool m_h2sol{false};
     bool m_h2storage{false};
+    bool m_gaswat{false};
     bool m_micp{false};
     bool m_mech{false};
     bool m_frac{false};

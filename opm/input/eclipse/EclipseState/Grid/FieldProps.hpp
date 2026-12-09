@@ -295,7 +295,8 @@ static const std::unordered_map<std::string, keyword_info<double>> double_keywor
                                                                                       {"RVW",      keyword_info<double>{}.unit_string("OilDissolutionFactor")}
                                                                                       };
 
-static const std::unordered_map<std::string, keyword_info<double>> composition_keywords = {{"XMF", keyword_info<double>{}},
+static const std::unordered_map<std::string, keyword_info<double>> composition_keywords = {{"AMF", keyword_info<double>{}},
+                                                                                           {"XMF", keyword_info<double>{}},
                                                                                            {"YMF", keyword_info<double>{}},
                                                                                            {"ZMF", keyword_info<double>{}},
                                                                                           };
