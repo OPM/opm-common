@@ -251,6 +251,13 @@ public:
     }
 
     /*!
+     * \brief Whether the fluid system has the GASWAT input, with an aqueous
+     *        liquid phase and H2O as a component of the equation of state.
+     */
+    static constexpr bool isGasWat()
+    { return false; }
+
+    /*!
      * \brief Whether a component is H2O, the component with the
      *        Soreide-Whitson alpha function.
      *
@@ -259,6 +266,14 @@ public:
     static bool isWaterComponent(unsigned /*compIdx*/)
     {
         throw std::runtime_error(not_implemented("isWaterComponent"));
+    }
+
+    /*!
+     * \brief The index of H2O with the GASWAT input.
+     */
+    static unsigned waterComponentIndex()
+    {
+        throw std::runtime_error(not_implemented("waterComponentIndex"));
     }
 
     /*!

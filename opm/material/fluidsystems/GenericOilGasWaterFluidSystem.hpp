@@ -421,8 +421,11 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             std::ranges::copy(comp_config.diffusionCoefficientsGas(),
                               diffusion_coefficients_[gasPhaseIdx].begin());
 
-            // Init. water pvt from deck
-            waterPvt_->initFromState(eclState, schedule);
+            // The water PVT of a water phase of its own. With GASWAT, water is a
+            // component of the equation of state instead.
+            if constexpr (enableWater) {
+                waterPvt_->initFromState(eclState, schedule);
+            }
 
         }
 
@@ -709,6 +712,13 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         static bool isWaterComponent(unsigned compIdx)
         {
             return static_cast<int>(compIdx) == water_component_;
+        }
+
+        //! \copydoc BaseFluidSystem::waterComponentIndex
+        static unsigned waterComponentIndex()
+        {
+            assert(isGasWat());
+            return static_cast<unsigned>(water_component_);
         }
 
         /*!
