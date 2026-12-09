@@ -896,6 +896,36 @@ BOOST_AUTO_TEST_CASE(DewPointReachedFromTheBubbleBoundary)
     }
 }
 
+BOOST_AUTO_TEST_CASE(DewPointAtTheTopOfATracedEnvelope)
+{
+    // At 195 K, stability scans find a decane-rich liquid envelope from 0.1025
+    // to 43.07 bar for this gas and a narrow near-critical one from 44.6 to
+    // 48.1 bar. The search must not stop at the lower dew point; the dew scans
+    // miss the narrow envelope, so it currently returns 43.07 bar, but the
+    // dew point at 44.6 bar would pass as well.
+    struct RestorePengRobinson
+    {
+        ~RestorePengRobinson()
+        { FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::PR); }
+    } restorePengRobinson;
+    FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::SRK);
+
+    const CompVec vapor{0.0352554, 0.964744466634, 1.33366e-7};
+    constexpr Scalar temp = 195.0;
+    Scalar pDew = -123.0;
+    CompVec liquid{};
+    BOOST_REQUIRE(SatP::dewPressure(vapor, temp, /*eosRegionIdx=*/0, pDew, liquid));
+    BOOST_CHECK_GT(pDew / 1.0e5, 43.0);
+    BOOST_CHECK_LT(pDew / 1.0e5, 44.7);
+
+    const auto res = equilibriumResidualFor<FluidSystem>(
+        vapor, FluidSystem::gasPhaseIdx, liquid, FluidSystem::oilPhaseIdx, pDew, temp);
+    BOOST_CHECK_SMALL(res.fugacity, 1.0e-8);
+    BOOST_CHECK_SMALL(res.closure, 1.0e-10);
+    BOOST_CHECK_GT(res.distance, 0.05);
+    BOOST_CHECK_GT(liquid[2], vapor[2]);
+}
+
 BOOST_AUTO_TEST_CASE(PropertyProbeOverEosVariantsAndStates)
 {
     // A deterministic sweep of representative valid inputs. It asserts three
