@@ -242,6 +242,8 @@ struct PHFlash {
      * \note A std::runtime_error or a Dune::FMatrixError from the isothermal
      *       flash or the enthalpy, and a residual that is not finite, are
      *       treated as "cannot evaluate here"; std::logic_error propagates.
+     *
+     * \throw std::logic_error with the GASWAT input, which is isothermal only
      */
     template <class FluidState>
     static bool solve(FluidState& fluidState,
@@ -251,6 +253,10 @@ struct PHFlash {
                       const Scalar ptTolerance,
                       const int verbosity = 0)
     {
+        if (FluidSystem::isGasWat()) {
+            throw std::logic_error("The GASWAT option is isothermal; use the PT flash.");
+        }
+
         // An all-zero table makes H(T) identically zero, which would let
         // hSpec = 0 "succeed" at an arbitrary end of the interval.
         Scalar cpMagnitude = 0.0;
