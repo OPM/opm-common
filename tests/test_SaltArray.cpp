@@ -271,3 +271,41 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(CationAnionTests, Eval, EvalTypes)
     BOOST_CHECK(anions3[0] == SaltIndex::SO4);
     BOOST_CHECK(anions3[1] == SaltIndex::CL);
 }
+
+BOOST_AUTO_TEST_CASE(DynamicEvaluationTests)
+{
+    using Eval = DenseAd::DynamicEvaluation<double, 3>;
+
+    const SaltArray<Eval, SaltMassFraction> zeroSalt;
+    BOOST_CHECK(!zeroSalt.any_nonzero());
+    BOOST_CHECK_EQUAL(zeroSalt.sum().size(), 0);
+    BOOST_CHECK_EQUAL(zeroSalt.sum().value(), 0.0);
+
+    // Only some of the elements are set, the others keep their default value
+    SaltArray<Eval, SaltMassFraction> salt;
+    salt[SaltIndex::NA] = Eval(3, 0.1, 0);
+    salt[SaltIndex::CL] = Eval(0.2);
+    BOOST_CHECK(salt.any_nonzero());
+    const Eval s = salt.sum();
+    BOOST_CHECK_EQUAL(s.size(), 3);
+    BOOST_CHECK_CLOSE(s.value(), 0.3, 1.0e-10);
+    BOOST_CHECK_EQUAL(s.derivative(0), 1.0);
+    BOOST_CHECK_EQUAL(s.derivative(1), 0.0);
+
+    salt.clear();
+    BOOST_CHECK(!salt.any_nonzero());
+    BOOST_CHECK_EQUAL(salt.sum().value(), 0.0);
+
+    // A zero value with a nonzero derivative is nonzero, as for a static evaluation
+    SaltArray<Eval, SaltMolality> zeroVariable;
+    zeroVariable[SaltIndex::NA] = Eval(3, 0.0, 0);
+    BOOST_CHECK(zeroVariable.any_nonzero());
+    const auto [cations, anions] = zeroVariable.cations_and_anions();
+    BOOST_CHECK(cations.size() == 1 && cations[0] == SaltIndex::NA);
+    BOOST_CHECK(anions.empty());
+
+    using StaticEval = DenseAd::Evaluation<double, 3>;
+    SaltArray<StaticEval, SaltMolality> staticZeroVariable;
+    staticZeroVariable[SaltIndex::NA] = StaticEval::createVariable(0.0, 0);
+    BOOST_CHECK(staticZeroVariable.any_nonzero());
+}
