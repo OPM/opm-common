@@ -239,7 +239,11 @@ applySwatinit(unsigned elemIdx,
             const bool swcrFromDeck = !swcrFromDeck_.empty() && swcrFromDeck_[elemIdx];
             elemScaledEpsInfo.Swl = Sw;
             elemScaledEpsInfo.Swcr = swcrFromDeck ? std::max(elemScaledEpsInfo.Swcr, Sw) : Sw;
-            elemScaledEpsInfo.Sgu = std::min(elemScaledEpsInfo.Sgu, 1 - Sw);
+            // Gas is immobile anyway where 1 - Sw <= SGCR, and capping SGU
+            // there would empty or reverse the gas relperm interval.
+            if (1 - Sw > elemScaledEpsInfo.Sgcr) {
+                elemScaledEpsInfo.Sgu = std::min(elemScaledEpsInfo.Sgu, 1 - Sw);
+            }
             modifiedSwl = true;
         }
     }

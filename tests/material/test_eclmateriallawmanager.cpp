@@ -1404,6 +1404,7 @@ namespace {
 // 0.20 and SGU 0.99.  Cells 1-6 exceed the limit with SWATINIT 0.15 or 0.24,
 // an input SWCR of 0.18 in cells 3-4 and an input SGU of 0.80 and 0.95 in
 // cells 5-6.  Cell 7 uses item 2 = NO and cell 8 stays below the limit.
+// Cell 9 exceeds it with SWATINIT 0.92, which leaves less gas than SGCR.
 std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
 {
     const std::string swfn =
@@ -1433,7 +1434,7 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
     return std::string {
         "RUNSPEC\n"
         "DIMENS\n"
-        "   1 1 8 /\n"
+        "   1 1 9 /\n"
         "TABDIMS\n"
         "   2 /\n"
         "OIL\n"
@@ -1444,18 +1445,18 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
         "/\n"
         "GRID\n"
         "DX\n"
-        "   8*100 /\n"
+        "   9*100 /\n"
         "DY\n"
-        "   8*100 /\n"
+        "   9*100 /\n"
         "DZ\n"
-        "   8*10 /\n"
+        "   9*10 /\n"
         "BOX\n"
         "   1 1 1 1 1 1 /\n"
         "TOPS\n"
         "   2000 /\n"
         "ENDBOX\n"
         "PORO\n"
-        "   8*0.2 /\n"
+        "   9*0.2 /\n"
         "PROPS\n"
     }
     + krModel
@@ -1471,10 +1472,10 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
       "   SGU   0.95  1 1  1 1  6 6 /\n"
       "/\n"
       "SWATINIT\n"
-      "   0.15 0.24 0.15 0.24 0.15 0.15 0.15 0.24 /\n"
+      "   0.15 0.24 0.15 0.24 0.15 0.15 0.15 0.24 0.92 /\n"
       "REGIONS\n"
       "SATNUM\n"
-      "   6*1 2 1 /\n";
+      "   6*1 2 2*1 /\n";
 }
 
 } // Anonymous namespace
@@ -1564,6 +1565,28 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                     BOOST_CHECK_SMALL(kr(elemIdx, cell.swcr, 0)[F::waterPhaseIdx], Scalar{1.0e-6});
                     BOOST_CHECK_GT(kr(elemIdx, cell.swcr + Scalar{0.02}, 0)[F::waterPhaseIdx], 0);
                     BOOST_CHECK_CLOSE(kr(elemIdx, cell.swl, 0.5)[F::gasPhaseIdx], cell.krg, tol);
+                }
+            }
+
+            BOOST_TEST_CONTEXT("Cell 9") {
+                // Pc(0.92) = 0.04 bar, so honouring 0.1 bar would need a
+                // maximum of 10 bar.  SGU stays at 0.99, as 1 - SWATINIT is
+                // below SGCR, and the gas stays immobile up to 1 - SWATINIT.
+                constexpr unsigned elemIdx = 8;
+                const Scalar swatinit = 0.92;
+                const auto [sw, newSwatInit, modifiedSwl] =
+                    manager.applySwatinit(elemIdx, Scalar{0.1}*bar, swatinit);
+                BOOST_CHECK_CLOSE(sw, swatinit, tol);
+                BOOST_CHECK(newSwatInit);
+                BOOST_CHECK(modifiedSwl);
+
+                const auto& info = manager.oilWaterScaledEpsInfoDrainage(elemIdx);
+                BOOST_CHECK_CLOSE(info.Swl, swatinit, tol);
+                BOOST_CHECK_CLOSE(info.Swcr, swatinit, tol);
+                BOOST_CHECK_CLOSE(info.Sgu, Scalar{0.99}, tol);
+                BOOST_CHECK_CLOSE(threePhaseSwl(elemIdx), swatinit, tol);
+                for (const Scalar sg : {Scalar{0}, Scalar{0.04}, 1 - swatinit}) {
+                    BOOST_CHECK_SMALL(kr(elemIdx, swatinit, sg)[F::gasPhaseIdx], Scalar{1.0e-6});
                 }
             }
         }
