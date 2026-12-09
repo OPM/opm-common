@@ -1424,6 +1424,10 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/constraintsolvers/PTFlashMethod.hpp
   opm/material/constraintsolvers/RachfordRice.hpp
   opm/material/constraintsolvers/SaturationPressure.hpp
+  opm/material/constraintsolvers/saturationpressure/Common.hpp
+  opm/material/constraintsolvers/saturationpressure/EnvelopeTracer.hpp
+  opm/material/constraintsolvers/saturationpressure/PressureSearch.hpp
+  opm/material/constraintsolvers/saturationpressure/StationaryTrial.hpp
   opm/material/densead/DynamicEvaluation.hpp
   opm/material/densead/Evaluation.hpp
   opm/material/densead/Evaluation1.hpp
