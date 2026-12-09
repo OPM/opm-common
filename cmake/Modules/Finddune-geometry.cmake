@@ -24,4 +24,8 @@ if(dune-geometry_FOUND)
   # make version number available in config.h
   include (UseDuneVer)
   find_dune_version ("dune" "geometry")
+  if(dune-geometry_VERSION VERSION_LESS 2.11)
+    target_include_directories(dunegeometry INTERFACE ${dune-geometry_INCLUDE_DIRS})
+    target_link_libraries(dunegeometry INTERFACE dunecommon)
+  endif()
 endif()

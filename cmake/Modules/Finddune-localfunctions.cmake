@@ -24,4 +24,8 @@ if(dune-localfunctions_FOUND)
   # make version number available in config.h
   include (UseDuneVer)
   find_dune_version ("dune" "localfunctions")
+  if(dune-localfunctions_VERSION VERSION_LESS 2.11)
+    target_include_directories(dunelocalfunctions INTERFACE ${dune-localfunctions_INCLUDE_DIRS})
+    target_link_libraries(dunelocalfunctions INTERFACE dunegeometry)
+  endif()
 endif()
