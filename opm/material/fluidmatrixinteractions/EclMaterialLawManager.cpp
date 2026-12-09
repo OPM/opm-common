@@ -147,7 +147,7 @@ readSwcrFromDeck_(const EclipseState& eclState, std::size_t numCompressedElems,
         return;
     }
 
-    const auto defaulted = fp.defaulted<double>("SWCR");
+    const auto defaulted = fp.defaulted_double("SWCR");
     swcrFromDeck_.resize(numCompressedElems);
     for (unsigned elemIdx = 0; elemIdx < numCompressedElems; ++elemIdx) {
         swcrFromDeck_[elemIdx] = !defaulted[lookupIdxOnLevelZeroAssigner(elemIdx)];
