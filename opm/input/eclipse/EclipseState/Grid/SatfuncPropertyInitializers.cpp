@@ -703,14 +703,17 @@ namespace {
     ///
     ///    Krg increasing,  Krog decreasing,  Pcgo not decreasing.
     double critical_oil_gas(const Opm::SgofTable& sgofTable,
+                            const double          swco,
                             const double          tolcrit)
     {
         const auto sg_at_crit_oil =
             crit_sat_decreasing_KR(sgofTable.getSgColumn(),
                                    sgofTable.getKrogColumn(), tolcrit);
 
-        // So = 1 - Sg
-        return 1.0 - sg_at_crit_oil;
+        // So = 1 - Sg - Swco.  Sum the saturations before subtracting from
+        // one so that tables with Sg + Swco == 1 (e.g., 0.922 + 0.078)
+        // yield exactly zero rather than a round-off negative value.
+        return 1.0 - (sg_at_crit_oil + swco);
     }
 
     /// Maximum oil saturation for which Krog(So) <= tolcrit.
@@ -746,7 +749,7 @@ namespace {
 
         const auto famI_sgof = [&sgofTables, &swco, tolcrit](const int i) -> double
         {
-            return critical_oil_gas(sgofTables.getTable<Opm::SgofTable>(i), tolcrit) - swco[i];
+            return critical_oil_gas(sgofTables.getTable<Opm::SgofTable>(i), swco[i], tolcrit);
         };
 
         const auto famI_sgof_let = [&sgofLetTables]( int i ) {
