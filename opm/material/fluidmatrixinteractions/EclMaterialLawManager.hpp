@@ -183,7 +183,9 @@ public:
      * set to \p Sw.  The critical water saturation is set to \p Sw if
      * defaulted, and raised to it if input.  The maximum gas saturation is
      * capped at 1 - \p Sw, unless that is at or below the critical gas
-     * saturation.
+     * saturation.  With hysteresis, the imbibition end points and the
+     * hysteresis parameters derived from the drainage end points keep their
+     * initial values.
      */
     SwatinitResult
     applySwatinit(unsigned elemIdx,
