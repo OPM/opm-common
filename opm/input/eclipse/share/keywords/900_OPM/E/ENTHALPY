@@ -1,0 +1,8 @@
+{
+  "name": "ENTHALPY",
+  "description": "OPM extension. Selects the pressure-enthalpy formulation: the specific enthalpy replaces the temperature as the primary variable of the energy equation. Not combined with THERMAL or TEMP. Simulators that do not implement it stop with an input error.",
+  "sections": [
+    "RUNSPEC"
+  ],
+  "prohibits": ["THERMAL", "TEMP"]
+}

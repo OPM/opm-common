@@ -59,7 +59,15 @@ namespace Opm {
         bool hasVAPWAT() const;
         bool isThermal() const;
         bool isTemp() const;
+        //! ENTHALPY: the specific enthalpy replaces the temperature as the primary variable of the
+        //! energy equation. The equation is that of THERMAL, so isThermal() is true and
+        //! energyModuleType() is FullyImplicitThermal; this flag tells the two apart.
+        bool enthalpyIsPrimaryVariable() const;
         EnergyModules energyModuleType() const;
+        //! Whether the enthalpy of the fluid differs from its internal energy by p/rho
+        //! (THERMAL, ENTHALPY), or is taken equal to it (the default, as for TEMP).
+        //! Either way the energy balance accumulates the internal energy and transports
+        //! the enthalpy.
         bool useEnthalpy() const;
         bool isDiffusive() const;
         bool hasPRECSALT() const;
@@ -84,6 +92,7 @@ namespace Opm {
             serializer(m_VAPWAT);
             serializer(m_energy_type);
             serializer(m_useEnthalpy);
+            serializer(m_enthalpy_primary);
             serializer(m_diffuse);
             serializer(m_PRECSALT);
             serializer(m_anyTUNING);
@@ -104,6 +113,7 @@ namespace Opm {
         bool m_VAPOIL{false};
         bool m_VAPWAT{false};
         bool m_useEnthalpy{false};
+        bool m_enthalpy_primary{false};
         bool m_diffuse{false};
         bool m_PRECSALT{false};
         bool m_anyTUNING{false};

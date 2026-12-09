@@ -30,6 +30,7 @@
 
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/D.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/G.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/H.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/N.hpp>
@@ -107,10 +108,24 @@ namespace Opm {
 
             const bool isThermal = runspec.hasKeyword<ParserKeywords::THERMAL>();
             const bool isTemp = runspec.hasKeyword<ParserKeywords::TEMP>();
+            const bool enthalpyVariable = runspec.hasKeyword<ParserKeywords::ENTHALPY>();
             const bool needTemperature = runspec.hasKeyword<ParserKeywords::CO2STORE>() || runspec.hasKeyword<ParserKeywords::CO2SOL>()
                 || runspec.hasKeyword<ParserKeywords::H2STORE>() || runspec.hasKeyword<ParserKeywords::H2SOL>();
 
-            if (isTemp) {
+            if (enthalpyVariable) {
+                // The keyword definitions reject these combinations when the deck is parsed, so
+                // this check is defensive: it keeps the invariant of the branch in the code.
+                if (isThermal || isTemp) {
+                    throw std::invalid_argument {
+                        "ERROR: In the RUNSPEC section ENTHALPY is given "
+                        "together with TEMP or THERMAL."
+                    };
+                }
+                // The same energy equation as THERMAL, with another primary variable
+                this->m_useEnthalpy = true;
+                this->m_enthalpy_primary = true;
+                m_energy_type = EnergyModules::FullyImplicitThermal;
+            } else if (isTemp) {
                 m_energy_type = EnergyModules::SequentialImplicitThermal;
                 if (isThermal) {
                     throw std::invalid_argument {
@@ -150,6 +165,7 @@ namespace Opm {
         result.m_VAPOIL = true;
         result.m_VAPWAT = true;
         result.m_energy_type = EnergyModules::FullyImplicitThermal;
+        result.m_enthalpy_primary = true;
         result.m_diffuse = true;
         result.m_PRECSALT = true;
         result.m_anyTUNING = true;
@@ -222,6 +238,11 @@ namespace Opm {
         return this->m_energy_type == EnergyModules::SequentialImplicitThermal;
     }
 
+    bool SimulationConfig::enthalpyIsPrimaryVariable() const
+    {
+        return this->m_enthalpy_primary;
+    }
+
     EnergyModules SimulationConfig::energyModuleType() const
     {
         return this->m_energy_type;
@@ -260,6 +281,7 @@ namespace Opm {
             && (this->hasVAPOIL() == data.hasVAPOIL())
             && (this->hasVAPWAT() == data.hasVAPWAT())
             && (this->energyModuleType() == data.energyModuleType())
+            && (this->enthalpyIsPrimaryVariable() == data.enthalpyIsPrimaryVariable())
             && (this->isDiffusive() == data.isDiffusive())
             && (this->hasPRECSALT() == data.hasPRECSALT())
             && (this->anyTUNING() == data.anyTUNING())
@@ -280,6 +302,7 @@ namespace Opm {
             && (full_config.hasVAPOIL() == rst_config.hasVAPOIL())
             && (full_config.hasVAPWAT() == rst_config.hasVAPWAT())
             && (full_config.energyModuleType() == rst_config.energyModuleType())
+            && (full_config.enthalpyIsPrimaryVariable() == rst_config.enthalpyIsPrimaryVariable())
             && (full_config.isDiffusive() == rst_config.isDiffusive())
             && (full_config.hasPRECSALT() == rst_config.hasPRECSALT())
             && (full_config.anyTUNING() == rst_config.anyTUNING())

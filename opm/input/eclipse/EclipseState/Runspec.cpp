@@ -63,7 +63,9 @@ namespace {
             deck.hasKeyword<Opm::ParserKeywords::WATER>() || deck.hasKeyword<Opm::ParserKeywords::GASWAT>(),
             deck.hasKeyword<Opm::ParserKeywords::SOLVENT>(),
             deck.hasKeyword<Opm::ParserKeywords::POLYMER>(),
-            deck.hasKeyword<Opm::ParserKeywords::THERMAL>() || deck.hasKeyword<Opm::ParserKeywords::TEMP>(),
+            deck.hasKeyword<Opm::ParserKeywords::THERMAL>() ||
+                deck.hasKeyword<Opm::ParserKeywords::TEMP>() ||
+                deck.hasKeyword<Opm::ParserKeywords::ENTHALPY>(),
             deck.hasKeyword<Opm::ParserKeywords::POLYMW>(),
             deck.hasKeyword<Opm::ParserKeywords::FOAM>(),
             deck.hasKeyword<Opm::ParserKeywords::BRINE>(),
@@ -1030,6 +1032,8 @@ Runspec::Runspec(const Deck& deck)
             OpmLog::note("\nSimulation will solve with fractures in wells");
         }
 
+        // (temp() is the sequential thermal model of TEMP only: it is false for THERMAL
+        // and for ENTHALPY)
         if (runspecSection.hasKeyword<ParserKeywords::TEMP>()) {
             m_temp = true;
 
