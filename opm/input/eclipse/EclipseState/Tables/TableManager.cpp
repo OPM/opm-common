@@ -191,18 +191,7 @@ std::optional<JFunc> make_jfunc(const Deck& deck) {
         if( deck.hasKeyword( "DIFFC" ) )
             this->m_diffCoeffTable = DiffCoeffTable( deck["DIFFC"].back() );
 
-        if( deck.hasKeyword( "DIFFCWAT" ) )
-            this->m_diffCoeffWatTable = DiffCoeffWatTable( deck["DIFFCWAT"].back() );
-        else if (deck.hasKeyword( "DIFFAWAT" ) )
-            this->m_diffCoeffWatTable = DiffCoeffWatTable( deck["DIFFAWAT"].back() );
-
-        if( deck.hasKeyword( "DIFFCGAS" ) )
-            this->m_diffCoeffGasTable = DiffCoeffGasTable( deck["DIFFCGAS"].back() );
-        else if ( deck.hasKeyword( "DIFFAGAS" ) )
-            this->m_diffCoeffGasTable = DiffCoeffGasTable( deck["DIFFAGAS"].back() );
-
-        if (deck.hasKeyword( "DIFFAWAT" ) || deck.hasKeyword( "DIFFAGAS" ))
-            this->m_diff_mole_fraction = false;
+        this->initDiffusionCoefficients(deck);
 
         if( deck.hasKeyword( "ROCK" ) )
             this->m_rockTable = RockTable( deck["ROCK"].back() );
@@ -456,6 +445,75 @@ std::optional<JFunc> make_jfunc(const Deck& deck) {
                 && !brineWaterProps(deck);
         }
     } // anonymous namespace
+
+    void TableManager::initDiffusionCoefficients(const Deck& deck)
+    {
+        // CO2STORE and H2STORE are black-oil options, even with COMPS; mirror
+        // Runspec::compositional().
+        const bool compositional = deck.hasKeyword<ParserKeywords::COMPS>()
+            && !deck.hasKeyword<ParserKeywords::CO2STORE>()
+            && !deck.hasKeyword<ParserKeywords::CO2STOR>()
+            && !deck.hasKeyword<ParserKeywords::H2STORE>();
+
+        // A compositional run reads one diffusion coefficient per component
+        // from DIFFCOIL and DIFFCGAS, in the compositional configuration.
+        // DIFFCWAT, DIFFAWAT and DIFFAGAS are not supported.
+        if (compositional) {
+            for (const auto* name : {"DIFFCWAT", "DIFFAWAT", "DIFFAGAS"}) {
+                if (deck.hasKeyword(name)) {
+                    throw OpmInputError {
+                        fmt::format("Keyword {} is not supported in "
+                                    "compositional runs.", name),
+                        deck[name].back().location()
+                    };
+                }
+            }
+
+            // With GASWAT the liquid phase is the aqueous phase, which has
+            // no oil-phase diffusion coefficients.
+            if (deck.hasKeyword<ParserKeywords::GASWAT>() &&
+                deck.hasKeyword<ParserKeywords::DIFFCOIL>())
+            {
+                throw OpmInputError {
+                    "Keyword DIFFCOIL is not supported with GASWAT.",
+                    deck.get<ParserKeywords::DIFFCOIL>().back().location()
+                };
+            }
+            return;
+        }
+
+        // The two-value gas coefficients, for CO2 and H2O, need gas and
+        // water.
+        const bool gasWater = deck.hasKeyword<ParserKeywords::GAS>()
+                           && deck.hasKeyword<ParserKeywords::WATER>();
+        for (const auto* name : {"DIFFCGAS", "DIFFAGAS"}) {
+            if (deck.hasKeyword(name) && !gasWater) {
+                throw OpmInputError {
+                    fmt::format("Keyword {} requires the GAS and WATER "
+                                "keywords in RUNSPEC.", name),
+                    deck[name].back().location()
+                };
+            }
+        }
+
+        if (deck.hasKeyword("DIFFCWAT")) {
+            this->m_diffCoeffWatTable = DiffCoeffWatTable(deck["DIFFCWAT"].back());
+        }
+        else if (deck.hasKeyword("DIFFAWAT")) {
+            this->m_diffCoeffWatTable = DiffCoeffWatTable(deck["DIFFAWAT"].back());
+        }
+
+        if (deck.hasKeyword("DIFFCGAS")) {
+            this->m_diffCoeffGasTable = DiffCoeffGasTable(deck["DIFFCGAS"].back());
+        }
+        else if (deck.hasKeyword("DIFFAGAS")) {
+            this->m_diffCoeffGasTable = DiffCoeffGasTable(deck["DIFFAGAS"].back());
+        }
+
+        if (deck.hasKeyword("DIFFAWAT") || deck.hasKeyword("DIFFAGAS")) {
+            this->m_diff_mole_fraction = false;
+        }
+    }
 
     void TableManager::initDefaultPvtw(const Deck& deck)
     {

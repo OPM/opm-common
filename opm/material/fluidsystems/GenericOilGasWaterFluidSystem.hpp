@@ -217,6 +217,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         using EOSType = CompositionalConfig::EOSType;
 
         using ComponentParam = CompositionalComponentParam<Scalar>;
+        using DiffusionCoefficients = std::array<std::array<Scalar, NumComp>, numPhases>;
 
         static bool phaseIsActive(unsigned phaseIdx)
         {
@@ -345,6 +346,13 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             eos_type_from_deck_ = true;
             std::ranges::copy(comp_config.lbcCoefficients(), lbc_coefficients_.begin());
 
+            // Molecular diffusion of each component
+            enable_diffusion_ = eclState.getSimulationConfig().isDiffusive();
+            std::ranges::copy(comp_config.diffusionCoefficientsOil(),
+                              diffusion_coefficients_[oilPhaseIdx].begin());
+            std::ranges::copy(comp_config.diffusionCoefficientsGas(),
+                              diffusion_coefficients_[gasPhaseIdx].begin());
+
             // Init. water pvt from deck
             waterPvt_->initFromState(eclState, schedule);
 
@@ -363,6 +371,8 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             eos_type_from_deck_ = false;
             surfaceTemperature = defaultSurfaceTemperature();
             lbc_coefficients_ = ViscosityModel::defaultLBCCoefficients();
+            enable_diffusion_ = false;
+            diffusion_coefficients_ = {};
         }
 
         /*!
@@ -740,6 +750,27 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             return false;
         }
 
+        static bool enableDiffusion()
+        {
+            return enable_diffusion_;
+        }
+
+        /*!
+         * \brief The molecular diffusion coefficient [m^2/s] of a component in
+         *        a phase.
+         */
+        template <class FluidState, class LhsEval = typename FluidState::ValueType, class ParamCache>
+        static LhsEval diffusionCoefficient(const FluidState& /*fluidState*/,
+                                            ParamCache& /*paramCache*/,
+                                            unsigned phaseIdx,
+                                            unsigned compIdx)
+        {
+            assert(phaseIdx < numPhases);
+            assert(compIdx < numComponents);
+
+            return diffusion_coefficients_[phaseIdx][compIdx];
+        }
+
     private:
         static bool isConsistent() {
             return eos_regions_.front().components.size() == NumComp;
@@ -750,6 +781,8 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         static bool eos_type_from_deck_;
         static std::array<Scalar, 5> lbc_coefficients_;
         static std::shared_ptr<WaterPvt> waterPvt_;
+        static bool enable_diffusion_;
+        static DiffusionCoefficients diffusion_coefficients_;
 
     public:
         static std::string printComponentParams() {
@@ -788,6 +821,14 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
     template <class Scalar, int NumComp, bool enableWater>
     std::shared_ptr<WaterPvtMultiplexer<Scalar> >
     GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::waterPvt_;
+
+    template <class Scalar, int NumComp, bool enableWater>
+    bool
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::enable_diffusion_ = false;
+
+    template <class Scalar, int NumComp, bool enableWater>
+    typename GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::DiffusionCoefficients
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::diffusion_coefficients_{};
 
 }
 #endif // OPM_GENERIC_OIL_GAS_WATER_FLUIDSYSTEM_HPP

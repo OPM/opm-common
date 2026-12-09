@@ -75,7 +75,8 @@ KeywordSize::KeywordSize(ParserKeywordSizeEnum size_type)
     if ((size_type == ParserKeywordSizeEnum::SLASH_TERMINATED) ||
         (size_type == ParserKeywordSizeEnum::UNKNOWN) ||
         (size_type == ParserKeywordSizeEnum::DOUBLE_SLASH_TERMINATED) ||
-        (size_type == ParserKeywordSizeEnum::SPECIAL_CASE_ROCK))
+        (size_type == ParserKeywordSizeEnum::SPECIAL_CASE_ROCK) ||
+        (size_type == ParserKeywordSizeEnum::SPECIAL_CASE_DIFFUSION))
     {
         return;
     }
@@ -84,7 +85,7 @@ KeywordSize::KeywordSize(ParserKeywordSizeEnum size_type)
         "This constructor only allows size types "
         "UNKNOWN, SLASH_TERMINATED, "
         "DOUBLE_SLASH_TERMINATED, "
-        "and SPECIAL_CASE_ROCK"
+        "SPECIAL_CASE_ROCK, and SPECIAL_CASE_DIFFUSION"
     };
 }
 
@@ -172,7 +173,8 @@ std::string KeywordSize::construct() const
     if ((this->m_size_type == UNKNOWN) ||
         (this->m_size_type == DOUBLE_SLASH_TERMINATED) ||
         (this->m_size_type == SLASH_TERMINATED) ||
-        (this->m_size_type == SPECIAL_CASE_ROCK))
+        (this->m_size_type == SPECIAL_CASE_ROCK) ||
+        (this->m_size_type == SPECIAL_CASE_DIFFUSION))
     {
         return fmt::format("KeywordSize({})", ParserKeywordSizeEnum2String(this->m_size_type));
     }
@@ -795,6 +797,10 @@ void set_dimensions( ParserItem& item,
         }
 
         if (kw_size.size_type() == UNKNOWN)
+            keyword.setFixedSize( );
+
+        // The record count depends on the run, so it is only known when parsing
+        if (kw_size.size_type() == SPECIAL_CASE_DIFFUSION)
             keyword.setFixedSize( );
 
         return keyword;
