@@ -167,6 +167,7 @@ help(opm_embedded.current_summary_state)
         }
     }
     this->opm_embedded.attr("_action_mode") = false;
+    this->opm_embedded.attr("action_matches") = py::list();
 
     // The return value of this function is true; unless there is a run function, then the return value is the return value of that run function.
     return true;

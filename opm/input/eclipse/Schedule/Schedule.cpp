@@ -2157,7 +2157,13 @@ File {} line {}.)", pattern, location.keyword, location.filename, location.linen
             };
         }
 
-        // Add matched wells
+        // Matched wells for '?'.  Only an action has matched wells; deck
+        // keywords (action_mode false) never resolve '?'.
+        if (!action_mode && !matching_wells.empty()) {
+            throw std::invalid_argument {
+                "Matched wells given for keywords not inserted by an action."
+            };
+        }
         std::vector<std::string> well_names;
         for (const auto& wname : matching_wells) {
             if (this->hasWell(wname, reportStep)) {

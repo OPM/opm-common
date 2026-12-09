@@ -163,62 +163,76 @@ namespace {
         return keywords;
     }
 
-    // insert_keywords is only for PYACTION: PyRunModule::run sets these attributes of opm_embedded
-    // before it runs the script. Without them we are not in PYACTION, so throw instead of guessing.
+    // Whether a PYACTION script is running.  PyRunModule::run sets
+    // opm_embedded._action_mode for the duration of the script and clears
+    // it afterwards.  Outside a PYACTION, e.g. between report steps of a
+    // Python-driven simulation, opm_embedded may be missing or the flag
+    // false; inserted keywords are then applied as deck keywords.
+    bool inPyAction() {
+        try {
+            const auto opm_embedded = py::module::import("opm_embedded");
+            return py::hasattr(opm_embedded, "_action_mode")
+                && opm_embedded.attr("_action_mode").cast<bool>();
+        }
+        catch (const py::error_already_set&) {
+            return false;
+        }
+    }
+
+    // Attribute of opm_embedded that PyRunModule::run sets; only call
+    // while inPyAction().
     py::object getPyActionAttr(const char* name) {
-        py::module opm_embedded = py::module::import("opm_embedded");
-        if (!py::hasattr(opm_embedded, name))
-            throw std::runtime_error(fmt::format(
-                "insert_keywords can only be used in a PYACTION script (opm_embedded.{} is not set)", name));
-        return opm_embedded.attr(name);
+        return py::module::import("opm_embedded").attr(name);
     }
 
-    // Action mode for keywords inserted from PYACTION
-    bool getActionMode() {
-        return getPyActionAttr("_action_mode").cast<bool>();
-    }
-
-    // Matched wells for keywords inserted from PYACTION, set in the script as opm_embedded.action_matches
-    std::vector<std::string> getActionMatches() {
-        return getPyActionAttr("action_matches").cast<std::vector<std::string>>();
-    }
-
-    // The wells for '?': the matched_wells arg if it is given, otherwise opm_embedded.action_matches
+    // The wells for '?': the matched_wells arg if it is given, otherwise
+    // opm_embedded.action_matches.  '?' only has a meaning inside a
+    // PYACTION, so outside one there are no matched wells, and passing
+    // matched_wells is an error.
     std::vector<std::string> resolveMatchedWells(const std::optional<std::vector<std::string>>& matched_wells) {
-        return matched_wells ? *matched_wells : getActionMatches();
+        if (!inPyAction()) {
+            if (matched_wells.has_value()) {
+                throw std::invalid_argument("insert_keywords: matched_wells can only be used in a PYACTION script");
+            }
+            return {};
+        }
+        return matched_wells.has_value()
+            ? *matched_wells
+            : getPyActionAttr("action_matches").cast<std::vector<std::string>>();
     }
 
-    std::unordered_map<std::string, double> getTargetWellPI() {
+    // Well PIs for WELPI.  Only used in action mode, i.e. inside a
+    // PYACTION; outside one WELPI is a deck keyword and needs none.
+    std::unordered_map<std::string, double> possiblyGetTargetWellPI(const bool has_welpi) {
+        if (!has_welpi || !inPyAction()) {
+            return {};
+        }
         return getPyActionAttr("_target_wellpi").cast<std::unordered_map<std::string, double>>();
     }
 
     std::unordered_map<std::string, double> possiblyGetTargetWellPI(const std::string& deck_string) {
-        if (deck_string.find("WELPI", 0) != std::string::npos) {
-            return getTargetWellPI();
-        }
-        // Return an empty map if the keyword WELPI is not in the deck_string
-        return {};
+        return possiblyGetTargetWellPI(deck_string.find("WELPI", 0) != std::string::npos);
     }
 
     void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const UnitSystem& unit_system, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string, unit_system);
         auto target_wellpi = possiblyGetTargetWellPI(deck_string);
-        sch.applyKeywords(kws, target_wellpi, getActionMode(), report_step, resolveMatchedWells(matched_wells));
+        sch.applyKeywords(kws, target_wellpi, inPyAction(), report_step, resolveMatchedWells(matched_wells));
     }
 
     void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string,sch.getUnits());
         auto target_wellpi = possiblyGetTargetWellPI(deck_string);
-        sch.applyKeywords(kws, target_wellpi, getActionMode(), report_step, resolveMatchedWells(matched_wells));
+        sch.applyKeywords(kws, target_wellpi, inPyAction(), report_step, resolveMatchedWells(matched_wells));
     }
 
     void insert_keywords(Schedule& sch, const std::string& deck_string, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string,sch.getUnits());
         auto target_wellpi = possiblyGetTargetWellPI(deck_string);
-        sch.applyKeywords(kws, target_wellpi, getActionMode(), resolveMatchedWells(matched_wells));
+        sch.applyKeywords(kws, target_wellpi, inPyAction(), resolveMatchedWells(matched_wells));
     }
 
     // NOTE: this overload does currently not work, see PR #2833. The plan
@@ -239,9 +253,8 @@ namespace {
                 contains_wellpi_keywords = true;
             }
         }
-        // Use an empty map if the keyword WELPI, which needs the target_wellpi map, is not in the deck_keywords
-        auto target_wellpi = contains_wellpi_keywords ? getTargetWellPI() : std::unordered_map<std::string, double>{};
-        sch.applyKeywords(keywords, target_wellpi, getActionMode(), report_step, getActionMatches());
+        auto target_wellpi = possiblyGetTargetWellPI(contains_wellpi_keywords);
+        sch.applyKeywords(keywords, target_wellpi, inPyAction(), report_step, resolveMatchedWells(std::nullopt));
     }
 }
 
