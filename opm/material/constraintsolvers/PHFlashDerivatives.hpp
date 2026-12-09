@@ -60,6 +60,8 @@
  *
  * Contract:
  *  - the fluid state's value type is a DenseAd::Evaluation (as for PTFlash);
+ *  - every flash and the eos_departure enthalpy use the component properties and the equation of state of the
+ *    state's EOS region;
  *  - in: the pressure of the oil and gas phases and the overall mole fractions z (moleFraction(compIdx)), all
  *    with their derivatives; hSpec, the specified molar enthalpy [J/mol] on the datum of MixtureEnthalpy, with its
  *    derivatives. If useSeed is set the K values and L of the state are the start of the isothermal flash (a
@@ -461,6 +463,7 @@ private:
                             Scalar& liquidFraction, const int verbosity)
     {
         InternalState state;
+        state.setEosRegionIndex(fluidState.eosRegionIndex());
         const Scalar p = getValue(fluidState.pressure(FluidSystem::oilPhaseIdx));
         state.setPressure(FluidSystem::oilPhaseIdx, InternalEval(p));
         state.setPressure(FluidSystem::gasPhaseIdx, InternalEval(p));
@@ -564,6 +567,7 @@ private:
                                            Scalar* liquidFraction = nullptr)
     {
         InternalState state;
+        state.setEosRegionIndex(fluidState.eosRegionIndex());
         const Scalar p = getValue(fluidState.pressure(FluidSystem::oilPhaseIdx));
         const InternalEval pEv = InternalEval::createVariable(p, 0);
         state.setPressure(FluidSystem::oilPhaseIdx, pEv);

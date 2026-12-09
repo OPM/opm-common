@@ -43,6 +43,7 @@
 #include <opm/material/components/SimpleCO2.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
 #include <opm/material/constraintsolvers/PHFlash.hpp>
+#include <opm/material/constraintsolvers/PHFlashDerivatives.hpp>
 #include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
 #include <opm/material/densead/Evaluation.hpp>
@@ -331,6 +332,30 @@ phFlash(Opm::CompositionalFluidState<Evaluation, System> fs)
     return result;
 }
 
+/// The flash() feed as PHFlashDerivatives takes it: the pressure and the
+/// first two mole fractions are variables, the last mole fraction depends on
+/// them. Derivative 1 is left to the enthalpy.
+template <class System>
+Opm::CompositionalFluidState<Evaluation, System>
+phFeed(const unsigned eosRegionIdx)
+{
+    Opm::CompositionalFluidState<Evaluation, System> fs;
+    fs.setEosRegionIndex(eosRegionIdx);
+    fs.setTemperature(320.0);
+    const auto p = Evaluation::createVariable(60.0e5, 0);
+    fs.setPressure(System::oilPhaseIdx, p);
+    fs.setPressure(System::gasPhaseIdx, p);
+    const CompVec z {0.2, 0.4, 0.4};
+    Evaluation sum = 0.0;
+    for (int c = 0; c < numComponents - 1; ++c) {
+        const auto zc = Evaluation::createVariable(z[c], c + 2);
+        fs.setMoleFraction(c, zc);
+        sum += zc;
+    }
+    fs.setMoleFraction(numComponents - 1, 1.0 - sum);
+    return fs;
+}
+
 void
 checkSameEvaluation(const Evaluation& value, const Evaluation& expected)
 {
@@ -523,6 +548,64 @@ BOOST_FIXTURE_TEST_CASE(PhFlashUsesTheRegionOfTheState, Fixture)
                 fs.setLvalue(-1.0);
             },
             false);
+    }
+}
+
+BOOST_FIXTURE_TEST_CASE(PhFlashDerivativesUseTheRegionOfTheState, Fixture)
+{
+    // solve() iterates on the temperature with flashes of its own, and
+    // solveValues() takes the split from one.
+    using Flash = Opm::PHFlashDerivatives<Scalar, FluidSystem>;
+    using ReferenceFlash = Opm::PHFlashDerivatives<Scalar, ReferenceSystem>;
+    Flash::Config cfg;
+    cfg.cpTable = {Opm::SimpleCO2<Scalar>::idealGasHeatCapacityPolynomial(),
+                   Opm::C1<Scalar>::idealGasHeatCapacityPolynomial(),
+                   Opm::C10<Scalar>::idealGasHeatCapacityPolynomial()};
+    const auto enthalpyAt320K = [&cfg] {
+        return Opm::MixtureEnthalpy<Scalar, ReferenceSystem>::mixtureEnthalpy(
+            flashWithDerivatives<ReferenceSystem>(0), cfg.cpTable, cfg.model);
+    };
+    const auto method = Opm::PTFlashMethod::SsiNewton;
+
+    BOOST_TEST_CONTEXT("solve")
+    {
+        cfg.model = Opm::EnthalpyModel::eos_departure;
+        const auto hSpec = Evaluation::createVariable(enthalpyAt320K(), 1);
+        auto fs = phFeed<FluidSystem>(1);
+        auto reference = phFeed<ReferenceSystem>(0);
+        BOOST_REQUIRE(Flash::solve(fs, hSpec, cfg, method, 1.0e-10));
+        BOOST_REQUIRE(ReferenceFlash::solve(reference, hSpec, cfg, method, 1.0e-10));
+        BOOST_CHECK_SMALL(reference.temperature(0).value() - 320.0, 1.0e-5);
+        BOOST_REQUIRE(fs.L().value() > 0.0 && fs.L().value() < 1.0);
+        checkSameEvaluation(fs.temperature(0), reference.temperature(0));
+        checkSameEvaluation(fs.L(), reference.L());
+        for (int c = 0; c < numComponents; ++c) {
+            BOOST_TEST_CONTEXT("component " << c)
+            {
+                checkSameEvaluation(fs.moleFraction(FluidSystem::oilPhaseIdx, c),
+                                    reference.moleFraction(ReferenceSystem::oilPhaseIdx, c));
+                checkSameEvaluation(fs.moleFraction(FluidSystem::gasPhaseIdx, c),
+                                    reference.moleFraction(ReferenceSystem::gasPhaseIdx, c));
+            }
+        }
+    }
+    BOOST_TEST_CONTEXT("solveValues")
+    {
+        cfg.model = Opm::EnthalpyModel::caloric;
+        const Scalar h = enthalpyAt320K();
+        const auto split = Flash::solveValues(phFeed<FluidSystem>(1), h, cfg, method, 1.0e-10);
+        const auto reference
+            = ReferenceFlash::solveValues(phFeed<ReferenceSystem>(0), h, cfg, method, 1.0e-10);
+        BOOST_REQUIRE(split.has_value() && reference.has_value());
+        BOOST_CHECK_SMALL(reference->temperature - 320.0, 1.0e-5);
+        BOOST_REQUIRE(split->hasSplit);
+        BOOST_CHECK_CLOSE(split->L, reference->L, 1.0e-8);
+        for (int c = 0; c < numComponents; ++c) {
+            BOOST_TEST_CONTEXT("component " << c)
+            {
+                BOOST_CHECK_CLOSE(split->K[c], reference->K[c], 1.0e-8);
+            }
+        }
     }
 }
 
