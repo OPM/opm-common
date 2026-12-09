@@ -43,11 +43,14 @@
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 
 #include <array>
 #include <cstddef>
 #include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 // values of strings taken from the SPE1 test case1 of opm-data
 static constexpr const char* fam1DeckString =
@@ -1407,7 +1410,9 @@ namespace {
 // an input SWCR of 0.18 in cells 3-4 and an input SGU of 0.80 and 0.95 in
 // cells 5-6.  Cell 7 uses item 2 = NO and cell 8 stays below the limit.
 // Cell 9 exceeds it with SWATINIT 0.92, which leaves less gas than SGCR.
-std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
+// The directional variant selects the cell's own tables in KRNUMX/Y/Z.
+std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
+                                         const bool directional = false)
 {
     const std::string swfn =
         "0.01  0.00  4.00\n"
@@ -1432,6 +1437,7 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
         "0.60  0.40  0.40\n"
         "0.80  0.60  0.60\n"
         "0.99  0.70  0.70 /\n";
+    const std::string satnum = "   6*1 2 2*1 /\n";
 
     return std::string {
         "RUNSPEC\n"
@@ -1445,22 +1451,23 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
         "METRIC\n"
         "ENDSCALE\n"
         "/\n"
-        "GRID\n"
-        "DX\n"
-        "   9*100 /\n"
-        "DY\n"
-        "   9*100 /\n"
-        "DZ\n"
-        "   9*10 /\n"
-        "BOX\n"
-        "   1 1 1 1 1 1 /\n"
-        "TOPS\n"
-        "   2000 /\n"
-        "ENDBOX\n"
-        "PORO\n"
-        "   9*0.2 /\n"
-        "PROPS\n"
     }
+    + (directional ? "SATOPTS\n   DIRECT /\n" : "")
+    + "GRID\n"
+      "DX\n"
+      "   9*100 /\n"
+      "DY\n"
+      "   9*100 /\n"
+      "DZ\n"
+      "   9*10 /\n"
+      "BOX\n"
+      "   1 1 1 1 1 1 /\n"
+      "TOPS\n"
+      "   2000 /\n"
+      "ENDBOX\n"
+      "PORO\n"
+      "   9*0.2 /\n"
+      "PROPS\n"
     + krModel
     + "SWFN\n" + swfn + swfn
     + "SGFN\n" + sgfn + sgfn
@@ -1476,8 +1483,8 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel)
       "SWATINIT\n"
       "   0.15 0.24 0.15 0.24 0.15 0.15 0.15 0.24 0.92 /\n"
       "REGIONS\n"
-      "SATNUM\n"
-      "   6*1 2 2*1 /\n";
+      "SATNUM\n" + satnum
+    + (directional ? "KRNUMX\n" + satnum + "KRNUMY\n" + satnum + "KRNUMZ\n" + satnum : "");
 }
 
 } // Anonymous namespace
@@ -1591,6 +1598,78 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                 BOOST_CHECK_CLOSE(threePhaseSwl(elemIdx), swatinit, tol);
                 for (const Scalar sg : {Scalar{0}, Scalar{0.04}, 1 - swatinit}) {
                     BOOST_CHECK_SMALL(kr(elemIdx, swatinit, sg)[F::gasPhaseIdx], Scalar{1.0e-6});
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxDirectionalEndPoints, Scalar, Types)
+{
+    using F = Fixture<Scalar>;
+    using Dir = Opm::FaceDir::DirEnum;
+
+    const Scalar bar = 1.0e5;
+    const Scalar tol = 1.0e-3; // percent
+
+    // Water saturations around the moved critical saturations, and gas
+    // saturations across the range scaled by the moved SGU.
+    std::vector<std::pair<Scalar, Scalar>> saturations;
+    for (const Scalar sw : {0.17, 0.22, 0.26, 0.5, 0.95}) {
+        for (const Scalar sg : {0.0, 0.04, 0.3, 0.6}) {
+            if (sw + sg <= 1) {
+                saturations.emplace_back(sw, sg);
+            }
+        }
+    }
+
+    for (const std::string krModel : {"", "STONE1\n", "STONE2\n"}) {
+        BOOST_TEST_CONTEXT("Three-phase model keyword: " << krModel) {
+            const Opm::EclipseState eclState(Opm::Parser{}.parseString(
+                swatinitPpcwmaxEndPointsDeck(krModel, /*directional=*/true)));
+            const std::size_t n = eclState.getInputGrid().getCartesianSize();
+            const auto& swatinit = eclState.fieldProps().get_double("SWATINIT");
+
+            typename F::MaterialLawManager manager;
+            manager.initFromState(eclState);
+            manager.initParamsForElements(eclState, n, doOldLookup, doNothing);
+            BOOST_REQUIRE(manager.hasDirectionalRelperms());
+
+            const auto kr = [](const auto& params, const Scalar sw, const Scalar sg)
+            {
+                typename F::FluidState fs;
+                fs.setSaturation(F::waterPhaseIdx, sw);
+                fs.setSaturation(F::oilPhaseIdx, 1 - sw - sg);
+                fs.setSaturation(F::gasPhaseIdx, sg);
+
+                std::array<Scalar, F::numPhases> values{};
+                F::MaterialLaw::relativePermeabilities(values, params, fs);
+                return values;
+            };
+
+            for (unsigned elemIdx = 0; elemIdx < n; ++elemIdx) {
+                BOOST_TEST_CONTEXT("Cell " << elemIdx + 1) {
+                    // Item 2 = YES applies in all cells but cell 7.
+                    const auto swat = static_cast<Scalar>(swatinit[elemIdx]);
+                    const auto result = manager.applySwatinit(elemIdx, Scalar{5.0}*bar, swat);
+                    BOOST_CHECK_EQUAL(result.modifiedSwl, elemIdx != 6);
+
+                    // Each direction uses the cell's tables, so it must see the
+                    // moved end points too.
+                    const auto& params = manager.materialLawParams(elemIdx);
+                    for (const Dir dir : {Dir::XPlus, Dir::YPlus, Dir::ZPlus}) {
+                        const auto& dirParams = manager.materialLawParams(elemIdx, dir);
+                        for (const auto& [sw, sg] : saturations) {
+                            BOOST_TEST_CONTEXT(Opm::FaceDir::toString(dir)
+                                               << ", Sw " << sw << ", Sg " << sg) {
+                                const auto expected = kr(params, sw, sg);
+                                const auto actual = kr(dirParams, sw, sg);
+                                for (std::size_t p = 0; p < actual.size(); ++p) {
+                                    BOOST_CHECK_CLOSE(actual[p], expected[p], tol);
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

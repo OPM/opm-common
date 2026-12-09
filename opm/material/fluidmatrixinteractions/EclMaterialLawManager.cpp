@@ -251,7 +251,18 @@ applySwatinit(unsigned elemIdx,
     else
         maxPc = newMaxPcow;
 
-    if (gasWater) {
+    if (modifiedSwl) {
+        // The directional relative permeabilities share the cell's end
+        // points.
+        updateConnateWater_(params_.materialLawParams[elemIdx], elemScaledEpsInfo);
+        if (params_.dirMaterialLawParams) {
+            for (const int dir : {0, 1, 2}) {
+                updateConnateWater_(params_.dirMaterialLawParams->getArray(dir)[elemIdx],
+                                    elemScaledEpsInfo);
+            }
+        }
+    }
+    else if (gasWater) {
         gasWaterScaledEpsPointsDrainage(elemIdx).init(elemScaledEpsInfo,
                                                       gasWaterConfig_,
                                                       EclTwoPhaseSystemType::GasWater);
@@ -260,9 +271,6 @@ applySwatinit(unsigned elemIdx,
         oilWaterScaledEpsPointsDrainage(elemIdx).init(elemScaledEpsInfo,
                                                       oilWaterConfig_,
                                                       EclTwoPhaseSystemType::OilWater);
-        if (modifiedSwl) {
-            updateThreePhaseConnateWater_(elemIdx);
-        }
     }
 
     return {Sw, newSwatInit, modifiedSwl};
@@ -571,19 +579,20 @@ gasWaterScaledEpsPointsDrainage(unsigned elemIdx)
 template<class TraitsT>
 void
 Manager<TraitsT>::
-updateThreePhaseConnateWater_(unsigned elemIdx)
+updateConnateWater_(MaterialLawParams& materialParams,
+                    const EclEpsScalingPointsInfo<Scalar>& info)
 {
-    // The gas/oil end points and the three-phase law also depend on the
+    // All drainage end points, and the three-phase law, depend on the
     // connate water saturation.
-    const auto& info = params_.oilWaterScaledEpsInfoDrainage[elemIdx];
+    using System = EclTwoPhaseSystemType;
     const auto update = [this, &info](auto& realParams)
     {
-        gosepdHelper<Traits>(realParams).init(info, gasOilConfig_, EclTwoPhaseSystemType::GasOil);
+        owsepdHelper<Traits>(realParams).init(info, oilWaterConfig_, System::OilWater);
+        gosepdHelper<Traits>(realParams).init(info, gasOilConfig_, System::GasOil);
         realParams.setSwl(info.Swl);
         realParams.finalize(); // Stone1 caches kro at connate water
     };
 
-    auto& materialParams = params_.materialLawParams[elemIdx];
     switch (materialParams.approach()) {
     case EclMultiplexerApproach::Stone1:
         update(materialParams.template getRealParams<EclMultiplexerApproach::Stone1>());
@@ -597,8 +606,18 @@ updateThreePhaseConnateWater_(unsigned elemIdx)
         update(materialParams.template getRealParams<EclMultiplexerApproach::Default>());
         break;
 
+    case EclMultiplexerApproach::TwoPhase: {
+        auto& realParams = materialParams.template getRealParams<EclMultiplexerApproach::TwoPhase>();
+        if (isTwoPhaseGasWater_()) {
+            gwsepdHelper<Traits>(realParams).init(info, gasWaterConfig_, System::GasWater);
+        }
+        else {
+            owsepdHelper<Traits>(realParams).init(info, oilWaterConfig_, System::OilWater);
+        }
+        break;
+    }
+
     default:
-        // Two-phase runs have no three-phase connate water.
         break;
     }
 }

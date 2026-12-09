@@ -540,7 +540,8 @@ private:
                            std::size_t numCompressedElems,
                            const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner);
 
-    void updateThreePhaseConnateWater_(unsigned elemIdx);
+    void updateConnateWater_(MaterialLawParams& materialParams,
+                             const EclEpsScalingPointsInfo<Scalar>& info);
 
     // Snapshot of one set of material law parameters: the cell parameters,
     // or one direction of the directional ones.
