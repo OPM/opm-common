@@ -58,6 +58,8 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <algorithm>
+#include <limits>
 #include <vector>
 
 #include <unistd.h>
@@ -3986,15 +3988,17 @@ std::string flatCornerPointGrid(const int nx, const int ny)
 }
 
 // Expect depth(top) == shift * (j + cy) and depth(bottom) == 10 + shift * (j + cy)
-// for every corner, i.e. a dip of 'shift' metres per row in the J direction.
-void checkYDip(const Opm::EclipseGrid& grid, const int nx, const int ny, const double shift)
+// for every corner, i.e. a dip of 'shift' metres per row in the J direction,
+// levelling out after pillar 'last_pillar'.
+void checkYDip(const Opm::EclipseGrid& grid, const int nx, const int ny, const double shift,
+               const int last_pillar = std::numeric_limits<int>::max())
 {
     const auto zcorn = grid.getZCORN();
     auto zmap = grid.zcornMapper();
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx; ++i) {
             for (int c = 0; c < 4; ++c) {
-                const double dz = shift * (j + c / 2);
+                const double dz = shift * std::min(j + c / 2, last_pillar);
                 BOOST_CHECK_CLOSE(zcorn[zmap.index(i, j, 0, c)] + 1.0, dz + 1.0, 1e-8);
                 BOOST_CHECK_CLOSE(zcorn[zmap.index(i, j, 0, c + 4)], 10.0 + dz, 1e-8);
             }
@@ -4047,6 +4051,53 @@ BOOST_AUTO_TEST_CASE(ADDZCORN_ZeroLimitsPickCorner)
             const double expected = (static_cast<int>(n) == cs.top || static_cast<int>(n) == cs.bottom)
                 ? base + 10.0 : base;
             BOOST_CHECK_CLOSE(zcorn[n] + 1.0, expected + 1.0, 1e-8);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(ADDZCORN_DefaultedBoxItems)
+{
+    // Defaulted items 2-7 repeat the previous record (the whole grid for the
+    // first one), and defaulted items 8-11 give a continuous surface.
+    const int nx = 3;
+    const int ny = 4;
+    const auto deck = Opm::Parser{}.parseString(flatCornerPointGrid(nx, ny) + R"(
+ADDZCORN
+  10  2*  2 4  2*   2*  1 4  ALL /
+  10  2*  3 4  2*   2*  2 4  ALL /
+  10  2*  4 4  2*   2*  3 4  ALL /
+/
+)");
+    // Pillar p (p <= 3) is moved by the p records that reach it.
+    checkYDip(Opm::EclipseGrid { deck }, nx, ny, 10.0, 3);
+}
+
+BOOST_AUTO_TEST_CASE(ADDZCORN_DefaultedBoxUsesBoxKeywordAndPreviousRecord)
+{
+    const int nx = 3;
+    const int ny = 2;
+    const auto deck = Opm::Parser{}.parseString(flatCornerPointGrid(nx, ny) + R"(
+BOX
+  2 3 1 2 1 1 /
+ADDZCORN
+  5 /
+  2 /
+/
+ENDBOX
+)");
+    const Opm::EclipseGrid grid { deck };
+    const auto zcorn = grid.getZCORN();
+    auto zmap = grid.zcornMapper();
+
+    // Both records default to the box (cells i=2,3) with continuity into the
+    // i=1 neighbour; its left corners (0, 2) are not on a moved pillar.
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            for (int c = 0; c < 8; ++c) {
+                const bool left = (c % 2 == 0);
+                const double expected = ((i == 0 && left) ? 0.0 : 7.0) + (c >= 4 ? 10.0 : 0.0);
+                BOOST_CHECK_CLOSE(zcorn[zmap.index(i, j, 0, c)] + 1.0, expected + 1.0, 1e-8);
+            }
         }
     }
 }

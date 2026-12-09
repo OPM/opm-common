@@ -50,8 +50,10 @@
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
 
 #include <opm/input/eclipse/Parser/ParserKeywords/A.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/B.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/D.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/G.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/I.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/M.hpp>
@@ -62,6 +64,7 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/Z.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2178,7 +2181,37 @@ std::vector<double> EclipseGrid::createDVector(const std::array<int,3>& dims, st
             }
         };
 
-        for (const auto& input : deck.get<ADDZCORN>()) {
+        // Box applying to the first record of an ADDZCORN keyword: the one set
+        // by BOX/ENDBOX in the GRID section, otherwise the whole grid.
+        const std::array<int, 6> whole_grid { 1, nx, 1, ny, 1, nz };
+        auto input_box = whole_grid;
+
+        for (const auto& input : GRIDSection(deck)) {
+            if (input.is<ParserKeywords::ENDBOX>()) {
+                input_box = whole_grid;
+                continue;
+            }
+
+            if (input.is<ParserKeywords::BOX>()) {
+                const auto& item_names = std::array { "I1", "I2", "J1", "J2", "K1", "K2" };
+                const auto& box_record = input.getRecord(0);
+                for (std::size_t n = 0; n < item_names.size(); ++n) {
+                    const auto& item = box_record.getItem(item_names[n]);
+                    if (item.hasValue(0)) {
+                        input_box[n] = item.get<int>(0);
+                    }
+                }
+                continue;
+            }
+
+            if (!input.is<ADDZCORN>()) {
+                continue;
+            }
+
+            // Defaulted box items (2-7) take the values of the previous record
+            // of this keyword, or the input box for the first record.
+            auto prev_box = input_box;
+
             for (const auto& record : input) {
 
                 std::string flag = record.getItem<ADDZCORN::ACTION>().get<std::string>(0);
@@ -2192,12 +2225,18 @@ std::vector<double> EclipseGrid::createDVector(const std::array<int,3>& dims, st
                 }
 
                 const double value = record.getItem<ADDZCORN::ADDED_VALUE>().getSIDouble(0);
-                const int ix1 = record.getItem<ADDZCORN::IX1>().get<int>(0);
-                const int ix2 = record.getItem<ADDZCORN::IX2>().get<int>(0);
-                const int jy1 = record.getItem<ADDZCORN::JY1>().get<int>(0);
-                const int jy2 = record.getItem<ADDZCORN::JY2>().get<int>(0);
-                const int kz1 = record.getItem<ADDZCORN::KZ1>().get<int>(0);
-                const int kz2 = record.getItem<ADDZCORN::KZ2>().get<int>(0);
+                auto box_value = [&record, &prev_box](const auto& item, const std::size_t n) {
+                    if (item.hasValue(0)) {
+                        prev_box[n] = item.template get<int>(0);
+                    }
+                    return prev_box[n];
+                };
+                const int ix1 = box_value(record.getItem<ADDZCORN::IX1>(), 0);
+                const int ix2 = box_value(record.getItem<ADDZCORN::IX2>(), 1);
+                const int jy1 = box_value(record.getItem<ADDZCORN::JY1>(), 2);
+                const int jy2 = box_value(record.getItem<ADDZCORN::JY2>(), 3);
+                const int kz1 = box_value(record.getItem<ADDZCORN::KZ1>(), 4);
+                const int kz2 = box_value(record.getItem<ADDZCORN::KZ2>(), 5);
 
                 int ix1a = record.getItem<ADDZCORN::IX1A>().get<int>(0);
                 int ix2a = record.getItem<ADDZCORN::IX2A>().get<int>(0);
