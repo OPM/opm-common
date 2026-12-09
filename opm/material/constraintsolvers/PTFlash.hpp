@@ -172,13 +172,17 @@ public:
      *    starting liquid fraction, then the phase compositions from
      *    equality of fugacities by successive substitution and/or Newton;
      * -# a split whose gas phase has the higher Li pseudo-critical temperature
-     *    is relabelled, and solved again when the phase pressures differ;
+     *    is relabelled, and solved again when the phase pressures differ; with
+     *    the GASWAT input, a split whose gas phase holds more H2O is
+     *    relabelled and always solved again;
      * -# a finite negative-flash liquid fraction, or substitution that ends at
      *    a Rachford-Rice endpoint, is labelled single-phase: liquid for
      *    \f$L \ge 1\f$ and vapour for \f$L \le 0\f$;
      * -# a rejected split, or coincident phases from a warm start, triggers a
      *    new stability test from Wilson estimates and at most one retry; and
-     * -# for a mixture the stability test finds single-phase, Li's phase label.
+     * -# for a mixture the stability test finds single-phase, Li's phase
+     *    label; with the GASWAT input, the mixture is aqueous only when it is
+     *    also mostly H2O.
      *
      * The state also receives the fugacity coefficients of the phase
      * compositions it returns, which are the feed for a single phase.
@@ -398,6 +402,39 @@ protected:
         return weightedTemperature / volume;
     }
 
+    //! \brief The mole fraction of H2O in a composition with the GASWAT input.
+    template <class Composition>
+    static Scalar waterMoleFraction_(const Composition& composition)
+    {
+        Scalar water = 0;
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            if (FluidSystem::isWaterComponent(compIdx)) {
+                water += Opm::getValue(composition(compIdx));
+            }
+        }
+        return water;
+    }
+
+    /*!
+     * \brief Whether a single phase is liquid, in the oil slot.
+     *
+     * Li's method labels a phase liquid when the temperature is below its
+     * pseudo-critical temperature.  With the GASWAT input the liquid phase is
+     * aqueous, and a phase is aqueous only when it is also mostly H2O.
+     */
+    template <class Composition>
+    static bool isLiquidPhase_(const Scalar temperature,
+                               const Composition& composition,
+                               const typename FluidSystem::EosRegion& eosRegion)
+    {
+        const bool below_critical
+            = temperature < liPseudoCriticalTemperature_(eosRegion, composition);
+        if (FluidSystem::isGasWat()) {
+            return below_critical && waterMoleFraction_(composition) > 0.5;
+        }
+        return below_critical;
+    }
+
     /*!
      * \brief Put the liquid-like phase of a two-phase split in the oil slot.
      *
@@ -406,6 +443,11 @@ protected:
      * higher Li pseudo-critical temperature, which also labels single phases.
      * With unequal phase pressures the swapped phases were in equilibrium at
      * each other's pressure, so the split is solved again from them.
+     *
+     * With the GASWAT input the liquid-like phase is the one with more H2O.
+     * The two phases then have equations of state with different interaction
+     * coefficients, so the swapped phases are not in equilibrium, and the
+     * split is always solved again.
      * \p newton_jacobian is cleared when the phases are swapped and replaced by
      * the Jacobian of the solve that follows. Only a two-phase split with
      * distinct phases is relabelled.
@@ -425,12 +467,21 @@ protected:
                                            std::optional<NewtonJacobian>& newton_jacobian)
     {
         const auto& eosRegion = FluidSystem::eosRegion(fluid_state.eosRegionIndex());
-        const auto phaseTemperature = [&eosRegion, &fluid_state](int phaseIdx) {
-            return liPseudoCriticalTemperature_(eosRegion, [&fluid_state, phaseIdx](int compIdx) {
+        const auto phaseComposition = [&fluid_state](int phaseIdx) {
+            return [&fluid_state, phaseIdx](int compIdx) {
                 return fluid_state.moleFraction(phaseIdx, compIdx);
-            });
+            };
         };
-        const auto phasesSwapped = [&phaseTemperature] {
+        const auto phaseTemperature = [&eosRegion, &phaseComposition](int phaseIdx) {
+            return liPseudoCriticalTemperature_(eosRegion, phaseComposition(phaseIdx));
+        };
+        const auto phaseWater = [&phaseComposition](int phaseIdx) {
+            return waterMoleFraction_(phaseComposition(phaseIdx));
+        };
+        const auto phasesSwapped = [&phaseTemperature, &phaseWater] {
+            if (FluidSystem::isGasWat()) {
+                return phaseWater(gasPhaseIdx) > phaseWater(oilPhaseIdx);
+            }
             return phaseTemperature(gasPhaseIdx) > phaseTemperature(oilPhaseIdx);
         };
         if (!(L > 0 && L < 1) || phasesCoincide_(fluid_state) || !phasesSwapped()) {
@@ -456,7 +507,8 @@ protected:
                                       "it to L = {}",
                                       L));
         }
-        if (fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)) {
+        if (!FluidSystem::isGasWat()
+            && fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)) {
             return;
         }
         newton_jacobian = flash_2ph(z, method, K, L, fluid_state, flash_tolerance, verbosity);
@@ -472,20 +524,20 @@ protected:
     static typename Vector::field_type li_single_phase_label_(const FlashFluidState& fluid_state, const Vector& z, int verbosity)
     {
         const auto& eosRegion = FluidSystem::eosRegion(fluid_state.eosRegionIndex());
-        const auto Tc_est = liPseudoCriticalTemperature_(eosRegion,
-                                                         [&z](int compIdx) { return z[compIdx]; });
+        const auto composition = [&z](int compIdx) { return z[compIdx]; };
 
         // Get temperature
         const auto& T = fluid_state.temperature(0);
 
         // If temperature is below estimated critical temperature --> phase = liquid; else vapor
         typename Vector::field_type L;
-        if (T < Tc_est) {
+        if (isLiquidPhase_(Opm::getValue(T), composition, eosRegion)) {
             // Liquid
             L = 1.0;
 
             // Print
             if (verbosity >= 1) {
+                const auto Tc_est = liPseudoCriticalTemperature_(eosRegion, composition);
                 OpmLog::debug(fmt::format("Cell is single-phase, liquid (L = 1.0) due to Li's phase labeling method giving T < Tc_est ({} < {})!",
                                          T, Tc_est));
             }
@@ -496,7 +548,8 @@ protected:
 
             // Print
             if (verbosity >= 1) {
-                OpmLog::debug(fmt::format("Cell is single-phase, vapor (L = 0.0) due to Li's phase labeling method giving T >= Tc_est ({} >= {})!",
+                const auto Tc_est = liPseudoCriticalTemperature_(eosRegion, composition);
+                OpmLog::debug(fmt::format("Cell is single-phase, vapor (L = 0.0) due to Li's phase labeling method giving T >= Tc_est ({} >= {}), or, with GASWAT, a phase that is not mostly H2O!",
                                          T, Tc_est));
             }
         }
@@ -513,6 +566,12 @@ protected:
      * it is not, the trial compositions give the starting equilibrium ratios
      * \f$K_i = y_i / x_i\f$ for the two-phase flash.
      *
+     * With the GASWAT input the two phases have equations of state with
+     * different interaction coefficients, so the mixture is evaluated in the
+     * phase that labels it, see isLiquidPhase_(), and only the trial phase of
+     * the other kind is grown: a vapour-like trial from an aqueous mixture, and
+     * a liquid-like trial from a gaseous one.
+     *
      * \param[out] isStable Whether the mixture stays in one phase.
      * \param[in,out] K Starting ratios in, refined ratios out for a two-phase mixture.
      * \param[in,out] fluid_state The mixture; a stable one gets \f$z\f$ as both phase compositions.
@@ -522,41 +581,93 @@ protected:
     template <class FlashFluidState, class ComponentVector>
     static void phaseStabilityTest_(bool& isStable, ComponentVector& K, FlashFluidState& fluid_state, const ComponentVector& z, int verbosity)
     {
-        bool liquid_trial_is_trivial, vapour_trial_is_trivial;
+        bool liquid_trial_is_trivial = false;
+        bool vapour_trial_is_trivial = false;
         ComponentVector liquid_trial_composition, vapour_trial_composition;
-        typename FlashFluidState::ValueType liquid_trial_sum, vapour_trial_sum;
+        typename FlashFluidState::ValueType liquid_trial_sum = 1.0;
+        typename FlashFluidState::ValueType vapour_trial_sum = 1.0;
         ComponentVector vapour_trial_k = K;
         ComponentVector liquid_trial_k = K;
 
-        // Grow a vapour-like trial from a liquid reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for vapor phase:");
+        // With GASWAT, the mixture is the reference in the phase that labels
+        // it, and only the trial of the other kind is grown.
+        bool run_vapour_trial = true;
+        bool run_liquid_trial = true;
+        if (FluidSystem::isGasWat()) {
+            const bool aqueous = isLiquidPhase_(
+                Opm::getValue(fluid_state.temperature(0)),
+                [&z](int compIdx) {
+                    return z[compIdx];
+                },
+                FluidSystem::eosRegion(fluid_state.eosRegionIndex()));
+            run_vapour_trial = aqueous;
+            run_liquid_trial = !aqueous;
+            if (verbosity >= 1) {
+                OpmLog::debug(fmt::format("GASWAT: the mixture is {}; only the {} trial is grown.",
+                                          aqueous ? "aqueous" : "gaseous",
+                                          aqueous ? "vapor" : "liquid"));
+            }
         }
-        checkStability_(fluid_state,
-                        vapour_trial_is_trivial,
-                        vapour_trial_k,
-                        vapour_trial_composition,
-                        vapour_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/true,
-                        verbosity);
-        const bool vapour_trial_finds_no_instability
-            = (vapour_trial_sum < (1.0 + stabilityTolerance)) || vapour_trial_is_trivial;
+
+        // Grow a vapour-like trial from a liquid reference state.
+        bool vapour_trial_finds_no_instability = true;
+        if (run_vapour_trial) {
+            if (verbosity == 3 || verbosity == 4) {
+                OpmLog::debug("Stability test for vapor phase:");
+            }
+            checkStability_(fluid_state,
+                            vapour_trial_is_trivial,
+                            vapour_trial_k,
+                            vapour_trial_composition,
+                            vapour_trial_sum,
+                            z,
+                            /*is_vapour_trial=*/true,
+                            verbosity);
+            vapour_trial_finds_no_instability
+                = (vapour_trial_sum < (1.0 + stabilityTolerance)) || vapour_trial_is_trivial;
+            // With GASWAT, a vapour trial that is mostly H2O is an aqueous
+            // phase on the vapour equation of state, not a gas.
+            if (FluidSystem::isGasWat() && !vapour_trial_finds_no_instability
+                && waterMoleFraction_([&](int compIdx) {
+                       return vapour_trial_composition[compIdx];
+                   }) > 0.5) {
+                vapour_trial_finds_no_instability = true;
+            }
+        }
+        else {
+            // The mixture itself is the vapour phase of the starting ratios.
+            vapour_trial_composition = z;
+        }
 
         // Grow a liquid-like trial from a vapour reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for liquid phase:");
+        bool liquid_trial_finds_no_instability = true;
+        if (run_liquid_trial) {
+            if (verbosity == 3 || verbosity == 4) {
+                OpmLog::debug("Stability test for liquid phase:");
+            }
+            checkStability_(fluid_state,
+                            liquid_trial_is_trivial,
+                            liquid_trial_k,
+                            liquid_trial_composition,
+                            liquid_trial_sum,
+                            z,
+                            /*is_vapour_trial=*/false,
+                            verbosity);
+            liquid_trial_finds_no_instability
+                = (liquid_trial_sum < (1.0 + stabilityTolerance)) || liquid_trial_is_trivial;
+            // With GASWAT, a liquid trial that is not mostly H2O is a gas on
+            // the aqueous equation of state, not an aqueous phase.
+            if (FluidSystem::isGasWat() && !liquid_trial_finds_no_instability
+                && !(waterMoleFraction_([&](int compIdx) {
+                         return liquid_trial_composition[compIdx];
+                     }) > 0.5)) {
+                liquid_trial_finds_no_instability = true;
+            }
         }
-        checkStability_(fluid_state,
-                        liquid_trial_is_trivial,
-                        liquid_trial_k,
-                        liquid_trial_composition,
-                        liquid_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/false,
-                        verbosity);
-        const bool liquid_trial_finds_no_instability
-            = (liquid_trial_sum < (1.0 + stabilityTolerance)) || liquid_trial_is_trivial;
+        else {
+            // The mixture itself is the liquid phase of the starting ratios.
+            liquid_trial_composition = z;
+        }
 
         // Neither trial phase found a negative tangent-plane distance.
         isStable = liquid_trial_finds_no_instability && vapour_trial_finds_no_instability;
@@ -640,7 +751,9 @@ protected:
         // feed composition supplies the reference fugacities on the opposite
         // root: liquid for a vapour-like trial, and vapour for a liquid-like one.
         // This opposite-root choice is an implementation convention, not a
-        // consequence of the tangent-plane equations.
+        // consequence of the tangent-plane equations. With GASWAT the phases
+        // have different equations of state, and phaseStabilityTest_() grows
+        // only the trial whose reference phase labels the mixture.
         FlashFluidState trial_state = fluid_state;
         FlashFluidState reference_state = fluid_state;
         const int trial_phase_idx

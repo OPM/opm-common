@@ -1472,7 +1472,8 @@ END
     BOOST_CHECK(tm1.getPvtwTable().empty());
     BOOST_CHECK(tm1.getDensityTable().empty());
 
-    // GASWAT activates a water phase and therefore receives defaults.
+    // With GASWAT, water is a component of the equation of state rather than
+    // a phase of its own, so it needs no water properties.
     const auto gaswat = Opm::Parser{}.parseString(R"(RUNSPEC
 GASWAT
 COMPS
@@ -1483,10 +1484,8 @@ PROPS
 END
 )");
     const auto tmGasWat = Opm::TableManager { gaswat };
-    BOOST_REQUIRE_EQUAL(tmGasWat.getPvtwTable().size(), std::size_t{1});
-    BOOST_CHECK_CLOSE(tmGasWat.getPvtwTable()[0].viscosity, 0.3e-3, 1.0e-10);
-    BOOST_REQUIRE_EQUAL(tmGasWat.getDensityTable().size(), std::size_t{1});
-    BOOST_CHECK_CLOSE(tmGasWat.getDensityTable()[0].water, 999.014, 1.0e-10);
+    BOOST_CHECK(tmGasWat.getPvtwTable().empty());
+    BOOST_CHECK(tmGasWat.getDensityTable().empty());
 
     // No water phase means no water-property defaults.
     const auto nowater = Opm::Parser{}.parseString(R"(RUNSPEC

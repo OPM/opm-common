@@ -251,6 +251,13 @@ public:
     }
 
     /*!
+     * \brief Whether the fluid system has the GASWAT input, with an aqueous
+     *        liquid phase and H2O as a component of the equation of state.
+     */
+    static constexpr bool isGasWat()
+    { return false; }
+
+    /*!
      * \brief Whether a component is H2O, the component with the
      *        Soreide-Whitson alpha function.
      *

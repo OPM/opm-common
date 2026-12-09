@@ -413,8 +413,11 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             eos_type_from_deck_ = true;
             std::ranges::copy(comp_config.lbcCoefficients(), lbc_coefficients_.begin());
 
-            // Init. water pvt from deck
-            waterPvt_->initFromState(eclState, schedule);
+            // The water PVT of a water phase of its own. With GASWAT, water is a
+            // component of the equation of state instead.
+            if constexpr (enableWater) {
+                waterPvt_->initFromState(eclState, schedule);
+            }
 
         }
 
