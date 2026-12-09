@@ -3738,9 +3738,9 @@ BOOST_AUTO_TEST_CASE(TEST_GDFILE_1_ADDZCORN) {
         Opm::EclipseGrid grid1(deck1);
         const auto zcorn = grid1.getZCORN();
         for (int i = 0; i < 64; i++) {
-            if (i == 1 || i == 17) { // move right front corner of cell 1, 1 m
+            if (i == 5 || i == 21) { // move right back corner of cell 1, 1 m
                 BOOST_CHECK_CLOSE(zcorn_base[i] + 1.0, zcorn[i], 1e-8);
-            } else if (i == 36 || i == 52) { // move left back corner of cell 2, -1m
+            } else if (i == 32 || i == 48) { // move left front corner of cell 2, -1m
                 BOOST_CHECK_CLOSE(zcorn_base[i] - 1.0, zcorn[i], 1e-8);
             } else {
                 BOOST_CHECK_CLOSE(zcorn_base[i], zcorn[i], 1e-8);
@@ -3795,7 +3795,7 @@ BOOST_AUTO_TEST_CASE(TEST_GDFILE_1_ADDZCORN) {
         const auto zcorn = grid1.getZCORN();
 
         for (int i = 0; i < 64; ++i) {
-            if (i == 1 || i == 17) { // same corner as in your existing test
+            if (i == 5 || i == 21) { // same corner as in the test above
                 BOOST_CHECK_CLOSE(zcorn_base[i] + 1.5, zcorn[i], 1e-8);
             } else {
                 BOOST_CHECK_CLOSE(zcorn_base[i], zcorn[i], 1e-8);
@@ -3964,6 +3964,90 @@ BOOST_AUTO_TEST_CASE(TEST_GDFILE_1_ADDZCORN) {
 
         BOOST_CHECK(moved_in_i_neighbor);
         BOOST_CHECK(moved_in_j_neighbor);
+    }
+}
+
+namespace {
+
+// Flat nx x ny x 1 corner-point grid; top at depth 0, bottom at depth 10.
+std::string flatCornerPointGrid(const int nx, const int ny)
+{
+    std::string deck = "RUNSPEC\nDIMENS\n" + std::to_string(nx) + " " + std::to_string(ny) + " 1 /\n"
+        "GRID\nSPECGRID\n" + std::to_string(nx) + " " + std::to_string(ny) + " 1 1 F /\nCOORD\n";
+    for (int j = 0; j <= ny; ++j) {
+        for (int i = 0; i <= nx; ++i) {
+            deck += std::to_string(10 * i) + " " + std::to_string(10 * j) + " 0 "
+                  + std::to_string(10 * i) + " " + std::to_string(10 * j) + " 10\n";
+        }
+    }
+    deck += "/\nZCORN\n";
+    deck += std::to_string(4 * nx * ny) + "*0\n" + std::to_string(4 * nx * ny) + "*10 /\n";
+    return deck;
+}
+
+// Expect depth(top) == shift * (j + cy) and depth(bottom) == 10 + shift * (j + cy)
+// for every corner, i.e. a dip of 'shift' metres per row in the J direction.
+void checkYDip(const Opm::EclipseGrid& grid, const int nx, const int ny, const double shift)
+{
+    const auto zcorn = grid.getZCORN();
+    auto zmap = grid.zcornMapper();
+    for (int j = 0; j < ny; ++j) {
+        for (int i = 0; i < nx; ++i) {
+            for (int c = 0; c < 4; ++c) {
+                const double dz = shift * (j + c / 2);
+                BOOST_CHECK_CLOSE(zcorn[zmap.index(i, j, 0, c)] + 1.0, dz + 1.0, 1e-8);
+                BOOST_CHECK_CLOSE(zcorn[zmap.index(i, j, 0, c + 4)], 10.0 + dz, 1e-8);
+            }
+        }
+    }
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(ADDZCORN_ZeroLimitsOverRange)
+{
+    // A zero J limit combined with an I range moves the corner on the side of
+    // the non-zero limit for every cell in the range (not only the last one).
+    // The second box (items 8-11) makes the neighbouring row follow, so each
+    // record moves one pillar and the result is a uniform dip along J.
+    const int nx = 3;
+    const int ny = 4;
+    const auto deck = Opm::Parser{}.parseString(flatCornerPointGrid(nx, ny) + R"(
+ADDZCORN
+  0   1 3  1 0  1 1   1 3  1 0  ALL /
+  10  1 3  0 1  1 1   1 3  0 2  ALL /
+  20  1 3  0 2  1 1   1 3  0 3  ALL /
+  30  1 3  0 3  1 1   1 3  0 4  ALL /
+  40  1 3  0 4  1 1   1 3  0 4  ALL /
+/
+)");
+    checkYDip(Opm::EclipseGrid { deck }, nx, ny, 10.0);
+}
+
+BOOST_AUTO_TEST_CASE(ADDZCORN_ZeroLimitsPickCorner)
+{
+    // Flat 3x3x1 grid.  Only the corner of cell (2,2) given by the non-zero
+    // limits moves: IX1/JY1 are the low-I/low-J side, IX2/JY2 the high side.
+    // Expected ZCORN indices (top, bottom) follow the usual ZCORN order.
+    struct Case { const char* limits; int top; int bottom; };
+    const Case cases[] = {
+        { "0 2  2 0", 15, 51 },   // +x, -y
+        { "2 0  0 2", 20, 56 },   // -x, +y
+        { "0 2  0 2", 21, 57 },   // +x, +y
+        { "2 0  2 0", 14, 50 },   // -x, -y
+    };
+
+    for (const auto& cs : cases) {
+        const auto deck = Opm::Parser{}.parseString(flatCornerPointGrid(3, 3) +
+            std::string("\nADDZCORN\n 10.0 ") + cs.limits + " 1 1 " + cs.limits + " /\n/\n");
+        const auto zcorn = Opm::EclipseGrid { deck }.getZCORN();
+
+        for (std::size_t n = 0; n < zcorn.size(); ++n) {
+            const double base = (n < 36) ? 0.0 : 10.0;
+            const double expected = (static_cast<int>(n) == cs.top || static_cast<int>(n) == cs.bottom)
+                ? base + 10.0 : base;
+            BOOST_CHECK_CLOSE(zcorn[n] + 1.0, expected + 1.0, 1e-8);
+        }
     }
 }
 
