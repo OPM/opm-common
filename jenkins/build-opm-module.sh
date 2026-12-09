@@ -255,29 +255,31 @@ function clone_module {
 
 # $1 = Name of module
 # $2 = Directory of its checkout, a pull request merged into its target branch
+# $3 = Target branch for Jenkins' own merge, empty for a merge ref from GitHub
 # Fails the build if the merge is based on an older head of the target branch
 # than the current one, which the other modules are cloned at.
 function check_merge_base {
-  local target=${OPM_TARGET_BRANCH:-master}
   local current
   local base
-  if test "$(git -C "$2" rev-parse --is-shallow-repository)" = true
+  local heads
+  if test -n "$3"
   then
-    current=$(git -C "$2" ls-remote origin "refs/heads/$target" | cut -f1)
-    base=$(git -C "$2" cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)
-    if test -z "$current"
-    then
-      echo "Failed to look up the head of $1 $target" >&2
-      exit 1
-    fi
-    test "$base" = "$current" && return
-  else
-    git -C "$2" fetch -q --no-tags origin "refs/heads/$target" || exit 1
+    git -C "$2" fetch -q --no-tags origin "refs/heads/$3" || exit 1
     current=$(git -C "$2" rev-parse FETCH_HEAD)
     git -C "$2" merge-base --is-ancestor "$current" HEAD && return
     base=$(git -C "$2" rev-parse -q --verify HEAD^2)
+    echo "The $1 pull request is merged into $3 at ${base:-an older commit}, but $3 is now at $current." >&2
+  else
+    # GitHub merges a pull request into the head of its target branch, its first parent
+    base=$(git -C "$2" cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)
+    if ! heads=$(git -C "$2" ls-remote --heads origin)
+    then
+      echo "Failed to list the branches of $1" >&2
+      exit 1
+    fi
+    test -n "$base" && cut -f1 <<< "$heads" | grep -qx "$base" && return
+    echo "The $1 pull request is merged into ${base:-an unknown commit}, which is no longer the head of a $1 branch." >&2
   fi
-  echo "The $1 pull request is merged into $target at ${base:-an older commit}, but $target is now at $current." >&2
   echo "The merge has not been updated yet; trigger the build again in a few minutes." >&2
   exit 1
 }
@@ -350,7 +352,8 @@ function build_downstreams {
 function clone_repositories {
   if [[ "$sha1" == pull/*/merge ]]
   then
-    check_merge_base $1 "$WORKSPACE"
+    # Unset when an older pipeline library does not pass it
+    check_merge_base $1 "$WORKSPACE" "${OPM_TARGET_BRANCH-master}"
   fi
 
   mkdir -p $WORKSPACE/deps
