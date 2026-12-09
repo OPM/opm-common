@@ -201,6 +201,12 @@ public:
     const std::vector<double>& liCorrelationFactors() const;
     double liCorrelationFactor(std::size_t equil_region) const;
 
+    // Molecular diffusion coefficients of each component in the oil
+    // (DIFFCOIL) and gas (DIFFCGAS) phases, in m^2/s.  One value per
+    // component, the same in every region; zero when the keyword is absent.
+    const std::vector<double>& diffusionCoefficientsOil() const;
+    const std::vector<double>& diffusionCoefficientsGas() const;
+
     // Accessors for surface EOS regions.
     EOSType eosTypeSurf(std::size_t eos_region) const;
     const std::vector<double>& molecularWeightsSurf(std::size_t eos_region) const;
@@ -232,6 +238,8 @@ public:
         serializer(lbc_coefficients);
         serializer(li_correlation_factors);
         serializer(gaswat_props);
+        serializer(diffusion_coefficients_oil);
+        serializer(diffusion_coefficients_gas);
     }
 
 private:
@@ -250,6 +258,11 @@ private:
     // mixture (FACTLI), one value per equilibration region.  A value below one
     // makes single phase cells more likely to be labelled gas, above one oil.
     std::vector<double> li_correlation_factors;
+
+    // Molecular diffusion coefficients of each component in the oil and gas
+    // phases (DIFFCOIL, DIFFCGAS).
+    std::vector<double> diffusion_coefficients_oil;
+    std::vector<double> diffusion_coefficients_gas;
 
     // One set of properties for each reservoir condition EOS region
     std::vector<EOSProps> reservoir_props;

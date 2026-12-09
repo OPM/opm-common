@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <iterator>
 #include <optional>
@@ -433,6 +434,45 @@ namespace {
         applyPositiveOmegaOverride<Keyword>(*kw, surface, prop, num_values);
     }
 
+    // Molecular diffusion coefficients of each component in one phase
+    // (DIFFCOIL, DIFFCGAS), in SI units, from the keyword's single record.
+    // Missing trailing values, and the whole keyword if absent, take the
+    // keyword's default value, as written decks drop trailing defaults.
+    template <typename Keyword>
+    std::vector<double> readDiffusionCoefficients(const Opm::PROPSSection& props_section,
+                                                  const std::size_t num_comps)
+    {
+        auto coefficients = std::vector<double>(num_comps, Keyword::DATA::defaultValue);
+
+        const auto* kw = getSinglePropsKeyword<Keyword>(props_section);
+        if (kw == nullptr) {
+            return coefficients;
+        }
+
+        const auto& data = kw->getRecord(0)
+            .template getItem<typename Keyword::DATA>().getSIDoubleData();
+        if (data.size() > num_comps) {
+            throw Opm::OpmInputError {
+                fmt::format("in keyword {}, {} values are specified, but at "
+                            "most {} values are expected, one per component",
+                            kw->name(), data.size(), num_comps),
+                kw->location()
+            };
+        }
+
+        const auto invalid = [](const double d) { return !std::isfinite(d) || d < 0.0; };
+        if (std::ranges::any_of(data, invalid)) {
+            throw Opm::OpmInputError {
+                fmt::format("in keyword {}, the diffusion coefficients "
+                            "must be finite and non-negative", kw->name()),
+                kw->location()
+            };
+        }
+
+        std::ranges::copy(data, coefficients.begin());
+        return coefficients;
+    }
+
     // Resolve EOS/EOSS from PROPS or RUNSPEC (exclusive), with at most one instance.
     template <typename Keyword>
     const Opm::DeckKeyword*
@@ -545,6 +585,7 @@ namespace {
             std::pair {"BICAQ1"sv,  section.hasKeyword<Opm::ParserKeywords::BICAQ1>() },
             std::pair {"BICAQ2"sv,  section.hasKeyword<Opm::ParserKeywords::BICAQ2>() },
             std::pair {"BICAQ3"sv,  section.hasKeyword<Opm::ParserKeywords::BICAQ3>() },
+            std::pair {"DIFFCOIL"sv, section.hasKeyword<Opm::ParserKeywords::DIFFCOIL>() },
         };
 
         bool any_comp_prop_kw = false;
@@ -1093,6 +1134,32 @@ CompositionalConfig::CompositionalConfig(const Deck& deck, const Runspec& runspe
     else {
         warningForGasWatKeywords(props_section);
     }
+
+    // Molecular diffusion: one coefficient per component in each of the oil
+    // and gas phases.  DIFFUSE in RUNSPEC switches diffusion on.
+    this->diffusion_coefficients_oil.assign(this->num_comps,
+                                            ParserKeywords::DIFFCOIL::DATA::defaultValue);
+    this->diffusion_coefficients_gas.assign(this->num_comps,
+                                            ParserKeywords::DIFFCGAS::DATA::defaultValue);
+    const bool has_coefficients = props_section.hasKeyword<ParserKeywords::DIFFCOIL>()
+                               || props_section.hasKeyword<ParserKeywords::DIFFCGAS>();
+
+    if (deck.hasKeyword<ParserKeywords::DIFFUSE>()) {
+        if (!has_coefficients) {
+            OpmLog::warning(Log::fileMessage(deck.get<ParserKeywords::DIFFUSE>().back().location(),
+                "DIFFUSE is specified without DIFFCOIL or DIFFCGAS, so all "
+                "diffusion coefficients are zero."));
+        } else {
+            this->diffusion_coefficients_oil =
+                readDiffusionCoefficients<ParserKeywords::DIFFCOIL>(props_section, this->num_comps);
+            this->diffusion_coefficients_gas =
+                readDiffusionCoefficients<ParserKeywords::DIFFCGAS>(props_section, this->num_comps);
+        }
+    }
+    else if (has_coefficients) {
+        OpmLog::warning("DIFFCOIL and DIFFCGAS are ignored, as DIFFUSE is not "
+                        "specified in RUNSPEC.");
+    }
 }
 
 bool CompositionalConfig::EOSProps::operator==(const EOSProps& other) const {
@@ -1127,7 +1194,9 @@ bool CompositionalConfig::operator==(const CompositionalConfig& other) const {
            this->surface_props == other.surface_props &&
            this->lbc_coefficients == other.lbc_coefficients &&
            this->li_correlation_factors == other.li_correlation_factors &&
-           this->gaswat_props == other.gaswat_props;
+           this->gaswat_props == other.gaswat_props &&
+           this->diffusion_coefficients_oil == other.diffusion_coefficients_oil &&
+           this->diffusion_coefficients_gas == other.diffusion_coefficients_gas;
 }
 
 
@@ -1140,6 +1209,8 @@ CompositionalConfig CompositionalConfig::serializationTestObject() {
     result.comp_names = {"C1", "C10"};
     result.lbc_coefficients = {1.234, -17.29, 3.1415, -2.718, 16.18};
     result.li_correlation_factors = {0.8, 1.0, 1.3};
+    result.diffusion_coefficients_oil = {1.0e-9, 2.0e-9, 3.0e-9};
+    result.diffusion_coefficients_gas = {1.0e-7, 2.0e-7, 3.0e-7};
 
     const std::size_t bic_size = result.num_comps * (result.num_comps - 1) / 2;
 
@@ -1335,6 +1406,14 @@ const std::vector<double>& CompositionalConfig::liCorrelationFactors() const {
 
 double CompositionalConfig::liCorrelationFactor(std::size_t equil_region) const {
     return this->li_correlation_factors[equil_region];
+}
+
+const std::vector<double>& CompositionalConfig::diffusionCoefficientsOil() const {
+    return this->diffusion_coefficients_oil;
+}
+
+const std::vector<double>& CompositionalConfig::diffusionCoefficientsGas() const {
+    return this->diffusion_coefficients_gas;
 }
 
 CompositionalConfig::EOSType CompositionalConfig::eosTypeSurf(std::size_t eos_region) const {

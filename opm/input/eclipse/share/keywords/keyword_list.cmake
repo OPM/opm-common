@@ -1076,6 +1076,7 @@ set( keywords
      001_Eclipse300/D/DIFFAGAS
      001_Eclipse300/D/DIFFAWAT
      001_Eclipse300/D/DIFFCGAS
+     001_Eclipse300/D/DIFFCOIL
      001_Eclipse300/D/DIFFCWAT
      001_Eclipse300/D/DREF
      001_Eclipse300/D/DREFS
