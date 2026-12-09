@@ -46,6 +46,7 @@
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
 
 // values of strings taken from the SPE1 test case1 of opm-data
@@ -1079,7 +1080,8 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitMaxPcAndRestart, Scalar, Types)
             const Scalar maxPcUnscaled = scaled.swatinitMaxPc(elemIdx);
             BOOST_CHECK_CLOSE(maxPcUnscaled, 4 * bar, 1.0e-3);
 
-            const auto [sw, newSwatInit, modifiedSwl] = scaled.applySwatinit(elemIdx, pcTarget, swatinit);
+            const auto [sw, newSwatInit, modifiedSwl] =
+                scaled.applySwatinit(elemIdx, pcTarget, swatinit);
             BOOST_CHECK(!newSwatInit);
             BOOST_CHECK_CLOSE(sw, swatinit, 1.0e-3);
 
@@ -1511,7 +1513,8 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
 
     for (const std::string krModel : {"", "STONE1\n", "STONE2\n"}) {
         BOOST_TEST_CONTEXT("Three-phase model keyword: " << krModel) {
-            const Opm::EclipseState eclState(Opm::Parser{}.parseString(swatinitPpcwmaxEndPointsDeck(krModel)));
+            const Opm::EclipseState eclState(
+                Opm::Parser{}.parseString(swatinitPpcwmaxEndPointsDeck(krModel)));
             const std::size_t n = eclState.getInputGrid().getCartesianSize();
 
             typename F::MaterialLawManager manager;
@@ -1526,7 +1529,8 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                 fs.setSaturation(F::gasPhaseIdx, sg);
 
                 std::array<Scalar, F::numPhases> values{};
-                F::MaterialLaw::relativePermeabilities(values, manager.materialLawParams(elemIdx), fs);
+                const auto& params = manager.materialLawParams(elemIdx);
+                F::MaterialLaw::relativePermeabilities(values, params, fs);
                 return values;
             };
 
@@ -1541,7 +1545,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                 case Approach::Default:
                     return params.template getRealParams<Approach::Default>().Swl();
                 default:
-                    return -1;
+                    throw std::logic_error("Not a three-phase law");
                 }
             };
 

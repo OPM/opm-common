@@ -154,8 +154,8 @@ public:
     /// Outcome of applySwatinit() in one cell.
     struct SwatinitResult
     {
-        /// Water saturation, moved to the connate saturation if within
-        /// roundoff of it.
+        /// Water saturation, raised to the connate saturation if at or
+        /// below it (within roundoff).
         Scalar sw{};
 
         /// Whether the initial water saturation must be recalculated from
