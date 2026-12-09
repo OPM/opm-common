@@ -85,8 +85,7 @@ def buildAll(Map args, Map opts, String label) {
     echo "Building ${opts.buildModule} ${opts.sha1}"
   } else
     opts.sha1 = env.CHANGE_ID ? "pull/${env.CHANGE_ID}/merge" : env.BRANCH_NAME
-  // Only Jenkins' merge of the job's own pull request has a known target branch
-  opts.targetBranch = opts.buildModule ? '' : (env.CHANGE_TARGET ?: '')
+  opts.targetBranch = env.CHANGE_TARGET ?: ''
   boolean downstreams = args.containsKey('downstreams') ? args.downstreams : true
   comment = addDownstreams(comment, downstreams)
 
@@ -170,13 +169,14 @@ exit 1
     withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment}",
              "OPM_CONFIGURATION=${name}",
+             "OPM_JOB_REPOSITORY=${opts.repository}",
              "OPM_TARGET_BRANCH=${opts.targetBranch}",
              "OPM_IMAGE=${opts.image}"]) {
       // The output is also kept in a log of its own for the warnings parsers,
       // as the console log mixes the parallel configurations
       sh "#!/bin/bash\nset -o pipefail\n" +
          "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
-         '-e sha1 -e ghprbCommentBody -e OPM_CONFIGURATION -e OPM_TARGET_BRANCH ' +
+         '-e sha1 -e ghprbCommentBody -e OPM_CONFIGURATION -e OPM_JOB_REPOSITORY -e OPM_TARGET_BRANCH -e GITHUB_TOKEN ' +
          '--entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-build-config.sh ' +
          "2>&1 | tee build-${name}.log"
 
@@ -239,10 +239,12 @@ exec bash -c "$(sed '/^clone_repositories/q' /build/jenkins/build.sh)" /build/je
     // The wheels are tested with opm-simulators, also for opm-common
     withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment} with downstreams",
+             "OPM_JOB_REPOSITORY=${opts.repository}",
              "OPM_TARGET_BRANCH=${opts.targetBranch}",
              "OPM_IMAGE=${opts.image}"]) {
       sh "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
-         '-e sha1 -e ghprbCommentBody -e OPM_TARGET_BRANCH --entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-clone.sh'
+         '-e sha1 -e ghprbCommentBody -e OPM_JOB_REPOSITORY -e OPM_TARGET_BRANCH -e GITHUB_TOKEN ' +
+         '--entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-clone.sh'
       try {
         sh "${opts.hostScripts}/build-pypi-pr.sh ${opts.module}"
         sh "${opts.hostScripts}/test-pypi-wheels.sh \"\$WORKSPACE/deps/opm-simulators\" \"\$WORKSPACE\""

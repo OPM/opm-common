@@ -249,37 +249,58 @@ function clone_module {
   popd
   if [[ "$2" == pull/*/merge ]]
   then
-    check_merge_base $1 "$WORKSPACE/deps/$1"
+    check_merge_base $1 "$WORKSPACE/deps/$1" origin "$2"
   fi
 }
 
 # $1 = Name of module
-# $2 = Directory of its checkout, a pull request merged into its target branch
-# $3 = Target branch for Jenkins' own merge, empty for a merge ref from GitHub
-# Fails the build if the merge is based on an older head of the target branch
-# than the current one, which the other modules are cloned at.
+# $2 = Pull request merge ref, pull/<number>/merge
+# Prints the target branch of the pull request, or nothing if GitHub cannot
+# be asked, e.g. when its rate limit is reached.
+function pr_target_branch {
+  local number=${2#pull/}
+  local auth=()
+  test -n "${GITHUB_TOKEN:-}" && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  curl -fsSL --max-time 30 "${auth[@]}" \
+       "${OPM_GITHUB_API:-https://api.github.com/repos/OPM}/$1/pulls/${number%/merge}" 2>/dev/null |
+    python3 -c 'import json, sys; print(json.load(sys.stdin)["base"]["ref"])' 2>/dev/null
+}
+
+# $1 = Name of module
+# $2 = Directory of its checkout
+# $3 = Remote of the module in that checkout
+# $4 = The pull request merge ref checked out, pull/<number>/merge
+# Fails the build if the pull request is merged into an older head of its
+# target branch than the current one, which the other modules are cloned at.
 function check_merge_base {
+  local target
   local current
-  local base
-  local heads
-  if test -n "$3"
+  if [[ "$1" == "${OPM_JOB_REPOSITORY:-}" && -n "${OPM_TARGET_BRANCH:-}" ]]
   then
-    git -C "$2" fetch -q --no-tags origin "refs/heads/$3" || exit 1
-    current=$(git -C "$2" rev-parse FETCH_HEAD)
-    git -C "$2" merge-base --is-ancestor "$current" HEAD && return
-    base=$(git -C "$2" rev-parse -q --verify HEAD^2)
-    echo "The $1 pull request is merged into $3 at ${base:-an older commit}, but $3 is now at $current." >&2
+    target=$OPM_TARGET_BRANCH
   else
-    # GitHub merges a pull request into the head of its target branch, its first parent
-    base=$(git -C "$2" cat-file -p HEAD | sed -n 's/^parent //p' | head -n 1)
-    if ! heads=$(git -C "$2" ls-remote --heads origin)
-    then
-      echo "Failed to list the branches of $1" >&2
-      exit 1
-    fi
-    test -n "$base" && cut -f1 <<< "$heads" | grep -qx "$base" && return
-    echo "The $1 pull request is merged into ${base:-an unknown commit}, which is no longer the head of a $1 branch." >&2
+    target=$(pr_target_branch $1 "$4")
   fi
+  if test -z "$target"
+  then
+    echo "Warning: could not look up the target branch of the $1 pull request; not checking that its merge is up to date" >&2
+    return
+  fi
+  current=$(git -C "$2" ls-remote "$3" "refs/heads/$target" | cut -f1)
+  if test -z "$current"
+  then
+    echo "Failed to look up the head of $1 $target" >&2
+    exit 1
+  fi
+  # A merge from GitHub or Jenkins has the head of the target branch as a parent
+  git -C "$2" cat-file -p HEAD | sed -n 's/^parent //p' | grep -qx "$current" && return
+  # Jenkins does not merge a pull request which already contains it
+  if test "$(git -C "$2" rev-parse --is-shallow-repository)" = false
+  then
+    git -C "$2" fetch -q --no-tags "$3" "refs/heads/$target" &&
+      git -C "$2" merge-base --is-ancestor "$current" HEAD && return
+  fi
+  echo "The $1 pull request is not merged into the current head of $target, $current." >&2
   echo "The merge has not been updated yet; trigger the build again in a few minutes." >&2
   exit 1
 }
@@ -352,8 +373,7 @@ function build_downstreams {
 function clone_repositories {
   if [[ "$sha1" == pull/*/merge ]]
   then
-    # Unset when an older pipeline library does not pass it
-    check_merge_base $1 "$WORKSPACE" "${OPM_TARGET_BRANCH-master}"
+    check_merge_base $1 "$WORKSPACE" origin "$sha1"
   fi
 
   mkdir -p $WORKSPACE/deps
@@ -364,7 +384,7 @@ function clone_repositories {
       clone_module ${upstream} ${upstreamRev[$upstream]}
     elif [[ "${upstreamRev[$upstream]}" == pull/*/merge ]]
     then
-      check_merge_base $upstream "$WORKSPACE/deps/$upstream"
+      check_merge_base $upstream "$WORKSPACE/deps/$upstream" origin "${upstreamRev[$upstream]}"
     fi
   done
 
