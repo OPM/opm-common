@@ -383,6 +383,12 @@ namespace Opm
         return regSetPos->second.find(region) != regSetPos->second.end();
     }
 
+    bool SummaryState::has_region_var(const std::string& var) const
+    {
+        return this->region_values.find(EclIO::SummaryNode::normalise_region_keyword(var))
+            != this->region_values.end();
+    }
+
     void SummaryState::update(const std::string& key, double value)
     {
         auto& val_ref = this->values[key];
