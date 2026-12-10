@@ -151,6 +151,22 @@ public:
                                fieldPropIntOnLeafAssigner,
                                const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner);
 
+    /// Outcome of applySwatinit() in one cell.
+    struct SwatinitResult
+    {
+        /// Water saturation, raised to the connate saturation if at or
+        /// below it (within roundoff).
+        Scalar sw{};
+
+        /// Whether the initial water saturation must be recalculated from
+        /// the capillary pressure curve.
+        bool newSwatInit{false};
+
+        /// Whether PPCWMAX item 2 = YES applied, i.e., the maximum
+        /// capillary pressure was kept and the end points were moved.
+        bool modifiedSwl{false};
+    };
+
     /*!
      * \brief Modify the initial condition according to the SWATINIT keyword.
      *
@@ -162,8 +178,16 @@ public:
      * In runs with an active oil phase the oil/water capillary pressure curve is
      * scaled and \p pcow is Po - Pw.  In two-phase gas/water runs the gas/water
      * capillary pressure curve is scaled instead and \p pcow must be Pg - Pw.
+     *
+     * Where PPCWMAX item 2 = YES applies, the connate water saturation is
+     * set to \p Sw.  The critical water saturation is set to \p Sw if
+     * defaulted, and raised to it if input.  The maximum gas saturation is
+     * capped at 1 - \p Sw, unless that is at or below the critical gas
+     * saturation.  With hysteresis, the imbibition end points and the
+     * hysteresis parameters derived from the drainage end points keep their
+     * initial values.
      */
-    std::pair<Scalar, bool>
+    SwatinitResult
     applySwatinit(unsigned elemIdx,
                   Scalar pcow,
                   Scalar Sw);
@@ -179,6 +203,14 @@ public:
     /// \param[in] maxPc Scaled maximum capillary pressure.  Typically the
     ///   PPCW restart file array's entry for the corresponding cell.
     void applyRestartSwatInit(const unsigned elemIdx, const Scalar maxPc);
+
+    /// Whether PPCWMAX item 2 = YES moved the end points of a cell but kept
+    /// its maximum gas saturation, as 1 - SWATINIT is at or below the
+    /// critical gas saturation.
+    ///
+    /// \param[in] elemIdx Active cell index
+    bool swatinitKeptSgu(const std::size_t elemIdx) const
+    { return this->keptSgu_[elemIdx]; }
 
     /// Maximum capillary pressure of the curve scaled by SWATINIT, i.e.,
     /// the value reported as PPCW.  This is the gas/water curve in
@@ -515,6 +547,13 @@ private:
 
     void readGlobalThreePhaseOptions_(const Runspec& runspec);
 
+    void readSwcrFromDeck_(const EclipseState& eclState,
+                           std::size_t numCompressedElems,
+                           const std::function<unsigned(unsigned)>& lookupIdxOnLevelZeroAssigner);
+
+    void updateConnateWater_(MaterialLawParams& materialParams,
+                             const EclEpsScalingPointsInfo<Scalar>& info);
+
     // Snapshot of one set of material law parameters: the cell parameters,
     // or one direction of the directional ones.
     void captureHysteresisState_(
@@ -602,6 +641,11 @@ private:
     bool enablePpcwmax_{false};
     std::vector<Scalar> maxAllowPc_;
     std::vector<bool> modifySwl_;
+    // Per cell: SWCR given in the deck.  Empty unless PPCWMAX item 2 = YES
+    // is used with SWCR.
+    std::vector<bool> swcrFromDeck_;
+    // Per cell: SGU kept by PPCWMAX item 2 = YES.
+    std::vector<bool> keptSgu_;
 
     bool swatinitScaleUpAtConnate_{false};
 

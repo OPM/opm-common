@@ -43,10 +43,14 @@
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 
 #include <array>
 #include <cstddef>
+#include <stdexcept>
 #include <string>
+#include <utility>
+#include <vector>
 
 // values of strings taken from the SPE1 test case1 of opm-data
 static constexpr const char* fam1DeckString =
@@ -1079,7 +1083,8 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitMaxPcAndRestart, Scalar, Types)
             const Scalar maxPcUnscaled = scaled.swatinitMaxPc(elemIdx);
             BOOST_CHECK_CLOSE(maxPcUnscaled, 4 * bar, 1.0e-3);
 
-            const auto [sw, newSwatInit] = scaled.applySwatinit(elemIdx, pcTarget, swatinit);
+            const auto [sw, newSwatInit, modifiedSwl] =
+                scaled.applySwatinit(elemIdx, pcTarget, swatinit);
             BOOST_CHECK(!newSwatInit);
             BOOST_CHECK_CLOSE(sw, swatinit, 1.0e-3);
 
@@ -1162,7 +1167,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnate, Scalar, Types)
 
     // Default: SWATINIT at or below connate does not scale the curve up.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(0, 2*maxPc, 0.1);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(0, 2*maxPc, 0.1);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(0).maxPcow, maxPc, tol);
@@ -1170,7 +1175,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnate, Scalar, Types)
 
     // Scaling down at connate saturation is still applied.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(1, 0.5*maxPc, 0.1);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(1, 0.5*maxPc, 0.1);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(1).maxPcow, 0.5*maxPc, tol);
@@ -1178,7 +1183,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnate, Scalar, Types)
 
     // Above connate saturation the curve is still scaled up.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(2, 2*pcAtSw03, 0.3);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(2, 2*pcAtSw03, 0.3);
         BOOST_CHECK_CLOSE(sw, Scalar{0.3}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(2).maxPcow, 2*maxPc, tol);
@@ -1193,7 +1198,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnate, Scalar, Types)
     // Scale-up enabled: SWATINIT at or below connate scales the curve up to
     // honour the requested capillary pressure.
     {
-        const auto [sw, newSwatInit] = scaleUpManager.applySwatinit(0, 2*maxPc, 0.1);
+        const auto [sw, newSwatInit, modifiedSwl] = scaleUpManager.applySwatinit(0, 2*maxPc, 0.1);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(scaleUpManager.oilWaterScaledEpsInfoDrainage(0).maxPcow, 2*maxPc, tol);
@@ -1258,7 +1263,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnateGasWater, Scalar, Types)
 
     // Default: SWATINIT at or below connate does not scale the curve up.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(0, 2*maxPc, 0.1);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(0, 2*maxPc, 0.1);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(0).maxPcgo, maxPc, tol);
@@ -1266,7 +1271,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnateGasWater, Scalar, Types)
 
     // Scaling down at connate saturation is still applied.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(1, 0.5*maxPc, 0.1);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(1, 0.5*maxPc, 0.1);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(1).maxPcgo, 0.5*maxPc, tol);
@@ -1274,7 +1279,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnateGasWater, Scalar, Types)
 
     // Above connate saturation the curve is still scaled up.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(2, 2*pcAtSw03, 0.3);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(2, 2*pcAtSw03, 0.3);
         BOOST_CHECK_CLOSE(sw, Scalar{0.3}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(2).maxPcgo, 2*maxPc, tol);
@@ -1284,7 +1289,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnateGasWater, Scalar, Types)
     // the maximum gas saturation of SGWFN, is treated as connate despite
     // roundoff, so the curve is not scaled up.
     {
-        const auto [sw, newSwatInit] = manager.applySwatinit(3, 2*maxPc, 0.2);
+        const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(3, 2*maxPc, 0.2);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(3).maxPcgo, maxPc, tol);
@@ -1298,7 +1303,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitScaleUpAtConnateGasWater, Scalar, Types)
     // Scale-up enabled: SWATINIT at or below connate scales the curve up to
     // honour the requested capillary pressure.
     {
-        const auto [sw, newSwatInit] = scaleUpManager.applySwatinit(0, 2*maxPc, 0.1);
+        const auto [sw, newSwatInit, modifiedSwl] = scaleUpManager.applySwatinit(0, 2*maxPc, 0.1);
         BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
         BOOST_CHECK(!newSwatInit);
         BOOST_CHECK_CLOSE(scaleUpManager.oilWaterScaledEpsInfoDrainage(0).maxPcgo, 2*maxPc, tol);
@@ -1377,20 +1382,297 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitAtConnatePpcwmax, Scalar, Types)
             // PPCWMAX without modifying the connate saturation: maximum
             // capillary pressure limited, saturation to be recalculated.
             {
-                const auto [sw, newSwatInit] = manager.applySwatinit(0, 2*maxPc, 0.1);
+                const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(0, 2*maxPc, 0.1);
                 BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
                 BOOST_CHECK(newSwatInit);
+                BOOST_CHECK(!modifiedSwl);
                 BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(0).maxPcow, ppcwmax, tol);
             }
 
             // PPCWMAX modifying the connate saturation: maximum capillary
             // pressure unscaled, saturation to be recalculated.
             {
-                const auto [sw, newSwatInit] = manager.applySwatinit(1, 2*maxPc, 0.1);
+                const auto [sw, newSwatInit, modifiedSwl] = manager.applySwatinit(1, 2*maxPc, 0.1);
                 BOOST_CHECK_CLOSE(sw, Scalar{0.2}, tol);
                 BOOST_CHECK(newSwatInit);
+                BOOST_CHECK(modifiedSwl); // Reported though Swl is unchanged
                 BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(1).maxPcow, maxPc, tol);
                 BOOST_CHECK_CLOSE(manager.oilWaterScaledEpsInfoDrainage(1).Swl, Scalar{0.2}, tol);
+            }
+        }
+    }
+}
+
+namespace {
+
+// PPCWMAX item 2 = YES in a three-phase run.  The tables have SWL 0.01, SWCR
+// 0.20 and SGU 0.99.  Cells 1-6 exceed the limit with SWATINIT 0.15 or 0.24,
+// an input SWCR of 0.18 in cells 3-4 and an input SGU of 0.80 and 0.95 in
+// cells 5-6.  Cell 7 uses item 2 = NO and cell 8 stays below the limit.
+// Cell 9 exceeds it with SWATINIT 0.92, which leaves less gas than SGCR.
+// The directional variant selects the cell's own tables in KRNUMX/Y/Z.
+std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
+                                         const bool directional = false)
+{
+    const std::string swfn =
+        "0.01  0.00  4.00\n"
+        "0.20  0.00  2.00\n"
+        "0.40  0.01  1.00\n"
+        "0.60  0.20  0.40\n"
+        "0.80  0.80  0.10\n"
+        "1.00  1.00  0.00 /\n";
+    const std::string sgfn =
+        "0.00  0.00  0.00\n"
+        "0.10  0.00  0.00\n"
+        "0.20  0.05  0.00\n"
+        "0.40  0.10  0.00\n"
+        "0.60  0.40  0.00\n"
+        "0.80  0.60  0.00\n"
+        "0.99  0.70  0.00 /\n";
+    const std::string sof3 =
+        "0.00  0.00  0.00\n"
+        "0.10  0.00  0.00\n"
+        "0.20  0.05  0.05\n"
+        "0.40  0.10  0.10\n"
+        "0.60  0.40  0.40\n"
+        "0.80  0.60  0.60\n"
+        "0.99  0.70  0.70 /\n";
+    const std::string satnum = "   6*1 2 2*1 /\n";
+
+    return std::string {
+        "RUNSPEC\n"
+        "DIMENS\n"
+        "   1 1 9 /\n"
+        "TABDIMS\n"
+        "   2 /\n"
+        "OIL\n"
+        "GAS\n"
+        "WATER\n"
+        "METRIC\n"
+        "ENDSCALE\n"
+        "/\n"
+    }
+    + (directional ? "SATOPTS\n   DIRECT /\n" : "")
+    + "GRID\n"
+      "DX\n"
+      "   9*100 /\n"
+      "DY\n"
+      "   9*100 /\n"
+      "DZ\n"
+      "   9*10 /\n"
+      "BOX\n"
+      "   1 1 1 1 1 1 /\n"
+      "TOPS\n"
+      "   2000 /\n"
+      "ENDBOX\n"
+      "PORO\n"
+      "   9*0.2 /\n"
+      "PROPS\n"
+    + krModel
+    + "SWFN\n" + swfn + swfn
+    + "SGFN\n" + sgfn + sgfn
+    + "SOF3\n" + sof3 + sof3
+    + "PPCWMAX\n"
+      "   4.9 YES /\n"
+      "   4.9 NO /\n"
+      "EQUALS\n"
+      "   SWCR  0.18  1 1  1 1  3 4 /\n"
+      "   SGU   0.80  1 1  1 1  5 5 /\n"
+      "   SGU   0.95  1 1  1 1  6 6 /\n"
+      "/\n"
+      "SWATINIT\n"
+      "   0.15 0.24 0.15 0.24 0.15 0.15 0.15 0.24 0.92 /\n"
+      "REGIONS\n"
+      "SATNUM\n" + satnum
+    + (directional ? "KRNUMX\n" + satnum + "KRNUMY\n" + satnum + "KRNUMZ\n" + satnum : "");
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
+{
+    using F = Fixture<Scalar>;
+    using Approach = Opm::EclMultiplexerApproach;
+
+    const Scalar bar = 1.0e5;
+    const Scalar tol = 1.0e-3; // percent
+
+    // Per cell: SWATINIT and Po - Pw (bar), then the expected outcome:
+    // whether item 2 = YES applied, SWL, SWCR, SGU, the maximum capillary
+    // pressure (bar) and krg at Sg = 0.5.  The latter is the table's krg at
+    // Sg = 0.10 + 0.40 * (0.99 - 0.10) / (SGU - 0.10).
+    struct Cell
+    {
+        Scalar swatinit, pc;
+        bool modified;
+        Scalar swl, swcr, sgu, maxPc, krg;
+    };
+    const std::array<Cell, 8> cells {{
+        { 0.15, 5.0, true,  0.15, 0.15, 0.85, 4.0,       0.362     },
+        { 0.24, 5.0, true,  0.24, 0.24, 0.76, 4.0,       0.4393939 },
+        { 0.15, 5.0, true,  0.15, 0.18, 0.85, 4.0,       0.362     },
+        { 0.24, 5.0, true,  0.24, 0.24, 0.76, 4.0,       0.4393939 },
+        { 0.15, 5.0, true,  0.15, 0.15, 0.80, 4.0,       0.4085714 },
+        { 0.15, 5.0, true,  0.15, 0.15, 0.85, 4.0,       0.362     },
+        { 0.15, 5.0, false, 0.01, 0.20, 0.99, 4.9,       0.25      },
+        { 0.24, 2.0, false, 0.01, 0.20, 0.99, 4.0/0.9,   0.25      },
+    }};
+
+    for (const std::string krModel : {"", "STONE1\n", "STONE2\n"}) {
+        BOOST_TEST_CONTEXT("Three-phase model keyword: " << krModel) {
+            const Opm::EclipseState eclState(
+                Opm::Parser{}.parseString(swatinitPpcwmaxEndPointsDeck(krModel)));
+            const std::size_t n = eclState.getInputGrid().getCartesianSize();
+
+            typename F::MaterialLawManager manager;
+            manager.initFromState(eclState);
+            manager.initParamsForElements(eclState, n, doOldLookup, doNothing);
+
+            const auto kr = [&manager](const unsigned elemIdx, const Scalar sw, const Scalar sg)
+            {
+                typename F::FluidState fs;
+                fs.setSaturation(F::waterPhaseIdx, sw);
+                fs.setSaturation(F::oilPhaseIdx, 1 - sw - sg);
+                fs.setSaturation(F::gasPhaseIdx, sg);
+
+                std::array<Scalar, F::numPhases> values{};
+                const auto& params = manager.materialLawParams(elemIdx);
+                F::MaterialLaw::relativePermeabilities(values, params, fs);
+                return values;
+            };
+
+            const auto threePhaseSwl = [&manager](const unsigned elemIdx) -> Scalar
+            {
+                auto& params = manager.materialLawParams(elemIdx);
+                switch (params.approach()) {
+                case Approach::Stone1:
+                    return params.template getRealParams<Approach::Stone1>().Swl();
+                case Approach::Stone2:
+                    return params.template getRealParams<Approach::Stone2>().Swl();
+                case Approach::Default:
+                    return params.template getRealParams<Approach::Default>().Swl();
+                default:
+                    throw std::logic_error("Not a three-phase law");
+                }
+            };
+
+            for (unsigned elemIdx = 0; elemIdx < cells.size(); ++elemIdx) {
+                BOOST_TEST_CONTEXT("Cell " << elemIdx + 1) {
+                    const auto& cell = cells[elemIdx];
+                    const auto [sw, newSwatInit, modifiedSwl] =
+                        manager.applySwatinit(elemIdx, cell.pc*bar, cell.swatinit);
+                    BOOST_CHECK_CLOSE(sw, cell.swatinit, tol);
+                    BOOST_CHECK_EQUAL(modifiedSwl, cell.modified);
+                    BOOST_CHECK(!manager.swatinitKeptSgu(elemIdx));
+
+                    const auto& info = manager.oilWaterScaledEpsInfoDrainage(elemIdx);
+                    BOOST_CHECK_CLOSE(info.Swl, cell.swl, tol);
+                    BOOST_CHECK_CLOSE(info.Swcr, cell.swcr, tol);
+                    BOOST_CHECK_CLOSE(info.Sgu, cell.sgu, tol);
+                    BOOST_CHECK_CLOSE(info.maxPcow, cell.maxPc*bar, tol);
+                    BOOST_CHECK_CLOSE(threePhaseSwl(elemIdx), cell.swl, tol);
+
+                    // Water is mobile above SWCR only, and gas is scaled
+                    // between SGCR and SGU at the cell's connate water.
+                    BOOST_CHECK_SMALL(kr(elemIdx, cell.swcr, 0)[F::waterPhaseIdx], Scalar{1.0e-6});
+                    BOOST_CHECK_GT(kr(elemIdx, cell.swcr + Scalar{0.02}, 0)[F::waterPhaseIdx], 0);
+                    BOOST_CHECK_CLOSE(kr(elemIdx, cell.swl, 0.5)[F::gasPhaseIdx], cell.krg, tol);
+                }
+            }
+
+            BOOST_TEST_CONTEXT("Cell 9") {
+                // Pc(0.92) = 0.04 bar, so honouring 0.1 bar would need a
+                // maximum of 10 bar.  SGU stays at 0.99, as 1 - SWATINIT is
+                // below SGCR, and the gas stays immobile up to 1 - SWATINIT.
+                constexpr unsigned elemIdx = 8;
+                const Scalar swatinit = 0.92;
+                const auto [sw, newSwatInit, modifiedSwl] =
+                    manager.applySwatinit(elemIdx, Scalar{0.1}*bar, swatinit);
+                BOOST_CHECK_CLOSE(sw, swatinit, tol);
+                BOOST_CHECK(newSwatInit);
+                BOOST_CHECK(modifiedSwl);
+                BOOST_CHECK(manager.swatinitKeptSgu(elemIdx));
+
+                const auto& info = manager.oilWaterScaledEpsInfoDrainage(elemIdx);
+                BOOST_CHECK_CLOSE(info.Swl, swatinit, tol);
+                BOOST_CHECK_CLOSE(info.Swcr, swatinit, tol);
+                BOOST_CHECK_CLOSE(info.Sgu, Scalar{0.99}, tol);
+                BOOST_CHECK_CLOSE(threePhaseSwl(elemIdx), swatinit, tol);
+                for (const Scalar sg : {Scalar{0}, Scalar{0.04}, 1 - swatinit}) {
+                    BOOST_CHECK_SMALL(kr(elemIdx, swatinit, sg)[F::gasPhaseIdx], Scalar{1.0e-6});
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxDirectionalEndPoints, Scalar, Types)
+{
+    using F = Fixture<Scalar>;
+    using Dir = Opm::FaceDir::DirEnum;
+
+    const Scalar bar = 1.0e5;
+    const Scalar tol = 1.0e-3; // percent
+
+    // Water saturations around the moved critical saturations, and gas
+    // saturations across the range scaled by the moved SGU.
+    std::vector<std::pair<Scalar, Scalar>> saturations;
+    for (const Scalar sw : {0.17, 0.22, 0.26, 0.5, 0.95}) {
+        for (const Scalar sg : {0.0, 0.04, 0.3, 0.6}) {
+            if (sw + sg <= 1) {
+                saturations.emplace_back(sw, sg);
+            }
+        }
+    }
+
+    for (const std::string krModel : {"", "STONE1\n", "STONE2\n"}) {
+        BOOST_TEST_CONTEXT("Three-phase model keyword: " << krModel) {
+            const Opm::EclipseState eclState(Opm::Parser{}.parseString(
+                swatinitPpcwmaxEndPointsDeck(krModel, /*directional=*/true)));
+            const std::size_t n = eclState.getInputGrid().getCartesianSize();
+            const auto& swatinit = eclState.fieldProps().get_double("SWATINIT");
+
+            typename F::MaterialLawManager manager;
+            manager.initFromState(eclState);
+            manager.initParamsForElements(eclState, n, doOldLookup, doNothing);
+            BOOST_REQUIRE(manager.hasDirectionalRelperms());
+
+            const auto kr = [](const auto& params, const Scalar sw, const Scalar sg)
+            {
+                typename F::FluidState fs;
+                fs.setSaturation(F::waterPhaseIdx, sw);
+                fs.setSaturation(F::oilPhaseIdx, 1 - sw - sg);
+                fs.setSaturation(F::gasPhaseIdx, sg);
+
+                std::array<Scalar, F::numPhases> values{};
+                F::MaterialLaw::relativePermeabilities(values, params, fs);
+                return values;
+            };
+
+            for (unsigned elemIdx = 0; elemIdx < n; ++elemIdx) {
+                BOOST_TEST_CONTEXT("Cell " << elemIdx + 1) {
+                    // Item 2 = YES applies in all cells but cell 7.
+                    const auto swat = static_cast<Scalar>(swatinit[elemIdx]);
+                    const auto result = manager.applySwatinit(elemIdx, Scalar{5.0}*bar, swat);
+                    BOOST_CHECK_EQUAL(result.modifiedSwl, elemIdx != 6);
+
+                    // Each direction uses the cell's tables, so it must see the
+                    // moved end points too.
+                    const auto& params = manager.materialLawParams(elemIdx);
+                    for (const Dir dir : {Dir::XPlus, Dir::YPlus, Dir::ZPlus}) {
+                        const auto& dirParams = manager.materialLawParams(elemIdx, dir);
+                        for (const auto& [sw, sg] : saturations) {
+                            BOOST_TEST_CONTEXT(Opm::FaceDir::toString(dir)
+                                               << ", Sw " << sw << ", Sg " << sg) {
+                                const auto expected = kr(params, sw, sg);
+                                const auto actual = kr(dirParams, sw, sg);
+                                for (std::size_t p = 0; p < actual.size(); ++p) {
+                                    BOOST_CHECK_CLOSE(actual[p], expected[p], tol);
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

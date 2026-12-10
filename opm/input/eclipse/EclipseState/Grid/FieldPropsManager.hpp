@@ -214,6 +214,12 @@ public:
     virtual bool has_int(const std::string& keyword) const { return this->has<int>(keyword); }
     virtual bool has_double(const std::string& keyword) const { return this->has<double>(keyword); }
 
+    /// Per-cell flags: true where the double property was not set in the
+    /// input.  Virtual, unlike defaulted<T>(), so that distributed properties
+    /// can answer for their own cells.
+    virtual std::vector<bool> defaulted_double(const std::string& keyword) const
+    { return this->defaulted<double>(keyword); }
+
     bool depth_edited() const;
 
     /*
