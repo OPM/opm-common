@@ -131,6 +131,7 @@ initParamsForElements(const EclipseState& eclState, std::size_t numCompressedEle
     params_ = std::move(initParams.params_);
     readSwcrFromDeck_(eclState, numCompressedElems, lookupIdxOnLevelZeroAssigner);
     keptSgu_.assign(numCompressedElems, false);
+    movedEndPoints_.assign(numCompressedElems, false);
 }
 
 template<class TraitsT>
@@ -255,15 +256,7 @@ applySwatinit(unsigned elemIdx,
         maxPc = newMaxPcow;
 
     if (modifiedSwl) {
-        // The directional relative permeabilities share the cell's end
-        // points.
-        updateConnateWater_(params_.materialLawParams[elemIdx], elemScaledEpsInfo);
-        if (params_.dirMaterialLawParams) {
-            for (const int dir : {0, 1, 2}) {
-                updateConnateWater_(params_.dirMaterialLawParams->getArray(dir)[elemIdx],
-                                    elemScaledEpsInfo);
-            }
-        }
+        applyMovedEndPoints_(elemIdx);
     }
     else if (gasWater) {
         gasWaterScaledEpsPointsDrainage(elemIdx).init(elemScaledEpsInfo,
@@ -306,6 +299,22 @@ applyRestartSwatInit(const unsigned elemIdx,
                   this->oilWaterConfig_,
                   EclTwoPhaseSystemType::OilWater);
     }
+}
+
+template<class TraitsT>
+void
+Manager<TraitsT>::
+applyRestartMovedEndPoints(const unsigned elemIdx,
+                           const Scalar   swl,
+                           const Scalar   swcr,
+                           const Scalar   sgu)
+{
+    auto& elemScaledEpsInfo = this->params_.oilWaterScaledEpsInfoDrainage[elemIdx];
+    elemScaledEpsInfo.Swl = swl;
+    elemScaledEpsInfo.Swcr = swcr;
+    elemScaledEpsInfo.Sgu = sgu;
+
+    this->applyMovedEndPoints_(elemIdx);
 }
 
 namespace
@@ -623,6 +632,22 @@ updateConnateWater_(MaterialLawParams& materialParams,
     default:
         break;
     }
+}
+
+template<class TraitsT>
+void
+Manager<TraitsT>::
+applyMovedEndPoints_(const unsigned elemIdx)
+{
+    // The directional relative permeabilities share the cell's end points.
+    const auto& info = params_.oilWaterScaledEpsInfoDrainage[elemIdx];
+    updateConnateWater_(params_.materialLawParams[elemIdx], info);
+    if (params_.dirMaterialLawParams) {
+        for (const int dir : {0, 1, 2}) {
+            updateConnateWater_(params_.dirMaterialLawParams->getArray(dir)[elemIdx], info);
+        }
+    }
+    movedEndPoints_[elemIdx] = true;
 }
 
 template<class TraitsT>

@@ -1677,3 +1677,94 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxDirectionalEndPoints, Scalar, Types
         }
     }
 }
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxRestartEndPoints, Scalar, Types)
+{
+    using F = Fixture<Scalar>;
+    using Dir = Opm::FaceDir::DirEnum;
+
+    const Scalar bar = 1.0e5;
+    const Scalar tol = 1.0e-3; // percent
+
+    // Po - Pw per cell (bar).  Item 2 = YES applies in cells 1-6 and 9, and
+    // keeps SGU in cell 9 only.
+    const std::array<Scalar, 9> pcow {5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 5.0, 2.0, 0.1};
+
+    std::vector<std::pair<Scalar, Scalar>> saturations;
+    for (const Scalar sw : {0.17, 0.22, 0.26, 0.5, 0.95}) {
+        for (const Scalar sg : {0.0, 0.04, 0.3, 0.6}) {
+            if (sw + sg <= 1) {
+                saturations.emplace_back(sw, sg);
+            }
+        }
+    }
+
+    const auto checkSame = [&saturations, tol](const auto& actual, const auto& expected)
+    {
+        for (const auto& [sw, sg] : saturations) {
+            BOOST_TEST_CONTEXT("Sw " << sw << ", Sg " << sg) {
+                typename F::FluidState fs;
+                fs.setSaturation(F::waterPhaseIdx, sw);
+                fs.setSaturation(F::oilPhaseIdx, 1 - sw - sg);
+                fs.setSaturation(F::gasPhaseIdx, sg);
+
+                std::array<Scalar, F::numPhases> kr{}, krExpected{}, pc{}, pcExpected{};
+                F::MaterialLaw::relativePermeabilities(kr, actual, fs);
+                F::MaterialLaw::relativePermeabilities(krExpected, expected, fs);
+                F::MaterialLaw::capillaryPressures(pc, actual, fs);
+                F::MaterialLaw::capillaryPressures(pcExpected, expected, fs);
+                for (std::size_t p = 0; p < kr.size(); ++p) {
+                    BOOST_CHECK_CLOSE(kr[p], krExpected[p], tol);
+                    BOOST_CHECK_CLOSE(pc[p], pcExpected[p], tol);
+                }
+            }
+        }
+    };
+
+    for (const std::string krModel : {"", "STONE1\n", "STONE2\n"}) {
+        BOOST_TEST_CONTEXT("Three-phase model keyword: " << krModel) {
+            const Opm::EclipseState eclState(Opm::Parser{}.parseString(
+                swatinitPpcwmaxEndPointsDeck(krModel, /*directional=*/true)));
+            const std::size_t n = eclState.getInputGrid().getCartesianSize();
+            const auto& swatinit = eclState.fieldProps().get_double("SWATINIT");
+
+            // An initial run, and a run restarted from its PPCW, SWL, SWCR
+            // and SGU.
+            typename F::MaterialLawManager initial;
+            typename F::MaterialLawManager restarted;
+            for (auto* manager : {&initial, &restarted}) {
+                manager->initFromState(eclState);
+                manager->initParamsForElements(eclState, n, doOldLookup, doNothing);
+            }
+
+            for (unsigned elemIdx = 0; elemIdx < n; ++elemIdx) {
+                initial.applySwatinit(elemIdx, pcow[elemIdx]*bar,
+                                      static_cast<Scalar>(swatinit[elemIdx]));
+
+                restarted.applyRestartSwatInit(elemIdx, initial.swatinitMaxPc(elemIdx));
+                if (initial.swatinitMovedEndPoints(elemIdx)) {
+                    const auto& info = initial.oilWaterScaledEpsInfoDrainage(elemIdx);
+                    restarted.applyRestartMovedEndPoints(elemIdx, info.Swl, info.Swcr, info.Sgu);
+                }
+            }
+
+            for (unsigned elemIdx = 0; elemIdx < n; ++elemIdx) {
+                BOOST_TEST_CONTEXT("Cell " << elemIdx + 1) {
+                    const bool moved = (elemIdx < 6) || (elemIdx == 8);
+                    BOOST_CHECK_EQUAL(initial.swatinitMovedEndPoints(elemIdx), moved);
+                    BOOST_CHECK_EQUAL(restarted.swatinitMovedEndPoints(elemIdx), moved);
+                    BOOST_CHECK_EQUAL(initial.swatinitKeptSgu(elemIdx), elemIdx == 8);
+
+                    checkSame(restarted.materialLawParams(elemIdx),
+                              initial.materialLawParams(elemIdx));
+                    for (const Dir dir : {Dir::XPlus, Dir::YPlus, Dir::ZPlus}) {
+                        BOOST_TEST_CONTEXT(Opm::FaceDir::toString(dir)) {
+                            checkSame(restarted.materialLawParams(elemIdx, dir),
+                                      initial.materialLawParams(elemIdx, dir));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
