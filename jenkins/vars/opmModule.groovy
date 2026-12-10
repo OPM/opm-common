@@ -188,7 +188,7 @@ exit 1
   } catch (err) {
     failed = true
     if (opts.statusContexts)
-      githubNotify context: context, status: 'FAILURE', description: 'Build failed'
+      githubNotify context: context, status: 'FAILURE', description: withMergeBehind('Build failed')
     throw err
   } finally {
     // Ensure the test report is collected even if a downstream fails to build.
@@ -198,11 +198,16 @@ exit 1
     if (opts.statusContexts && !failed) {
       if (results.failCount > 0)
         githubNotify context: context, status: 'FAILURE',
-                     description: "${results.failCount} of ${results.totalCount} tests failed"
+                     description: withMergeBehind("${results.failCount} of ${results.totalCount} tests failed")
       else
         githubNotify context: context, status: 'SUCCESS',
                      description: "${results.totalCount} tests passed"
     }
+    String behind = mergeBehind()
+    if (behind && (failed || results.failCount > 0))
+      echo "Warning: the pull request merge is behind its target branch for ${behind}, which may have " +
+           "caused the failure; see the warning at the start of build-${name}.log. Push to the pull " +
+           'request branch, or close and reopen it, to have GitHub update the merge.'
 
     recordWarnings(name, opts.nvccParser)
 
@@ -281,6 +286,24 @@ git fetch --depth 1 origin "$OPM_REVISION"
 git checkout -q FETCH_HEAD
 git log -1 --oneline'''
   }
+}
+
+
+// The modules whose pull request is merged into an older head of its target
+// branch, as noted by build-opm-module.sh
+String mergeBehind() {
+  return fileExists('merge-behind.txt') ? readFile('merge-behind.txt').trim().tokenize('\n').join(', ') : ''
+}
+
+
+// A failure description which notes a merge behind its target branch,
+// within the 140 characters GitHub accepts
+String withMergeBehind(String description) {
+  String behind = mergeBehind()
+  if (!behind)
+    return description
+  String full = "${description}; merge behind for ${behind}: push or reopen the PR"
+  return full.length() <= 140 ? full : full.take(137) + '...'
 }
 
 
