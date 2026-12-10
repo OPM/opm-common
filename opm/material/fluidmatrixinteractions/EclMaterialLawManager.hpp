@@ -204,6 +204,14 @@ public:
     ///   PPCW restart file array's entry for the corresponding cell.
     void applyRestartSwatInit(const unsigned elemIdx, const Scalar maxPc);
 
+    /// Whether PPCWMAX item 2 = YES moved the end points of a cell but kept
+    /// its maximum gas saturation, as 1 - SWATINIT is at or below the
+    /// critical gas saturation.
+    ///
+    /// \param[in] elemIdx Active cell index
+    bool swatinitKeptSgu(const std::size_t elemIdx) const
+    { return this->keptSgu_[elemIdx]; }
+
     /// Maximum capillary pressure of the curve scaled by SWATINIT, i.e.,
     /// the value reported as PPCW.  This is the gas/water curve in
     /// two-phase gas/water runs and the oil/water curve otherwise.
@@ -636,6 +644,8 @@ private:
     // Per cell: SWCR given in the deck.  Empty unless PPCWMAX item 2 = YES
     // is used with SWCR.
     std::vector<bool> swcrFromDeck_;
+    // Per cell: SGU kept by PPCWMAX item 2 = YES.
+    std::vector<bool> keptSgu_;
 
     bool swatinitScaleUpAtConnate_{false};
 

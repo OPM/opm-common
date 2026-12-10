@@ -130,6 +130,7 @@ initParamsForElements(const EclipseState& eclState, std::size_t numCompressedEle
     initParams.run(fieldPropIntOnLeafAssigner, lookupIdxOnLevelZeroAssigner);
     params_ = std::move(initParams.params_);
     readSwcrFromDeck_(eclState, numCompressedElems, lookupIdxOnLevelZeroAssigner);
+    keptSgu_.assign(numCompressedElems, false);
 }
 
 template<class TraitsT>
@@ -241,9 +242,11 @@ applySwatinit(unsigned elemIdx,
             elemScaledEpsInfo.Swcr = swcrFromDeck ? std::max(elemScaledEpsInfo.Swcr, Sw) : Sw;
             // Gas is immobile anyway where 1 - Sw <= SGCR, and capping SGU
             // there would empty or reverse the gas relperm interval.
-            if (1 - Sw > elemScaledEpsInfo.Sgcr) {
+            const bool capSgu = 1 - Sw > elemScaledEpsInfo.Sgcr;
+            if (capSgu) {
                 elemScaledEpsInfo.Sgu = std::min(elemScaledEpsInfo.Sgu, 1 - Sw);
             }
+            keptSgu_[elemIdx] = !capSgu;
             modifiedSwl = true;
         }
     }

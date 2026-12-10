@@ -1563,6 +1563,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                         manager.applySwatinit(elemIdx, cell.pc*bar, cell.swatinit);
                     BOOST_CHECK_CLOSE(sw, cell.swatinit, tol);
                     BOOST_CHECK_EQUAL(modifiedSwl, cell.modified);
+                    BOOST_CHECK(!manager.swatinitKeptSgu(elemIdx));
 
                     const auto& info = manager.oilWaterScaledEpsInfoDrainage(elemIdx);
                     BOOST_CHECK_CLOSE(info.Swl, cell.swl, tol);
@@ -1590,6 +1591,7 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                 BOOST_CHECK_CLOSE(sw, swatinit, tol);
                 BOOST_CHECK(newSwatInit);
                 BOOST_CHECK(modifiedSwl);
+                BOOST_CHECK(manager.swatinitKeptSgu(elemIdx));
 
                 const auto& info = manager.oilWaterScaledEpsInfoDrainage(elemIdx);
                 BOOST_CHECK_CLOSE(info.Swl, swatinit, tol);
