@@ -2267,6 +2267,42 @@ BOOST_AUTO_TEST_CASE(RawTableEndPoints_Family_II_TolCrit_Large) {
     }
 }
 
+// SOGCR must be exactly zero when Krog vanishes at Sg = 1 - Swl, even if
+// (1 - Sg) - Swl does not evaluate to zero in floating-point arithmetic.
+BOOST_AUTO_TEST_CASE(RawTableEndPoints_Family_I_SOGCR_Zero_Roundoff) {
+    const auto es = ::Opm::EclipseState {
+        ::Opm::Parser{}.parseString(satfunc_model_setup() + R"(
+SWOF
+0.078  0.0  0.236886  15.70
+0.745  0.1  0.0        0.07
+1.0    1.0  0.0        0.03
+/
+
+SGOF
+0.0     0.0     0.236886  0.0
+0.2549  0.0     0.236885  0.0
+0.9149  0.9927  0.0000004 0.0
+0.922   1.0     0.0       0.0
+/
+)" + end())
+    };
+
+    const auto& tm = es.getTableManager();
+    const auto& ph = es.runspec().phases();
+
+    for (const auto tolcrit : { 0.0, 1.0e-12, 1.0e-7 }) {
+        const auto rtep = satfunc::getRawTableEndpoints(tm, ph, tolcrit);
+
+        BOOST_CHECK_EQUAL(rtep.connate.water[0], 0.078);
+        BOOST_CHECK_EQUAL(rtep.maximum.gas[0], 0.922);
+        BOOST_CHECK_EQUAL(rtep.critical.oil_in_gas[0], 0.0);
+    }
+
+    // Krog(Sg = 0.9149) = 4.0e-7 <= TOLCRIT => SOGCR = 1 - 0.9149 - 0.078
+    const auto rtep = satfunc::getRawTableEndpoints(tm, ph, 1.0e-6);
+    BOOST_CHECK_CLOSE(rtep.critical.oil_in_gas[0], 0.0071, 1.0e-8);
+}
+
 // =====================================================================
 
 BOOST_AUTO_TEST_CASE(RawFunctionValues_Family_I_Tolcrit_Zero) {
