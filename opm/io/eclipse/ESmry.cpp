@@ -446,10 +446,10 @@ ESmry::ESmry(const std::filesystem::path &filename, bool loadBaseRunData) :
         const std::vector<std::string> keywords = smspecList[specInd].get<std::string>("KEYWORDS");
         std::vector<std::string> wgnames;
 
-        if (smspecList.back().hasKey("WGNAMES"))
-            wgnames = smspecList.back().get<std::string>("WGNAMES");
+        if (smspecList[specInd].hasKey("WGNAMES"))
+            wgnames = smspecList[specInd].get<std::string>("WGNAMES");
         else
-            wgnames = smspecList.back().get<std::string>("NAMES");
+            wgnames = smspecList[specInd].get<std::string>("NAMES");
 
         const std::vector<int> nums = smspecList[specInd].get<int>("NUMS");
 

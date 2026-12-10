@@ -694,3 +694,91 @@ BOOST_AUTO_TEST_CASE(Test_all_available_w_restart) {
 
     BOOST_CHECK_EQUAL( smry3.all_steps_available(), false);
 }
+
+BOOST_AUTO_TEST_CASE(Test_restart_with_different_vectors) {
+
+    // The restart run has more vectors than the base run, in a different order.
+    // Each value is 10*TIME + id, where the id identifies the vector.
+
+    const std::vector<std::string> base_keywords = {"TIME", "YEARS", "FOPR", "WOPR", "WOPR", "WBHP"};
+    const std::vector<std::string> base_wgnames = {":+:+:+:+", ":+:+:+:+", ":+:+:+:+", "PROD1", "PROD2", "PROD1"};
+    const std::vector<std::string> base_units = {"DAYS", "YEARS", "SM3/DAY", "SM3/DAY", "SM3/DAY", "BARSA"};
+    const std::vector<float> base_ids = {0, 0, 1, 2, 3, 4};
+
+    const std::vector<std::string> rst_keywords = {"TIME", "YEARS", "WBHP", "WOPR", "FOPR", "WWIR", "WBHP", "WOPR"};
+    const std::vector<std::string> rst_wgnames = {":+:+:+:+", ":+:+:+:+", "PROD2", "PROD2", ":+:+:+:+", "INJ1", "PROD1", "PROD1"};
+    const std::vector<std::string> rst_units = {"DAYS", "YEARS", "BARSA", "SM3/DAY", "SM3/DAY", "SM3/DAY", "BARSA", "SM3/DAY"};
+    const std::vector<float> rst_ids = {0, 0, 5, 3, 1, 6, 4, 2};
+
+    const auto params = [](const std::vector<float>& ids, float time) {
+        std::vector<float> values;
+        for (std::size_t n = 0; n < ids.size(); n++)
+            values.push_back(n < 2 ? time : 10 * time + ids[n]);
+        return values;
+    };
+
+    const auto write_smspec = [](const std::string& fname, const std::string& restart_root, int restart_step,
+                                 const std::vector<std::string>& keywords, const std::vector<std::string>& wgnames,
+                                 const std::vector<std::string>& units) {
+        Opm::EclIO::EclOutput smspec(fname, false);
+        smspec.write<int>("INTEHEAD", {1, 100});
+        std::vector<std::string> restart(9, "");
+        restart[0] = restart_root;
+        smspec.write("RESTART", restart);
+        smspec.write<int>("DIMENS", {static_cast<int>(keywords.size()), 13, 22, 11, 0, restart_step});
+        smspec.write("KEYWORDS", keywords);
+        smspec.write("WGNAMES", wgnames);
+        smspec.write("NUMS", std::vector<int>(keywords.size(), 0));
+        smspec.write("UNITS", units);
+        smspec.write<int>("STARTDAT", {1, 11, 2018, 0, 0, 0});
+    };
+
+    WorkArea work;
+
+    write_smspec("BASE2.SMSPEC", "", 0, base_keywords, base_wgnames, base_units);
+    write_smspec("RST3.SMSPEC", "BASE2", 2, rst_keywords, rst_wgnames, rst_units);
+
+    {
+        Opm::EclIO::EclOutput unsmry("BASE2.UNSMRY", false);
+        unsmry.write<int>("SEQHDR", {1});
+        unsmry.write<int>("MINISTEP", {0});
+        unsmry.write<float>("PARAMS", params(base_ids, 1));
+        unsmry.write<int>("SEQHDR", {2});
+        unsmry.write<int>("MINISTEP", {1});
+        unsmry.write<float>("PARAMS", params(base_ids, 2));
+        unsmry.write<int>("SEQHDR", {3});
+        unsmry.write<int>("MINISTEP", {2});
+        unsmry.write<float>("PARAMS", params(base_ids, 3));
+    }
+
+    {
+        Opm::EclIO::EclOutput unsmry("RST3.UNSMRY", false);
+        unsmry.write<int>("SEQHDR", {3});
+        unsmry.write<int>("MINISTEP", {0});
+        unsmry.write<float>("PARAMS", params(rst_ids, 4));
+        unsmry.write<int>("SEQHDR", {4});
+        unsmry.write<int>("MINISTEP", {1});
+        unsmry.write<float>("PARAMS", params(rst_ids, 5));
+    }
+
+    Opm::EclIO::ESmry smry("RST3.SMSPEC", true);
+
+    const auto time = smry.get("TIME");
+    BOOST_REQUIRE(time.size() > 2);
+    BOOST_CHECK_EQUAL(time.front(), 1.0f);
+    BOOST_CHECK_EQUAL(time.back(), 5.0f);
+
+    const std::vector<std::pair<std::string, float>> common = {
+        {"FOPR", 1}, {"WOPR:PROD1", 2}, {"WOPR:PROD2", 3}, {"WBHP:PROD1", 4}};
+
+    for (const auto& [key, id] : common) {
+        const auto values = smry.get(key);
+        BOOST_REQUIRE_EQUAL(values.size(), time.size());
+        for (std::size_t n = 0; n < time.size(); n++)
+            BOOST_CHECK_CLOSE(values[n], 10 * time[n] + id, 1e-4);
+    }
+
+    // Vectors only in the restart run.
+    BOOST_CHECK_CLOSE(smry.get("WBHP:PROD2").back(), 10 * time.back() + 5, 1e-4);
+    BOOST_CHECK_CLOSE(smry.get("WWIR:INJ1").back(), 10 * time.back() + 6, 1e-4);
+}
