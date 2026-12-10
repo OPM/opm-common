@@ -9054,6 +9054,21 @@ BOOST_AUTO_TEST_CASE(SummaryState_withoutConnectionAndSegmentValues)
     BOOST_CHECK(!other.has("SOFR:OP_1:5"));
 }
 
+BOOST_AUTO_TEST_CASE(has_region_var_any_region)
+{
+    SummaryState st(TimeService::now(), 0.0);
+
+    BOOST_CHECK(! st.has_region_var("ROIP"));
+
+    st.update_region_var("FIPNUM", "ROIP", 3, 4000);
+
+    BOOST_CHECK(st.has_region_var("ROIP"));
+    BOOST_CHECK(! st.has_region_var("RGIP"));
+
+    // Region set specific spellings normalise to the base keyword.
+    BOOST_CHECK(st.has_region_var("ROIP_ABC"));
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Summary_State
 
 // ====================================================================
