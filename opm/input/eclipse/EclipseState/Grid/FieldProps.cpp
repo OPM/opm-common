@@ -1640,6 +1640,50 @@ void FieldProps::handle_double_keyword(const Section section,
     this->handle_double_keyword(section, kw_info, keyword, keyword.name(), box);
 }
 
+void FieldProps::handle_satfunc_keyword(const Fieldprops::keywords::keyword_info<double>& kw_info,
+                                        const DeckKeyword& keyword,
+                                        const Box& box)
+{
+    auto& field_data = this->init_get<double>(keyword.name(), kw_info);
+
+    // In a BOX, an end-point array may hold fewer values than the box has
+    // cells.  The missing trailing values are defaulted, as an explicit 1* is.
+    auto deck_data = keyword.getSIDoubleData();
+    auto deck_status = keyword.getValueStatus();
+    if (!box.isGlobal() && (deck_data.size() < box.size())) {
+        deck_data.resize(box.size());
+        deck_status.resize(box.size(), value::status::empty_default);
+    }
+
+    assign_deck(kw_info, keyword, field_data, deck_data, deck_status, box);
+
+    const auto num_defaulted = std::ranges::count_if(deck_status,
+        [](const value::status status) { return !value::has_value(status); });
+
+    if (num_defaulted == 0) {
+        return;
+    }
+
+    // A defaulted end-point takes its value from the saturation tables, also
+    // in a cell set by an earlier keyword.  End-point arrays hold one value
+    // per cell and have no global storage.
+    for (const auto& cell_index : box.index_list()) {
+        if (!value::has_value(deck_status[cell_index.data_index])) {
+            field_data.value_status[cell_index.active_index] = value::status::empty_default;
+        }
+    }
+
+    this->init_satfunc(keyword.name(), field_data);
+
+    const auto message =
+        fmt::format("{} in {}: {} of {} values defaulted, taken from the saturation tables.",
+                    keyword.name(),
+                    Fieldprops::CellSelection::fromBox(box, Fieldprops::CellSelection::BoxKind::Global).description(),
+                    num_defaulted, box.size());
+
+    OpmLog::warning(Log::fileMessage(keyword.location(), message));
+}
+
 template <typename T>
 void FieldProps::operate(const DeckKeyword&                keyword,
                          const DeckRecord&                 record,
@@ -2787,7 +2831,7 @@ void FieldProps::scanPROPSSection(const PROPSSection& props_section)
         const std::string& name = keyword.name();
         if (Fieldprops::keywords::PROPS::satfunc.count(name) == 1) {
             Fieldprops::keywords::keyword_info<double> sat_info{};
-            this->handle_double_keyword(Section::PROPS, sat_info, keyword, box);
+            this->handle_satfunc_keyword(sat_info, keyword, box);
             continue;
         }
 
