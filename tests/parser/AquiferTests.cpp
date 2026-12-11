@@ -818,9 +818,9 @@ AQUCT
 3    2040     1*    1000   .3    3.0e-5     1330     10     360.0   1   1* /
 /
 AQUANCON
-1     1   10     10    2    10  10   'I-'      0.88      1  /
+1     1   10      2   10    10  10   'I-'      0.88      1  /
 2     9   10     10    10    10  10   'I+'      0.88      1  /
-3     9   9      8    10    9   8   'I+'      0.88      1  /
+3     9   9      8    10    8   9   'I+'      0.88      1  /
 /
 
 END
@@ -1155,6 +1155,21 @@ BOOST_AUTO_TEST_CASE(NumericalAquiferCellOutsideGrid)
                                                      "/\n") }, OpmInputError,
                           inputErrorEndsWith("AQUNUM", "Record 2: K = 0 is outside the grid, "
                                                        "which has 2 cells in the K direction"));
+}
+
+BOOST_AUTO_TEST_CASE(AnalyticAquiferConnectionOutsideGrid)
+{
+    BOOST_CHECK_EXCEPTION(EclipseState { aquiferDeck("AQUANCON\n"
+                                                     " 1 1 5 1 1 1 1 'J-' /\n"
+                                                     "/\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUANCON", "Record 1: I2 = 5 is outside the grid, "
+                                                         "which has 4 cells in the I direction"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquiferDeck("AQUANCON\n"
+                                                     " 1 1 1 1 1 1 1 'I-' /\n"
+                                                     " 1 1 1 3 2 1 1 'I-' /\n"
+                                                     "/\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUANCON", "Record 2: J1 = 3 exceeds J2 = 2"));
 }
 
 namespace {
