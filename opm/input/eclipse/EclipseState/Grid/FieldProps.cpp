@@ -2555,6 +2555,50 @@ void FieldProps::scanGridKeywords(const DeckView& keywords)
 // deck sets SIGMAV for some cells (by BOX, EQUALS, OPERATE or a plain array),
 // those cells keep their value and SIGMA fills the others.  A defaulted value
 // is 0, which leaves the cells it fills without coupling; a warning says so.
+namespace {
+
+/// Location of the last GRID-section keyword that sets DZMTRXV: the array
+/// itself, in or out of a BOX, or an operation on it.  Empty if none does.
+KeywordLocation lastKeywordSettingDzmtrxv(const GRIDSection& grid_section)
+{
+    auto location = KeywordLocation{};
+    for (const auto& keyword : grid_section) {
+        const auto& name = keyword.name();
+        if (name == "DZMTRXV") {
+            location = keyword.location();
+            continue;
+        }
+
+        // The item that names the array an operation sets.
+        const char* target = nullptr;
+        if ((name == "EQUALS") || (name == "ADD") || (name == "MULTIPLY") ||
+            (name == "MINVALUE") || (name == "MAXVALUE"))
+        {
+            target = "field";
+        }
+        else if (name == "COPY") {
+            target = "target";
+        }
+        else if (name == "OPERATE") {
+            target = "TARGET_ARRAY";
+        }
+        else {
+            continue;
+        }
+
+        for (const auto& record : keyword) {
+            if (record.getItem(target).getTrimmedString(0) == "DZMTRXV") {
+                location = keyword.location();
+                break;
+            }
+        }
+    }
+
+    return location;
+}
+
+} // Anonymous namespace
+
 void FieldProps::applyDualPorosityScalars(const GRIDSection& grid_section)
 {
     if (!this->grid_ptr->dualPorosity()) {
@@ -2653,9 +2697,7 @@ void FieldProps::applyMatrixBlockHeight(const GRIDSection& grid_section)
         throw OpmInputError(fmt::format("The DZMTRXV value cannot be negative "
                                         "(cell ({}, {}, {}) has {}).",
                                         ijk[0] + 1, ijk[1] + 1, ijk[2] + 1, *bad),
-                            grid_section.hasKeyword("DZMTRXV")
-                                ? grid_section["DZMTRXV"].back().location()
-                                : KeywordLocation{});
+                            lastKeywordSettingDzmtrxv(grid_section));
     }
 }
 

@@ -4394,7 +4394,8 @@ BOOST_AUTO_TEST_CASE(DzmtrxFillsTheCellsDzmtrxvLeavesUnset) {
 
 BOOST_AUTO_TEST_CASE(DzmtrxAndDzmtrxvInputErrors) {
     // DZMTRX takes one value; neither a DZMTRX nor a DZMTRXV value may be
-    // negative, and a negative DZMTRXV value names its cell as (I, J, K).
+    // negative, and a negative DZMTRXV value names its cell as (I, J, K) and
+    // the keyword that set it.
     const auto refusedWith = [](const std::string& gridKeywords, const std::string& text)
     {
         BOOST_CHECK_EXCEPTION(Opm::EclipseState{ sigmaArrayDeck(gridKeywords) },
@@ -4408,6 +4409,11 @@ BOOST_AUTO_TEST_CASE(DzmtrxAndDzmtrxvInputErrors) {
     refusedWith("DZMTRX\n 2*5.0 /\n", "DZMTRX takes one value for the whole grid, not 2");
     refusedWith("DZMTRX\n -1.0 /\n", "The DZMTRX value cannot be negative");
     refusedWith("DZMTRXV\n 4*1.0 -2.0 1.0 /\n", "cell (2, 1, 2) has -2");
+    refusedWith("DZMTRXV\n 4*1.0 -2.0 1.0 /\n", "Problem with keyword DZMTRXV");
+    refusedWith("DZMTRX\n 5.0 /\n"
+                "EQUALS\n 'DZMTRXV' -3.0 1 1 1 1 1 1 /\n/\n", "Problem with keyword EQUALS");
+    refusedWith("DZMTRX\n 5.0 /\n"
+                "MULTIPLY\n 'DZMTRXV' -1.0 2 2 1 1 1 1 /\n/\n", "Problem with keyword MULTIPLY");
 }
 
 BOOST_AUTO_TEST_CASE(DPGRIDCopiesDefaultedProperties) {
