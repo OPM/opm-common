@@ -27,6 +27,8 @@
 #include <opm/input/eclipse/Parser/ParseContext.hpp>
 #include <opm/input/eclipse/Parser/ParserItem.hpp>
 #include <opm/input/eclipse/Parser/ParserKeyword.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/H.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/I.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/P.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/R.hpp>
@@ -920,6 +922,55 @@ newRawKeyword(const ParserKeyword& parserKeyword,
             Raw::FIXED,
             parserKeyword.min_size(),
             targetSizeRock(parserState.deck)
+        };
+    }
+
+    if (parserKeyword.getSizeType() == SPECIAL_CASE_DIFFUSION) {
+        const auto& deck = parserState.deck;
+
+        // Diffusion coefficient keywords have one record in compositional runs,
+        // otherwise NTPVT records.  As in Runspec::compositional(), CO2STORE and
+        // H2STORE are black-oil options, even with COMPS.
+        const bool compositional = deck.hasKeyword<ParserKeywords::COMPS>()
+            && !deck.hasKeyword<ParserKeywords::CO2STORE>()
+            && !deck.hasKeyword<ParserKeywords::CO2STOR>()
+            && !deck.hasKeyword<ParserKeywords::H2STORE>();
+
+        std::size_t targetSize = 1;
+        if (!compositional) {
+            if (deck.hasKeyword<ParserKeywords::TABDIMS>()) {
+                targetSize = deck.get<ParserKeywords::TABDIMS>().back().getRecord(0)
+                    .getItem<ParserKeywords::TABDIMS::NTPVT>().get<int>(0);
+            }
+            else {
+                const auto msg = std::string {
+                    "Problem with {keyword} - missing TABDIMS\n"
+                    "In {file} line {line}\n"
+                    "For the keyword {keyword} we expect to read the number "
+                    "of records from keyword TABDIMS, TABDIMS was not found"
+                };
+
+                parserState.parseContext.handleError(ParseContext::PARSE_MISSING_DIMS_KEYWORD,
+                                                     msg,
+                                                     KeywordLocation {
+                                                         keywordString,
+                                                         parserState.current_path().string(),
+                                                         parserState.line()
+                                                     },
+                                                     parserState.errors);
+
+                targetSize = ParserKeywords::TABDIMS::NTPVT::defaultValue;
+            }
+        }
+
+        return new RawKeyword {
+            keywordString,
+            parserState.current_path().string(),
+            parserState.line(),
+            raw_string_keyword,
+            Raw::FIXED,
+            parserKeyword.min_size(),
+            targetSize
         };
     }
 

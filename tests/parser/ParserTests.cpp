@@ -3169,3 +3169,119 @@ END
 }
 
 BOOST_AUTO_TEST_SUITE_END() // Parse_ROCK
+
+// ===========================================================================
+
+BOOST_AUTO_TEST_SUITE(Parse_Diffusion_Coefficients)
+
+// A compositional run has one record of one value per component, and needs
+// no TABDIMS.
+BOOST_AUTO_TEST_CASE(Compositional_Without_Tabdims)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+OIL
+GAS
+COMPS
+ 3 /
+PROPS
+DIFFCOIL
+ 0.1 0.2 0.3 /
+DIFFCGAS
+ 1.0 2* /
+END
+)");
+
+    for (const auto* name : {"DIFFCOIL", "DIFFCGAS"}) {
+        BOOST_TEST_CONTEXT(name)
+        {
+            BOOST_REQUIRE(deck.hasKeyword(name));
+            const auto& kw = deck[name].back();
+            BOOST_REQUIRE_EQUAL(kw.size(), std::size_t{1});
+            BOOST_CHECK_EQUAL(kw.getRecord(0).getItem(0).getSIDoubleData().size(),
+                              std::size_t{3});
+        }
+    }
+}
+
+// A compositional run has a single record also with more PVT regions.
+BOOST_AUTO_TEST_CASE(Compositional_Single_Record_With_NTPVT)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+OIL
+GAS
+COMPS
+ 3 /
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCGAS
+ 1.0 2.0 3.0 /
+END
+)");
+
+    BOOST_REQUIRE_EQUAL(deck["DIFFCGAS"].back().size(), std::size_t{1});
+}
+
+// CO2STORE and H2STORE are black-oil options, even with COMPS: one record
+// per PVT region.
+BOOST_AUTO_TEST_CASE(Storage_With_Comps_NTPVT_Records)
+{
+    for (const std::string storage : {"CO2STORE", "H2STORE"}) {
+        BOOST_TEST_CONTEXT(storage)
+        {
+            const auto deck = Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+)" + storage + R"(
+COMPS
+ 2 /
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCWAT
+ 1.1 1.2 /
+ 2.1 2.2 /
+DIFFCGAS
+ 1.3 1.4 /
+ 2.3 2.4 /
+END
+)");
+
+            BOOST_CHECK_EQUAL(deck["DIFFCWAT"].back().size(), std::size_t{2});
+            BOOST_CHECK_EQUAL(deck["DIFFCGAS"].back().size(), std::size_t{2});
+        }
+    }
+}
+
+// Black-oil runs have one record per PVT region.
+BOOST_AUTO_TEST_CASE(Blackoil_NTPVT_Records)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCGAS
+ 1.3 1.4 /
+ 2.3 2.4 /
+END
+)");
+
+    BOOST_CHECK_EQUAL(deck["DIFFCGAS"].back().size(), std::size_t{2});
+}
+
+// Black-oil runs need TABDIMS for the number of records.
+BOOST_AUTO_TEST_CASE(Blackoil_Without_Tabdims)
+{
+    BOOST_CHECK_THROW(Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+PROPS
+DIFFCGAS
+ 1.3 1.4 /
+END
+)"), OpmInputError);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // Parse_Diffusion_Coefficients

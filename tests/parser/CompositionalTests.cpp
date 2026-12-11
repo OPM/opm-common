@@ -1868,4 +1868,125 @@ BOOST_AUTO_TEST_CASE(FactliTest)
     }
 }
 
+// No TABDIMS: DIFFCOIL and DIFFCGAS have a single record in compositional
+// runs.
+Deck createDiffusionDeck(const std::string& runspec_extra, const std::string& props)
+{
+    return Parser{}.parseString(R"(
+RUNSPEC
+
+DIMENS
+ 4 1 1 /
+
+OIL
+GAS
+
+COMPS
+3 /
+
+)" + runspec_extra + R"(
+
+PROPS
+
+CNAMES
+ 'C1' 'C3' 'C10' /
+
+)" + props + R"(
+END
+)");
+}
+
+// Warnings the construction of a compositional configuration reports.
+std::string diffusionWarnings(const Deck& deck)
+{
+    const Runspec runspec{deck};
+
+    std::ostringstream warnings;
+    OpmLog::addBackend("STREAM",
+                       std::make_shared<StreamLog>(warnings, Log::MessageType::Warning));
+    const CompositionalConfig comp_config{deck, runspec};
+    OpmLog::removeBackend("STREAM");
+
+    return warnings.str();
+}
+
+BOOST_AUTO_TEST_CASE(DiffusionCoefficientsTest)
+{
+    constexpr double tolerance = 1.e-10;
+    constexpr double day = 86400.0;
+    const std::string diffuse = "DIFFUSE\n";
+
+    // One value per component in each phase, in m^2/day; defaulted values
+    // are zero.
+    {
+        const Deck deck = createDiffusionDeck("METRIC\n" + diffuse,
+                                              "DIFFCOIL\n 0.1 0.2 0.3 /\n"
+                                              "DIFFCGAS\n 1.0 2* /\n");
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+
+        check_vectors_close(comp_config.diffusionCoefficientsOil(),
+                            {0.1 / day, 0.2 / day, 0.3 / day}, tolerance);
+        BOOST_CHECK_EQUAL(comp_config.diffusionCoefficientsGas().size(), std::size_t{3});
+        BOOST_CHECK_CLOSE(comp_config.diffusionCoefficientsGas()[0], 1.0 / day, tolerance);
+        BOOST_CHECK_EQUAL(comp_config.diffusionCoefficientsGas()[1], 0.0);
+        BOOST_CHECK_EQUAL(comp_config.diffusionCoefficientsGas()[2], 0.0);
+    }
+
+    // Field units: ft^2/day.
+    {
+        const Deck deck = createDiffusionDeck("FIELD\n" + diffuse,
+                                              "DIFFCGAS\n 1.0 1.0 1.0 /\n");
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+
+        const double ft2_per_day = 0.3048 * 0.3048 / day;
+        check_vectors_close(comp_config.diffusionCoefficientsGas(),
+                            {ft2_per_day, ft2_per_day, ft2_per_day}, tolerance);
+    }
+
+    // Absent keywords: zero coefficients, one per component.
+    {
+        const Deck deck = createDiffusionDeck(diffuse, "");
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+
+        check_vectors_close(comp_config.diffusionCoefficientsOil(), {0.0, 0.0, 0.0}, tolerance);
+        check_vectors_close(comp_config.diffusionCoefficientsGas(), {0.0, 0.0, 0.0}, tolerance);
+    }
+
+    // Input errors: wrong count, negative value, repeated keyword.
+    for (const auto* props : {"DIFFCOIL\n 0.1 0.2 /\n",
+                              "DIFFCGAS\n 0.1 -0.2 0.3 /\n",
+                              "DIFFCGAS\n 0.1 0.2 0.3 /\nDIFFCGAS\n 0.1 0.2 0.3 /\n"})
+    {
+        BOOST_TEST_CONTEXT(props)
+        {
+            const Deck deck = createDiffusionDeck(diffuse, props);
+            const Runspec runspec{deck};
+
+            const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
+            BOOST_CHECK_THROW(construct(), OpmInputError);
+        }
+    }
+
+    // Without DIFFUSE the coefficients are ignored, not read.
+    {
+        const Deck deck = createDiffusionDeck("", "DIFFCOIL\n 0.1 0.2 /\n");
+        const Runspec runspec{deck};
+        const CompositionalConfig comp_config{deck, runspec};
+
+        check_vectors_close(comp_config.diffusionCoefficientsOil(), {0.0, 0.0, 0.0}, tolerance);
+    }
+
+    // DIFFUSE without coefficients, and coefficients without DIFFUSE, are
+    // reported.
+    BOOST_CHECK(diffusionWarnings(createDiffusionDeck(diffuse, ""))
+                .find("without DIFFCOIL or DIFFCGAS") != std::string::npos);
+    BOOST_CHECK(diffusionWarnings(createDiffusionDeck("", "DIFFCGAS\n 0.1 0.2 0.3 /\n"))
+                .find("DIFFUSE is not specified") != std::string::npos);
+    BOOST_CHECK(diffusionWarnings(createDiffusionDeck(diffuse, "DIFFCGAS\n 0.1 0.2 0.3 /\n"))
+                .empty());
+}
+
 }
