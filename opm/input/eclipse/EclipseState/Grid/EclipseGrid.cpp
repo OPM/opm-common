@@ -50,8 +50,10 @@
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
 
 #include <opm/input/eclipse/Parser/ParserKeywords/A.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/B.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/D.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/G.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/I.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/M.hpp>
@@ -62,6 +64,7 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/Z.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -2178,7 +2181,37 @@ std::vector<double> EclipseGrid::createDVector(const std::array<int,3>& dims, st
             }
         };
 
-        for (const auto& input : deck.get<ADDZCORN>()) {
+        // Box applying to the first record of an ADDZCORN keyword: the one set
+        // by BOX/ENDBOX in the GRID section, otherwise the whole grid.
+        const std::array<int, 6> whole_grid { 1, nx, 1, ny, 1, nz };
+        auto input_box = whole_grid;
+
+        for (const auto& input : GRIDSection(deck)) {
+            if (input.is<ParserKeywords::ENDBOX>()) {
+                input_box = whole_grid;
+                continue;
+            }
+
+            if (input.is<ParserKeywords::BOX>()) {
+                const auto& item_names = std::array { "I1", "I2", "J1", "J2", "K1", "K2" };
+                const auto& box_record = input.getRecord(0);
+                for (std::size_t n = 0; n < item_names.size(); ++n) {
+                    const auto& item = box_record.getItem(item_names[n]);
+                    if (item.hasValue(0)) {
+                        input_box[n] = item.get<int>(0);
+                    }
+                }
+                continue;
+            }
+
+            if (!input.is<ADDZCORN>()) {
+                continue;
+            }
+
+            // Defaulted box items (2-7) take the values of the previous record
+            // of this keyword, or the input box for the first record.
+            auto prev_box = input_box;
+
             for (const auto& record : input) {
 
                 std::string flag = record.getItem<ADDZCORN::ACTION>().get<std::string>(0);
@@ -2192,12 +2225,18 @@ std::vector<double> EclipseGrid::createDVector(const std::array<int,3>& dims, st
                 }
 
                 const double value = record.getItem<ADDZCORN::ADDED_VALUE>().getSIDouble(0);
-                const int ix1 = record.getItem<ADDZCORN::IX1>().get<int>(0);
-                const int ix2 = record.getItem<ADDZCORN::IX2>().get<int>(0);
-                const int jy1 = record.getItem<ADDZCORN::JY1>().get<int>(0);
-                const int jy2 = record.getItem<ADDZCORN::JY2>().get<int>(0);
-                const int kz1 = record.getItem<ADDZCORN::KZ1>().get<int>(0);
-                const int kz2 = record.getItem<ADDZCORN::KZ2>().get<int>(0);
+                auto box_value = [&record, &prev_box](const auto& item, const std::size_t n) {
+                    if (item.hasValue(0)) {
+                        prev_box[n] = item.template get<int>(0);
+                    }
+                    return prev_box[n];
+                };
+                const int ix1 = box_value(record.getItem<ADDZCORN::IX1>(), 0);
+                const int ix2 = box_value(record.getItem<ADDZCORN::IX2>(), 1);
+                const int jy1 = box_value(record.getItem<ADDZCORN::JY1>(), 2);
+                const int jy2 = box_value(record.getItem<ADDZCORN::JY2>(), 3);
+                const int kz1 = box_value(record.getItem<ADDZCORN::KZ1>(), 4);
+                const int kz2 = box_value(record.getItem<ADDZCORN::KZ2>(), 5);
 
                 int ix1a = record.getItem<ADDZCORN::IX1A>().get<int>(0);
                 int ix2a = record.getItem<ADDZCORN::IX2A>().get<int>(0);
@@ -2218,96 +2257,72 @@ std::vector<double> EclipseGrid::createDVector(const std::array<int,3>& dims, st
                     jy2a = std::min(ny, jy2 + 1);
                 }
 
-                const bool single_cell_mode = (ix1 == 0 || ix2 == 0 || jy1 == 0 || jy2 == 0);
+                // Selection along one axis.  A zero limit selects only the
+                // pillar on the side of the non-zero limit, of the single cell
+                // given by that limit (corner-by-corner editing).  Otherwise
+                // the whole range is selected.  Cells next to the selection
+                // are included when the continuity limits ask for it, but
+                // only their corners on a moved pillar are changed.
+                struct Axis
+                {
+                    bool valid{true};
+                    int cell_lo{}, cell_hi{};     // 1-based cells
+                    int pillar_lo{}, pillar_hi{}; // 0-based pillars
+                    bool cont_low{}, cont_high{};
+                };
 
-                if (!single_cell_mode && ix2 < ix1) {
+                auto make_axis = [](int lo, int hi, int lo_a, int hi_a) {
+                    Axis ax;
+                    if (lo == 0 && hi == 0) {
+                        ax.valid = false;
+                    } else if (lo == 0) {            // only the high side
+                        ax.cell_lo = ax.cell_hi = hi;
+                        ax.pillar_lo = ax.pillar_hi = hi;
+                    } else if (hi == 0) {            // only the low side
+                        ax.cell_lo = ax.cell_hi = lo;
+                        ax.pillar_lo = ax.pillar_hi = lo - 1;
+                    } else {
+                        ax.cell_lo = lo;
+                        ax.cell_hi = hi;
+                        ax.pillar_lo = lo - 1;
+                        ax.pillar_hi = hi;
+                    }
+                    ax.cont_low = (lo_a == ax.cell_lo - 1);
+                    ax.cont_high = (hi_a == ax.cell_hi + 1);
+                    return ax;
+                };
+
+                if (ix1 != 0 && ix2 != 0 && ix2 < ix1) {
                     throw std::invalid_argument("ADDZCORN: ix2 >= ix1");
                 }
-                if (!single_cell_mode && jy2 < jy1) {
+                if (jy1 != 0 && jy2 != 0 && jy2 < jy1) {
                     throw std::invalid_argument("ADDZCORN: jy2 >= jy1");
                 }
                 if (kz2 < kz1) {
                     throw std::invalid_argument("ADDZCORN: kz2 >= kz1");
                 }
 
+                const Axis ax = make_axis(ix1, ix2, ix1a, ix2a);
+                const Axis ay = make_axis(jy1, jy2, jy1a, jy2a);
+                if (!ax.valid || !ay.valid) {
+                    continue;
+                }
+
                 for (int k = kz1 - 1; k < kz2; ++k) {
-                    if (single_cell_mode) {
-                        const int i = std::max(ix1, ix2) - 1;
-                        const int j = std::max(jy1, jy2) - 1;
-
-                        if (ix1 > 0 && jy2 > 0) {
-                            add_corner(value, i, j, k, 0, move_top, move_bottom);
-                        }
-                        if (ix2 > 0 && jy2 > 0) {
-                            add_corner(value, i, j, k, 1, move_top, move_bottom);
-                        }
-                        if (ix1 > 0 && jy1 > 0) {
-                            add_corner(value, i, j, k, 2, move_top, move_bottom);
-                        }
-                        if (ix2 > 0 && jy1 > 0) {
-                            add_corner(value, i, j, k, 3, move_top, move_bottom);
-                        }
-                        continue;
-                    }
-
-                    // 1) Move all corners in selected box.
-                    for (int j = jy1 - 1; j <= jy2 - 1; ++j) {
-                        for (int i = ix1 - 1; i <= ix2 - 1; ++i) {
+                    for (int j = ay.cell_lo - (ay.cont_low ? 1 : 0);
+                         j <= ay.cell_hi + (ay.cont_high ? 1 : 0); ++j) {
+                        for (int i = ax.cell_lo - (ax.cont_low ? 1 : 0);
+                             i <= ax.cell_hi + (ax.cont_high ? 1 : 0); ++i) {
                             for (int c = 0; c < 4; ++c) {
-                                add_corner(value, i, j, k, c, move_top, move_bottom);
+                                const int px = (i - 1) + (c % 2);
+                                const int py = (j - 1) + (c / 2);
+                                if (px < ax.pillar_lo || px > ax.pillar_hi ||
+                                    py < ay.pillar_lo || py > ay.pillar_hi) {
+                                    continue;
+                                }
+                                add_corner(value, i - 1, j - 1, k, c, move_top, move_bottom);
                             }
                         }
-                    }
-
-                    // 2) Optional continuity propagation to neighboring cells.
-                    const bool cont_left  = (ix1a == ix1 - 1);
-                    const bool cont_right = (ix2a == ix2 + 1);
-                    const bool cont_low_j = (jy1a == jy1 - 1);
-                    const bool cont_high_j = (jy2a == jy2 + 1);
-
-                    if (cont_left) {
-                        const int i = ix1 - 2;
-                        for (int j = jy1 - 1; j <= jy2 - 1; ++j) {
-                            add_corner(value, i, j, k, 1, move_top, move_bottom);
-                            add_corner(value, i, j, k, 3, move_top, move_bottom);
-                        }
-                    }
-
-                    if (cont_right) {
-                        const int i = ix2;
-                        for (int j = jy1 - 1; j <= jy2 - 1; ++j) {
-                            add_corner(value, i, j, k, 0, move_top, move_bottom);
-                            add_corner(value, i, j, k, 2, move_top, move_bottom);
-                        }
-                    }
-
-                    if (cont_low_j) {
-                        const int j = jy1 - 2;
-                        for (int i = ix1 - 1; i <= ix2 - 1; ++i) {
-                            add_corner(value, i, j, k, 2, move_top, move_bottom);
-                            add_corner(value, i, j, k, 3, move_top, move_bottom);
-                        }
-                    }
-
-                    if (cont_high_j) {
-                        const int j = jy2;
-                        for (int i = ix1 - 1; i <= ix2 - 1; ++i) {
-                            add_corner(value, i, j, k, 0, move_top, move_bottom);
-                            add_corner(value, i, j, k, 1, move_top, move_bottom);
-                        }
-                    }
-
-                    if (cont_left && cont_low_j) {
-                        add_corner(value, ix1 - 2, jy1 - 2, k, 3, move_top, move_bottom);
-                    }
-                    if (cont_left && cont_high_j) {
-                        add_corner(value, ix1 - 2, jy2,     k, 1, move_top, move_bottom);
-                    }
-                    if (cont_right && cont_low_j) {
-                        add_corner(value, ix2,     jy1 - 2, k, 2, move_top, move_bottom);
-                    }
-                    if (cont_right && cont_high_j) {
-                        add_corner(value, ix2,     jy2,     k, 0, move_top, move_bottom);
                     }
                 }
             }
