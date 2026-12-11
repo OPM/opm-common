@@ -347,7 +347,7 @@ Well {} has no connections to the grid. The well will remain SHUT)", name);
 
             // Reported once per keyword, rather than once per record.
             if ((well.getHeadI() < 0) || (well.getHeadJ() < 0)) {
-                const auto reason = well.getConnections().getCoord().contains(1)
+                const auto reason = well.getConnections().getTrajectories().contains(1)
                     ? "the trajectory of branch 1 does not enter any active cell"
                     : "the well has no WELTRAJ trajectory for branch 1";
 
@@ -398,7 +398,8 @@ The head location of well {} is defaulted in WELSPECS and cannot be derived from
                 connections->loadWELTRAJ(record, name, handlerContext.grid,
                                          handlerContext.keyword.location());
 
-                for (const auto& [branch, md] : connections->getMD()) {
+                for (const auto& [branch, trajectory] : connections->getTrajectories()) {
+                    const auto& md = trajectory.measuredDepths;
                     if (md.size() < 2) {
                         continue;
                     }

@@ -109,18 +109,18 @@ In {{file}} line {{line}}
 
     std::array<double, 3>
     trajectoryPoint(std::string_view                                         well_name,
-                    const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                    const std::map<int, std::vector<double>>&                mds,
+                    const Opm::WellConnections::Trajectories&                trajectories,
                     const Opm::Segment&                                      segment,
                     const double                                             md,
                     const Opm::UnitSystem&                                   unit_system,
                     const Opm::KeywordLocation&                              location)
     {
         const auto branch = segment.branchNumber();
-        const auto coordPos = coords.find(branch);
-        const auto mdPos = mds.find(branch);
+        const auto trajectoryPos = trajectories.find(branch);
 
-        if ((coordPos == coords.end()) || (mdPos == mds.end()) || mdPos->second.empty()) {
+        if ((trajectoryPos == trajectories.end()) ||
+            trajectoryPos->second.measuredDepths.empty())
+        {
             throw Opm::OpmInputError {
                 fmt::format("Well {} has segments on branch {}, but no WELTRAJ "
                             "trajectory for that branch. Every branch used in "
@@ -130,7 +130,8 @@ In {{file}} line {{line}}
             };
         }
 
-        const auto& branch_mds = mdPos->second;
+        const auto& branch_trajectory = trajectoryPos->second;
+        const auto& branch_mds = branch_trajectory.measuredDepths;
         const auto begin = branch_mds.front();
         const auto end = branch_mds.back();
         if ((md < begin) || (md > end)) {
@@ -149,8 +150,9 @@ In {{file}} line {{line}}
         auto point = std::array<double, 3>{};
         for (std::size_t dim = 0; dim < point.size(); ++dim) {
             point[dim] = (branch_mds.size() < 2)
-                ? coordPos->second[dim].front()
-                : Opm::linearInterpolation(branch_mds, coordPos->second[dim], std::clamp(md, begin, end));
+                ? branch_trajectory.coordinates[dim].front()
+                : Opm::linearInterpolation(branch_mds, branch_trajectory.coordinates[dim],
+                                            std::clamp(md, begin, end));
         }
 
         return point;
@@ -402,14 +404,13 @@ namespace Opm {
             m_segments[outlet_segment_index].addInletSegment(segment.segmentNumber());
         }
 
-        this->process(wname, {}, {}, unit_system, WellSegments::LengthDepth::ABS,
+        this->process(wname, {}, unit_system, WellSegments::LengthDepth::ABS,
                       this->depthTopSegment(), this->lengthTopSegment(), {});
     }
 
 
     void WellSegments::loadWELSEGS(const DeckKeyword& welsegsKeyword,
-                                   const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                                   const std::map<int, std::vector<double>>& mds,
+                                   const WellConnections::Trajectories& trajectories,
                                    const UnitSystem& unit_system)
     {
         using Kw = ParserKeywords::WELSEGS;
@@ -431,7 +432,7 @@ namespace Opm {
         const auto nodeX_top = record1.getItem<Kw::TOP_X>().getSIDouble(0);
         const auto nodeY_top = record1.getItem<Kw::TOP_Y>().getSIDouble(0);
 
-        const bool use_trajectory = !mds.empty();
+        const bool use_trajectory = !trajectories.empty();
         const auto& location = welsegsKeyword.location();
         auto ignored_items = IgnoredWelsegsItems{};
 
@@ -440,8 +441,10 @@ namespace Opm {
         }
 
         if (use_trajectory) {
-            const auto mainBranch = mds.find(1);
-            if ((mainBranch == mds.end()) || mainBranch->second.empty()) {
+            const auto mainBranch = trajectories.find(1);
+            if ((mainBranch == trajectories.end()) ||
+                mainBranch->second.measuredDepths.empty())
+            {
                 throw OpmInputError {
                     fmt::format("Well {} has WELTRAJ trajectory data, but none "
                                 "for the main branch. Branch 1 must be defined "
@@ -450,14 +453,15 @@ namespace Opm {
                 };
             }
 
-            if (length_top < mainBranch->second.front()) {
+            if (length_top < mainBranch->second.measuredDepths.front()) {
                 const auto length = UnitSystem::measure::length;
                 throw OpmInputError {
                     fmt::format("TOP_LENGTH {:g} {} in WELSEGS for well {} is less than "
                                 "the starting measured depth {:g} {} of its WELTRAJ "
                                 "trajectory on branch 1.",
                                 unit_system.from_si(length, length_top), unit_system.name(length),
-                                wname, unit_system.from_si(length, mainBranch->second.front()),
+                                wname, unit_system.from_si(
+                                    length, mainBranch->second.measuredDepths.front()),
                                 unit_system.name(length)),
                     location
                 };
@@ -642,7 +646,7 @@ namespace Opm {
             m_segments[outlet_segment_index].addInletSegment(segment.segmentNumber());
         }
 
-        this->process(wname, coords, mds, unit_system, length_depth_type,
+        this->process(wname, trajectories, unit_system, length_depth_type,
                       depth_top, length_top, location);
 
         ignored_items.report(wname, location);
@@ -660,8 +664,7 @@ namespace Opm {
     }
 
     void WellSegments::process(const std::string& well_name,
-                               const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                               const std::map<int, std::vector<double>>& mds,
+                               const WellConnections::Trajectories& trajectories,
                                const UnitSystem& unit_system,
                                const LengthDepth length_depth,
                                const double depth_top,
@@ -669,10 +672,11 @@ namespace Opm {
                                const KeywordLocation& location)
     {
         if (length_depth == LengthDepth::ABS) {
-            this->processABS(well_name, coords, mds, unit_system, location);
+            this->processABS(well_name, trajectories, unit_system, location);
         }
         else if (length_depth == LengthDepth::INC) {
-            this->processINC(well_name, coords, mds, depth_top, length_top, unit_system, location);
+            this->processINC(well_name, trajectories, depth_top, length_top,
+                             unit_system, location);
         }
         else {
             throw std::logic_error {
@@ -686,8 +690,7 @@ namespace Opm {
 
     void
     WellSegments::processABS(const std::string& well_name,
-                             const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                             const std::map<int, std::vector<double>>& mds,
+                             const WellConnections::Trajectories& trajectories,
                              const UnitSystem& unit_system,
                              const KeywordLocation& location)
     {
@@ -696,7 +699,7 @@ namespace Opm {
 
         orderSegments();
 
-        const bool use_trajectory = !coords.empty();
+        const bool use_trajectory = !trajectories.empty();
 
         // Include the top segment only to update its coordinates from the trajectory.
         std::size_t current_index = use_trajectory ? 0 : 1;
@@ -708,7 +711,7 @@ namespace Opm {
                     // Take the segment node's depth and X/Y position from the
                     // trajectory rather than from the WELSEGS record.
                     const auto length = current_segment.totalLength();
-                    const auto coord = trajectoryPoint(well_name, coords, mds, current_segment,
+                    const auto coord = trajectoryPoint(well_name, trajectories, current_segment,
                                                        length, unit_system, location);
 
                     this->addSegment(Segment {
@@ -770,7 +773,7 @@ namespace Opm {
                 if (use_trajectory) {
                     // Interpolated segment nodes take their depth and X/Y
                     // position from the trajectory too.
-                    const auto coord = trajectoryPoint(well_name, coords, mds, old_segment,
+                    const auto coord = trajectoryPoint(well_name, trajectories, old_segment,
                                                        new_length, unit_system, location);
                     new_depth = coord[2];
                     new_x     = coord[0];
@@ -820,8 +823,7 @@ namespace Opm {
 
     void
     WellSegments::processINC(const std::string& well_name,
-                             const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                             const std::map<int, std::vector<double>>& mds,
+                             const WellConnections::Trajectories& trajectories,
                              double depth_top,
                              double length_top,
                              const UnitSystem& unit_system,
@@ -833,7 +835,7 @@ namespace Opm {
 
         orderSegments();
 
-        const bool use_trajectory = !coords.empty();
+        const bool use_trajectory = !trajectories.empty();
 
         // Include the top segment only to update its coordinates from the trajectory.
         for (std::size_t i_index = use_trajectory ? 0 : 1; i_index < size(); ++i_index) {
@@ -844,7 +846,7 @@ namespace Opm {
                     // Take the segment node's depth and X/Y position from the
                     // trajectory rather than from the WELSEGS record.
                     const auto length = current_segment.totalLength();
-                    const auto coord = trajectoryPoint(well_name, coords, mds, current_segment,
+                    const auto coord = trajectoryPoint(well_name, trajectories, current_segment,
                                                        length, unit_system, location);
 
                     this->addSegment(Segment {
@@ -870,7 +872,7 @@ namespace Opm {
             if (use_trajectory) {
                 // Take the segment node's depth and X/Y position from the
                 // trajectory rather than accumulating the WELSEGS increments.
-                const auto coord = trajectoryPoint(well_name, coords, mds, current_segment,
+                const auto coord = trajectoryPoint(well_name, trajectories, current_segment,
                                                    new_length, unit_system, location);
                 new_depth = coord[2];
                 new_x     = coord[0];
