@@ -1625,7 +1625,15 @@ BOOST_AUTO_TEST_CASE(Comptraj_Perforation_Interval_Must_Lie_On_The_Branch)
 /
 )");
 
-        BOOST_CHECK_THROW(comptrajSchedule(deck), Opm::OpmInputError);
+        const auto& location = deck["COMPTRAJ"].back().location();
+        try {
+            comptrajSchedule(deck);
+            BOOST_FAIL("Expected an input error for an interval beyond the trajectory");
+        }
+        catch (const Opm::OpmInputError& error) {
+            const auto context = fmt::format("In {} line {}", location.filename, location.lineno);
+            BOOST_CHECK(std::string{error.what()}.find(context) != std::string::npos);
+        }
     }
 
     // Before its start.
