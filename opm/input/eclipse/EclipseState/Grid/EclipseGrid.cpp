@@ -36,6 +36,7 @@
 #include <opm/io/eclipse/PaddedOutputString.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/LgrCollection.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/Box.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldProps.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/NNC.hpp>
 #include <opm/input/eclipse/EclipseState/PorosityModel.hpp>
@@ -48,10 +49,13 @@
 #include <opm/input/eclipse/Deck/DeckItem.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
+#include <opm/input/eclipse/Deck/DeckView.hpp>
 
 #include <opm/input/eclipse/Parser/ParserKeywords/A.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/B.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/D.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/G.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/I.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/M.hpp>
@@ -139,6 +143,257 @@ std::vector<double> stackFractureLayers(const std::vector<double>& matrixZcorn,
     }
 
     return zcorn;
+}
+
+// Keywords of the GRID section in deck order, or of the whole deck when it
+// has no sections.
+DeckView gridSectionKeywords(const Deck& deck)
+{
+    if (DeckSection::hasGRID(deck)) {
+        return GRIDSection(deck);
+    }
+
+    DeckView view;
+    for (const auto& keyword : deck) {
+        view.add_keyword(keyword);
+    }
+
+    return view;
+}
+
+// Calls func for every GRID section keyword outside the local grid blocks
+// (CARFIN ... ENDFIN etc.), whose keywords do not describe the main grid.
+template <typename Func>
+void forEachGridKeyword(const Deck& deck, Func&& func)
+{
+    bool inLocalGrid = false;
+    for (const auto& keyword : gridSectionKeywords(deck)) {
+        const auto& name = keyword.name();
+        if ((name == ParserKeywords::CARFIN::keywordName) ||
+            (name == ParserKeywords::RADFIN::keywordName) ||
+            (name == ParserKeywords::RADFIN4::keywordName) ||
+            (name == ParserKeywords::REFINE::keywordName))
+        {
+            inLocalGrid = true;
+        }
+        else if (name == ParserKeywords::ENDFIN::keywordName) {
+            inLocalGrid = false;
+        }
+        else if (!inLocalGrid) {
+            func(keyword);
+        }
+    }
+}
+
+std::string equalsTarget(const DeckRecord& record)
+{
+    return record.getItem<ParserKeywords::EQUALS::field>().getTrimmedString(0);
+}
+
+// Whether an EQUALS keyword of the GRID section sets the array `name`.
+bool hasEqualsRecord(const Deck& deck, const std::string& name)
+{
+    bool found = false;
+    forEachGridKeyword(deck, [&name, &found](const DeckKeyword& keyword) {
+        if (found || (keyword.name() != ParserKeywords::EQUALS::keywordName)) {
+            return;
+        }
+
+        found = std::any_of(keyword.begin(), keyword.end(),
+                            [&name](const DeckRecord& record)
+                            { return equalsTarget(record) == name; });
+    });
+
+    return found;
+}
+
+// One of the block-centred geometry arrays DX, DY, DZ or TOPS as the GRID
+// section gives it: by the data keyword, by DXV/DYV/DZV, or by EQUALS
+// records, applied in deck order. Remembers which cells the deck set.
+class CartesianArray
+{
+public:
+    CartesianArray(std::string name, const std::array<int, 3>& dims)
+        : name_  (std::move(name))
+        , dims_  (dims)
+        , values_(this->volume(), 0.0)
+        , given_ (this->volume(), false)
+    {}
+
+    const std::string& name() const { return this->name_; }
+    std::vector<double>& values() { return this->values_; }
+    const std::vector<double>& values() const { return this->values_; }
+
+    // Whether the deck set the value of any cell with global index in
+    // [begin, end).
+    bool anyGiven(const std::size_t begin, const std::size_t end) const
+    {
+        return std::any_of(this->given_.begin() + begin,
+                           this->given_.begin() + end,
+                           [](const bool given) { return given; });
+    }
+
+    // Data keyword: values for the first cells in natural order; at least
+    // the top layer and at most the whole grid.
+    void assign(const DeckKeyword& keyword)
+    {
+        const auto& data = keyword.getSIDoubleData();
+        if ((data.size() < this->area()) || (data.size() > this->volume())) {
+            throw std::invalid_argument(this->name_ + " size mismatch");
+        }
+
+        for (std::size_t g = 0; g < data.size(); ++g) {
+            this->set(g, data[g]);
+        }
+    }
+
+    // DXV, DYV or DZV: one value for each index along direction `dim`.
+    void assignVector(const DeckKeyword& keyword, const std::size_t dim)
+    {
+        const auto& data = keyword.getSIDoubleData();
+        if (data.size() != static_cast<std::size_t>(this->dims_[dim])) {
+            throw std::invalid_argument(keyword.name() + " size mismatch");
+        }
+
+        std::array<int, 3> ijk{};
+        for (ijk[2] = 0; ijk[2] < this->dims_[2]; ++ijk[2]) {
+            for (ijk[1] = 0; ijk[1] < this->dims_[1]; ++ijk[1]) {
+                for (ijk[0] = 0; ijk[0] < this->dims_[0]; ++ijk[0]) {
+                    this->set(this->globalIndex(ijk), data[ijk[dim]]);
+                }
+            }
+        }
+    }
+
+    // EQUALS record: one value for the cells of the box.
+    void assign(const Box& box, const double value)
+    {
+        for (const auto& cell : box.index_list()) {
+            this->set(cell.global_index, value);
+        }
+    }
+
+    /*
+      Completes the array once all input is read. Every cell of the top layer
+      must be given. A cell below the top layer which the deck did not set
+      takes the value of the cell above, plus the thickness of that cell when
+      `dz` is given, i.e. for TOPS.
+
+      Cells in contact are detected by strict numerical comparison of their
+      corner depths, so a TOPS value the deck did set is replaced by the
+      bottom depth of the cell above when the two agree to within 1e-6 m.
+      This gives bitwise equality where a fully specified TOPS would
+      otherwise typically not; barriers must be thicker than that to be
+      retained.
+    */
+    void complete(const std::vector<double>* dz)
+    {
+        for (std::size_t g = 0; g < this->area(); ++g) {
+            if (!this->given_[g]) {
+                const auto ijk = GridDims(this->dims_).getIJK(g);
+                throw std::invalid_argument {
+                    fmt::format("{} is not specified for cell ({},{},{}) in the top layer",
+                                this->name_, ijk[0] + 1, ijk[1] + 1, ijk[2] + 1)
+                };
+            }
+        }
+
+        constexpr double z_tolerance = 1e-6;
+        for (std::size_t g = this->area(); g < this->volume(); ++g) {
+            const std::size_t above = g - this->area();
+            const double nextValue = this->values_[above]
+                + ((dz != nullptr) ? (*dz)[above] : 0.0);
+
+            if (!this->given_[g]) {
+                this->values_[g] = nextValue;
+            }
+            else if ((dz != nullptr) && (std::abs(nextValue - this->values_[g]) < z_tolerance)) {
+                this->values_[g] = nextValue;
+            }
+        }
+    }
+
+private:
+    std::string name_;
+    std::array<int, 3> dims_;
+    std::vector<double> values_;
+    std::vector<bool> given_;
+
+    std::size_t area() const { return dims_[0] * dims_[1]; }
+    std::size_t volume() const { return this->area() * dims_[2]; }
+
+    std::size_t globalIndex(const std::array<int, 3>& ijk) const
+    {
+        return ijk[0] + dims_[0] * (ijk[1] + dims_[1] * ijk[2]);
+    }
+
+    void set(const std::size_t g, const double value)
+    {
+        this->values_[g] = value;
+        this->given_[g] = true;
+    }
+};
+
+// Reads DX, DY, DZ and TOPS from the GRID section, in that order, honouring
+// BOX for the EQUALS records. The arrays are not yet completed.
+std::array<CartesianArray, 4> readCartesianArrays(const Deck& deck, const GridDims& dims)
+{
+    auto arrays = std::array {
+        CartesianArray { "DX",   dims.getNXYZ() },
+        CartesianArray { "DY",   dims.getNXYZ() },
+        CartesianArray { "DZ",   dims.getNXYZ() },
+        CartesianArray { "TOPS", dims.getNXYZ() },
+    };
+
+    const auto find = [&arrays](const std::string& name) {
+        return std::find_if(arrays.begin(), arrays.end(),
+                            [&name](const CartesianArray& array)
+                            { return array.name() == name; });
+    };
+
+    const auto& length = deck.getActiveUnitSystem().parse("Length");
+
+    Box box(dims,
+            [](const std::size_t) { return true; },
+            [](const std::size_t g) { return g; });
+
+    forEachGridKeyword(deck, [&](const DeckKeyword& keyword) {
+        const auto& name = keyword.name();
+
+        if (name == ParserKeywords::BOX::keywordName) {
+            box.update(keyword.getRecord(0));
+        }
+        else if (name == ParserKeywords::ENDBOX::keywordName) {
+            box.reset();
+        }
+        else if (name == ParserKeywords::EQUALS::keywordName) {
+            // A record with defaulted box items inherits the box of the
+            // record before it, but not past the end of the keyword.
+            auto recordBox = box;
+            for (const auto& record : keyword) {
+                recordBox.update(record);
+
+                if (auto array = find(equalsTarget(record)); array != arrays.end()) {
+                    const auto value = record.getItem<ParserKeywords::EQUALS::value>().get<double>(0);
+                    array->assign(recordBox, length.convertRawToSi(value));
+                }
+            }
+        }
+        else if (auto array = find(name); array != arrays.end()) {
+            array->assign(keyword);
+        }
+        else if (name == ParserKeywords::DXV::keywordName) {
+            arrays[0].assignVector(keyword, 0);
+        }
+        else if (name == ParserKeywords::DYV::keywordName) {
+            arrays[1].assignVector(keyword, 1);
+        }
+        else if (name == ParserKeywords::DZV::keywordName) {
+            arrays[2].assignVector(keyword, 2);
+        }
+    });
+
+    return arrays;
 }
 
 }
@@ -569,7 +824,7 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
         const std::string messages[GT_SIZE] {
             "COORD with ZCORN creates a corner-point grid",
             "DEPTHZ with DXV, DYV, DZV creates a cartesian grid",
-            "TOPS with DX/DXV, DY/DYV, DZ/DZV creates a cartesian grid",
+            "TOPS with DX/DXV, DY/DYV, DZ/DZV (as arrays or set with EQUALS) creates a cartesian grid",
             "RADIAL with DR/DRV, DTHETA/DTHETAV, DZ/DZV and TOPS creates a cylindrical grid",
             "SPIDER with DR/DRV, DTHETA/DTHETAV, DZ/DZV and TOPS creates a spider grid",
             "GDFILE reads a grid from file"};
@@ -886,9 +1141,16 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
     void EclipseGrid::initDTOPSGrid(const Deck& deck) {
       OpmLog::info(fmt::format("\nCreating grid from keywords DX, DY, DZ and TOPS"));
 
-        std::vector<double> DX = EclipseGrid::createDVector(  this->getNXYZ(), 0 , "DX" , "DXV" , deck);
-        std::vector<double> DY = EclipseGrid::createDVector(  this->getNXYZ(), 1 , "DY" , "DYV" , deck);
-        std::vector<double> DZ = EclipseGrid::createDVector(  this->getNXYZ(), 2 , "DZ" , "DZV" , deck);
+        auto arrays = readCartesianArrays(deck, *this);
+        auto& [dxArray, dyArray, dzArray, topsArray] = arrays;
+
+        for (auto* array : { &dxArray, &dyArray, &dzArray }) {
+            array->complete(nullptr);
+        }
+
+        std::vector<double>& DX = dxArray.values();
+        std::vector<double>& DY = dyArray.values();
+        std::vector<double>& DZ = dzArray.values();
 
         // A fracture cell takes all its geometry from its matrix twin, so DX, DY
         // and DZ given for the fracture half are not used. Say so when they differ.
@@ -901,16 +1163,15 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
             const bool dpgrid = deck.hasKeyword<ParserKeywords::DPGRID>();
             const std::size_t half = this->getCartesianSize() / 2;
             std::size_t replaced = 0;
-            for (const auto& [sizes, key] : {std::pair{&DX, "DX"}, std::pair{&DY, "DY"}, std::pair{&DZ, "DZ"}}) {
-                // An array given for the upper (matrix) layers only is repeated
+            for (const auto* array : { &dxArray, &dyArray, &dzArray }) {
+                // Sizes given for the upper (matrix) layers only are repeated
                 // downwards: then the deck gave no sizes for the fracture cells.
-                if (deck.hasKeyword(key) &&
-                    (deck[key].back().getSIDoubleData().size() < this->getCartesianSize()))
-                {
+                if (!array->anyGiven(half, this->getCartesianSize())) {
                     continue;
                 }
+                const auto& sizes = array->values();
                 for (std::size_t g = 0; g < half; ++g) {
-                    replaced += ((*sizes)[this->fractureTwin(g)] != (*sizes)[g]);
+                    replaced += (sizes[this->fractureTwin(g)] != sizes[g]);
                 }
             }
             if (dpgrid) {
@@ -933,7 +1194,8 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
             }
         }
 
-        std::vector<double> TOPS = EclipseGrid::createTOPSVector( this->getNXYZ(), DZ , deck );
+        topsArray.complete(&DZ);
+        const std::vector<double>& TOPS = topsArray.values();
 
         m_coord = makeCoordDxDyDzTops(DX, DY, DZ, TOPS);
         m_zcorn = makeZcornDzTops(DZ, TOPS);
@@ -1627,14 +1889,20 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
             return false;
     }
 
+    // Each of DX, DY, DZ and TOPS is specified when given as a data keyword,
+    // as DXV/DYV/DZV, or by an EQUALS record of the GRID section.
     bool EclipseGrid::hasDTOPSKeywords(const Deck& deck) {
-        if ((deck.hasKeyword<ParserKeywords::DX>() || deck.hasKeyword<ParserKeywords::DXV>()) &&
-            (deck.hasKeyword<ParserKeywords::DY>() || deck.hasKeyword<ParserKeywords::DYV>()) &&
-            (deck.hasKeyword<ParserKeywords::DZ>() || deck.hasKeyword<ParserKeywords::DZV>()) &&
-            deck.hasKeyword<ParserKeywords::TOPS>())
-            return true;
-        else
-            return false;
+        const auto specified = [&deck](const std::string& key, const std::string& vkey)
+        {
+            return deck.hasKeyword(key)
+                || (!vkey.empty() && deck.hasKeyword(vkey))
+                || hasEqualsRecord(deck, key);
+        };
+
+        return specified("DX", "DXV")
+            && specified("DY", "DYV")
+            && specified("DZ", "DZV")
+            && specified("TOPS", "");
     }
 
     void EclipseGrid::assertVectorSize(const std::vector<double>& vector , std::size_t expectedSize , const std::string& vectorName) {
@@ -1642,120 +1910,6 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
             throw std::invalid_argument("Wrong size for keyword: " + vectorName + ". Expected: " + std::to_string(expectedSize) + " got: " + std::to_string(vector.size()));
     }
 
-
-    /*
-      The body of the for loop in this method looks slightly
-      peculiar. The situation is as follows:
-
-        1. The EclipseGrid class will assemble the necessary keywords
-           and create an ert ecl_grid instance.
-
-        2. The ecl_grid instance will export ZCORN, COORD and ACTNUM
-           data which will be used by the UnstructureGrid constructor
-           in opm-core. If the ecl_grid is created with ZCORN as an
-           input keyword that data is retained in the ecl_grid
-           structure, otherwise the ZCORN data is created based on the
-           internal cell geometries.
-
-        3. When constructing the UnstructuredGrid structure strict
-           numerical comparisons of ZCORN values are used to detect
-           cells in contact, if all the elements the elements in the
-           TOPS vector are specified[1] we will typically not get
-           bitwise equality between the bottom of one cell and the top
-           of the next.
-
-       To remedy this we enforce bitwise equality with the
-       construction:
-
-          if (std::abs(nextValue - TOPS[targetIndex]) < z_tolerance)
-             TOPS[targetIndex] = nextValue;
-
-       [1]: This is of course assuming the intention is to construct a
-            fully connected space covering grid - if that is indeed
-            not the case the barriers must be thicker than 1e-6m to be
-            retained.
-    */
-
-    std::vector<double> EclipseGrid::createTOPSVector(const std::array<int, 3>& dims,
-            const std::vector<double>& DZ, const Deck& deck)
-    {
-        std::size_t volume = dims[0] * dims[1] * dims[2];
-        std::size_t area = dims[0] * dims[1];
-        const auto& TOPSKeyWord = deck.get<ParserKeywords::TOPS>().back();
-        std::vector<double> TOPS = TOPSKeyWord.getSIDoubleData();
-
-        if (TOPS.size() >= area) {
-            std::size_t initialTOPSize = TOPS.size();
-            TOPS.resize( volume );
-
-            for (std::size_t targetIndex = area; targetIndex < volume; targetIndex++) {
-                std::size_t sourceIndex = targetIndex - area;
-                double nextValue = TOPS[sourceIndex] + DZ[sourceIndex];
-
-                if (targetIndex >= initialTOPSize)
-                    TOPS[targetIndex] = nextValue;
-                else {
-                    constexpr double z_tolerance = 1e-6;
-                    if (std::abs(nextValue - TOPS[targetIndex]) < z_tolerance)
-                        TOPS[targetIndex] = nextValue;
-                }
-
-            }
-        }
-
-        if (TOPS.size() != volume)
-            throw std::invalid_argument("TOPS size mismatch");
-
-        return TOPS;
-    }
-
-std::vector<double> EclipseGrid::createDVector(const std::array<int,3>& dims, std::size_t dim, const std::string& DKey,
-            const std::string& DVKey, const Deck& deck)
-    {
-        std::size_t volume = dims[0] * dims[1] * dims[2];
-        std::vector<double> D;
-        if (deck.hasKeyword(DKey)) {
-            D = deck[DKey].back().getSIDoubleData();
-
-            const std::size_t area = dims[0] * dims[1];
-            if (D.size() >= area && D.size() < volume) {
-                /*
-                  Only the top layer is required; for layers below the
-                  top layer the value from the layer above is used.
-                */
-                std::size_t initialDSize = D.size();
-                D.resize( volume );
-                for (std::size_t targetIndex = initialDSize; targetIndex < volume; targetIndex++) {
-                    std::size_t sourceIndex = targetIndex - area;
-                    D[targetIndex] = D[sourceIndex];
-                }
-            }
-
-            if (D.size() != volume)
-                throw std::invalid_argument(DKey + " size mismatch");
-        } else {
-            const auto& DVKeyWord = deck[DVKey].back();
-            const std::vector<double>& DV = DVKeyWord.getSIDoubleData();
-            if (DV.size() != static_cast<std::size_t>(dims[dim]))
-                throw std::invalid_argument(DVKey + " size mismatch");
-            D.resize( volume );
-            scatterDim( dims , dim , DV , D );
-        }
-        return D;
-    }
-
-
-    void EclipseGrid::scatterDim(const std::array<int, 3>& dims , std::size_t dim , const std::vector<double>& DV , std::vector<double>& D) {
-        int index[3];
-        for (index[2] = 0;  index[2] < dims[2]; index[2]++) {
-            for (index[1] = 0; index[1] < dims[1]; index[1]++) {
-                for (index[0] = 0;  index[0] < dims[0]; index[0]++) {
-                    std::size_t globalIndex = index[2] * dims[1] * dims[0] + index[1] * dims[0] + index[0];
-                    D[globalIndex] = DV[ index[dim] ];
-                }
-            }
-        }
-    }
 
     bool EclipseGrid::allEqual(const std::vector<double> &v) {
         auto comp = [](double x, double y) { return std::fabs(x - y) < 1e-12; };
