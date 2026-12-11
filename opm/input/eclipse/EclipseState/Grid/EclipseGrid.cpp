@@ -35,6 +35,7 @@
 #include <opm/io/eclipse/EclOutput.hpp>
 #include <opm/io/eclipse/PaddedOutputString.hpp>
 
+#include <opm/input/eclipse/EclipseState/Grid/CheckedGridIndex.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/LgrCollection.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/Box.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldProps.hpp>
@@ -3216,10 +3217,11 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
         }
         const auto &aqunum_keywords = deck.getKeywordList<AQUNUM>();
         for (const auto &keyword : aqunum_keywords) {
-            for (const auto &record : *keyword) {
-                const std::size_t i = record.getItem<AQUNUM::I>().get<int>(0) - 1;
-                const std::size_t j = record.getItem<AQUNUM::J>().get<int>(0) - 1;
-                const std::size_t k = record.getItem<AQUNUM::K>().get<int>(0) - 1;
+            for (std::size_t r = 0; r < keyword->size(); ++r) {
+                const auto& record = keyword->getRecord(r);
+                const auto i = checkedGridIndex(record.getItem<AQUNUM::I>(), this->getNX(), 'I', r, keyword->location());
+                const auto j = checkedGridIndex(record.getItem<AQUNUM::J>(), this->getNY(), 'J', r, keyword->location());
+                const auto k = checkedGridIndex(record.getItem<AQUNUM::K>(), this->getNZ(), 'K', r, keyword->location());
                 const std::size_t global_index = this->getGlobalIndex(i, j, k);
                 this->m_aquifer_cells.insert(global_index);
 
