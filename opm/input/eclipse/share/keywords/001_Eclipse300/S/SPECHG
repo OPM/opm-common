@@ -1,0 +1,19 @@
+{
+  "name": "SPECHG",
+  "description": "Specific heat of the gas phase of the components, the constant term A of cp = A + B (T - Tref) (SPECHH gives B), as the enthalpy h = A (T - Tref) + 0.5 B (T - Tref)^2. Tref is the standard temperature of STCOND. One value per component, in the order of CNAMES. One record per reservoir EOS region. The values are per unit mass (kJ/kg/K or Btu/lb/R). The pressure-enthalpy formulation (ENTHALPY) uses it as the ideal-gas heat capacity.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": {
+    "keyword": "TABDIMS",
+    "item": "NUM_EOS_RES"
+  },
+  "items": [
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "Energy/Mass*AbsoluteTemperature"
+    }
+  ]
+}

@@ -60,6 +60,26 @@ struct ComponentCp {
     //! The reference temperature T0 of the enthalpy datum [K].
     static constexpr Scalar referenceTemperature() { return 298.15; }
 
+    /*!
+     * \brief The heat capacity of the linear form of the specific-heat keywords (SPECHG and
+     *        SPECHH), cp(T) = A + B (T - Tref): c0 = A - B Tref, c1 = B and c2 = c3 = 0.
+     *
+     * The enthalpy integral keeps its datum, T0 = referenceTemperature(), whatever Tref is: it
+     * differs from A (T - Tref) + 0.5 B (T - Tref)^2 by a constant of the component, which does
+     * not change an energy balance.
+     *
+     * \param A the heat capacity at Tref [J/(mol K)]
+     * \param B its slope [J/(mol K^2)]
+     * \param Tref the temperature at which cp = A [K] (the standard temperature of STCOND)
+     * \param tMin, tMax the temperature range in which the heat capacity is used [K]
+     */
+    static constexpr ComponentCp fromSpecificHeat(const Scalar A,
+                                                  const Scalar B,
+                                                  const Scalar Tref,
+                                                  const Scalar tMin,
+                                                  const Scalar tMax)
+    { return {A - B * Tref, B, Scalar(0), Scalar(0), tMin, tMax}; }
+
     //! cp(T) [J/(mol K)]. Generic in the evaluation type (double or AD).
     template <class Eval>
     Eval heatCapacity(const Eval& T) const
