@@ -634,6 +634,162 @@ BOOST_AUTO_TEST_CASE(AllActiveExportActnum) {
     BOOST_CHECK_EQUAL( 1000U , actnum.size());
 }
 
+namespace {
+
+// 3x2x4 block-centred grid given by data arrays.
+Opm::Deck createDTOPSArrayDeck()
+{
+    return Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 3 2 4 /
+FIELD
+GRID
+TOPS
+ 6*8000 6*8010 6*8030 6*8060 /
+DX
+ 24*100 /
+DY
+ 24*200 /
+DZ
+ 6*10 6*20 6*30 6*40 /
+PORO
+ 24*0.25 /
+EDIT
+)");
+}
+
+// The same grid given with EQUALS, the layers below the first by defaulted
+// box items after a BOX, and the DZ of the last two layers by one record.
+Opm::Deck createDTOPSEqualsDeck()
+{
+    return Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 3 2 4 /
+FIELD
+GRID
+EQUALS
+ 'TOPS' 8000 1 3 1 2 1 1 /
+ 'DX'    100 1 3 1 2 1 4 /
+ 'DY'    200 /
+ 'PORO' 0.25 /
+/
+BOX
+ 1 3 1 2 2 2 /
+EQUALS
+ 'TOPS' 8010 /
+ 'DZ'     20 /
+ 'TOPS' 8030 1 3 1 2 3 3 /
+ 'DZ'     30 /
+ 'TOPS' 8060 1 3 1 2 4 4 /
+ 'DZ'     40 /
+/
+ENDBOX
+EQUALS
+ 'DZ'     10 1 3 1 2 1 1 /
+/
+EDIT
+)");
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(CartesianGridFromEQUALS) {
+    const auto arrayDeck = createDTOPSArrayDeck();
+    const auto equalsDeck = createDTOPSEqualsDeck();
+
+    BOOST_CHECK(Opm::EclipseGrid::hasCartesianKeywords(equalsDeck));
+
+    const Opm::EclipseState arrayState(arrayDeck);
+    const Opm::EclipseState equalsState(equalsDeck);
+
+    const auto& arrayGrid = arrayState.getInputGrid();
+    const auto& equalsGrid = equalsState.getInputGrid();
+
+    BOOST_CHECK_EQUAL(equalsGrid.getNumActive(), 24U);
+    BOOST_CHECK(arrayGrid.getCOORD() == equalsGrid.getCOORD());
+    BOOST_CHECK(arrayGrid.getZCORN() == equalsGrid.getZCORN());
+    BOOST_CHECK_CLOSE(equalsGrid.getCellDepth(0), 8005.0 * Opm::unit::feet, 1.0e-10);
+    BOOST_CHECK_CLOSE(equalsGrid.getCellVolume(6), 100.0 * 200.0 * 20.0 * Opm::unit::cubic(Opm::unit::feet), 1.0e-10);
+
+    BOOST_CHECK(arrayState.fieldProps().get_double("PORO") == equalsState.fieldProps().get_double("PORO"));
+}
+
+BOOST_AUTO_TEST_CASE(CartesianGridFromEQUALSTopLayerOnly) {
+    // Only the top layer is given: the sizes are repeated downwards and TOPS
+    // follows from DZ, as for data arrays covering the top layer only.
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 2 2 3 /
+GRID
+EQUALS
+ 'DX'   100 1 2 1 2 1 1 /
+ 'DY'   100 1 2 1 2 1 1 /
+ 'DZ'    10 1 2 1 2 1 1 /
+ 'TOPS' 2000 1 2 1 2 1 1 /
+/
+EDIT
+)");
+
+    const Opm::EclipseGrid grid(deck);
+    BOOST_CHECK_EQUAL(grid.getNumActive(), 12U);
+    BOOST_CHECK_CLOSE(grid.getCellDepth(0, 0, 0), 2005.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellDepth(1, 1, 1), 2015.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellDepth(0, 1, 2), 2025.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellVolume(1, 0, 2), 100.0 * 100.0 * 10.0, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(CartesianGridEQUALSOverridesArray) {
+    // Arrays and EQUALS apply in deck order.
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 2 1 2 /
+GRID
+EQUALS
+ 'DX' 50 /
+/
+DX
+ 4*100 /
+DY
+ 4*100 /
+DZ
+ 4*10 /
+TOPS
+ 2*2000 /
+EQUALS
+ 'DZ' 30 1 1 1 1 2 2 /
+/
+EDIT
+)");
+
+    const Opm::EclipseGrid grid(deck);
+    BOOST_CHECK_CLOSE(grid.getCellVolume(0, 0, 0), 100.0 * 100.0 * 10.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellVolume(0, 0, 1), 100.0 * 100.0 * 30.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellVolume(1, 0, 1), 100.0 * 100.0 * 10.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellDepth(0, 0, 1), 2025.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(grid.getCellDepth(1, 0, 1), 2015.0, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(CartesianGridEQUALSMissingTopLayer) {
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+ 2 1 2 /
+GRID
+DX
+ 4*100 /
+DY
+ 4*100 /
+DZ
+ 4*10 /
+EQUALS
+ 'TOPS' 2000 1 2 1 1 2 2 /
+/
+EDIT
+)");
+
+    BOOST_CHECK(Opm::EclipseGrid::hasCartesianKeywords(deck));
+    BOOST_CHECK_THROW(Opm::EclipseGrid{ deck }, std::invalid_argument);
+}
+
 BOOST_AUTO_TEST_CASE(CornerPointSizeMismatchCOORD) {
     const char* deckData =
         "RUNSPEC\n"
@@ -3617,7 +3773,7 @@ DIMENS
         return e.what() == std::string(R"(The grid must be specified using one of these options:
     COORD with ZCORN creates a corner-point grid
     DEPTHZ with DXV, DYV, DZV creates a cartesian grid
-    TOPS with DX/DXV, DY/DYV, DZ/DZV creates a cartesian grid
+    TOPS with DX/DXV, DY/DYV, DZ/DZV (as arrays or set with EQUALS) creates a cartesian grid
     RADIAL with DR/DRV, DTHETA/DTHETAV, DZ/DZV and TOPS creates a cylindrical grid
     SPIDER with DR/DRV, DTHETA/DTHETAV, DZ/DZV and TOPS creates a spider grid
     GDFILE reads a grid from file)");
@@ -3660,7 +3816,7 @@ PORO
 
     BOOST_CHECK_EXCEPTION(Opm::EclipseGrid grid(deck), std::invalid_argument, [](const std::invalid_argument& e) {
         return e.what() == std::string(R"(The specification of the grid is ambiguous:
-    TOPS with DX/DXV, DY/DYV, DZ/DZV creates a cartesian grid
+    TOPS with DX/DXV, DY/DYV, DZ/DZV (as arrays or set with EQUALS) creates a cartesian grid
     SPIDER with DR/DRV, DTHETA/DTHETAV, DZ/DZV and TOPS creates a spider grid)");
     });
 }
