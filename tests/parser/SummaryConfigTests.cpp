@@ -130,10 +130,10 @@ AQUNUM
 /
 AQUCON
 -- #    I1 I2  J1 J2   K1  K2    Face
-   4    1  1   16 18   19  20   'I-'    / connecting cells
-   5    2  2   16 18   19  20   'I-'    / connecting cells
-   6    3  3   16 18   19  20   'I-'    / connecting cells
-   7    4  4   16 18   19  20   'I-'    / connecting cells
+   4    1  1    3  5    9  10   'I-'    / connecting cells
+   5    2  2    3  5    9  10   'I-'    / connecting cells
+   6    3  3    3  5    9  10   'I-'    / connecting cells
+   7    4  4    3  5    9  10   'I-'    / connecting cells
 /
 REGIONS
 FIPNUM
@@ -149,9 +149,9 @@ AQUCT
 3    2040     1*    1000   .3    3.0e-5     1330     10     360.0   1   1* /
 /
 AQUANCON
-1     1   10     10    2    10  10   'I-'      0.88      1  /
+1     1   10      2   10    10  10   'I-'      0.88      1  /
 2     9   10     10    10    10  10   'I+'      0.88      1  /
-3     9   9      8    10    9   8   'I+'      0.88      1  /
+3     9   9      8    10    8   9   'I+'      0.88      1  /
 /
 SCHEDULE
 WELSPECS

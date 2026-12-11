@@ -117,6 +117,7 @@ list(APPEND MAIN_SOURCE_FILES
   opm/input/eclipse/EclipseState/Grid/BoxManager.cpp
   opm/input/eclipse/EclipseState/Grid/Carfin.cpp
   opm/input/eclipse/EclipseState/Grid/CarfinManager.cpp
+  opm/input/eclipse/EclipseState/Grid/CheckedGridIndex.cpp
   opm/input/eclipse/EclipseState/Grid/LgrCollection.cpp
   opm/input/eclipse/EclipseState/Grid/LgrConnectionCheck.cpp
   opm/input/eclipse/EclipseState/Grid/EclipseGrid.cpp

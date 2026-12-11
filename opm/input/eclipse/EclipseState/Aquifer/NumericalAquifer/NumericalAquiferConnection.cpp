@@ -20,6 +20,7 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 
+#include <opm/input/eclipse/EclipseState/Grid/CheckedGridIndex.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
@@ -45,8 +46,9 @@ namespace Opm {
         const auto& aqucon_keywords = deck.getKeywordList<AQUCON>();
         for (const auto& keyword : aqucon_keywords) {
             OpmLog::info(OpmInputError::format("Initializing numerical aquifer connections from {keyword} in {file} line {line}", keyword->location()));
-            for (const auto& record : *keyword) {
-                const auto cons_from_record = NumericalAquiferConnection::connectionsFromSingleRecord(grid, record);
+            for (std::size_t r = 0; r < keyword->size(); ++r) {
+                const auto cons_from_record = NumericalAquiferConnection::connectionsFromSingleRecord(grid, keyword->getRecord(r),
+                                                                                                      r, keyword->location());
                 for (auto con : cons_from_record) {
                     const std::size_t aqu_id = con.aquifer_id;
                     const std::size_t global_index = con.global_index;
@@ -85,15 +87,16 @@ namespace Opm {
 
     std::vector<NumericalAquiferConnection>
     NumericalAquiferConnection::
-    connectionsFromSingleRecord(const EclipseGrid& grid, const DeckRecord& record) {
+    connectionsFromSingleRecord(const EclipseGrid& grid, const DeckRecord& record,
+                                const std::size_t recordIndex, const KeywordLocation& location) {
         std::vector<NumericalAquiferConnection> cons;
 
-        const std::size_t i1 = record.getItem<AQUCON::I1>().get<int>(0) - 1;
-        const std::size_t j1 = record.getItem<AQUCON::J1>().get<int>(0) - 1;
-        const std::size_t k1 = record.getItem<AQUCON::K1>().get<int>(0) - 1;
-        const std::size_t i2 = record.getItem<AQUCON::I2>().get<int>(0) - 1;
-        const std::size_t j2 = record.getItem<AQUCON::J2>().get<int>(0) - 1;
-        const std::size_t k2 = record.getItem<AQUCON::K2>().get<int>(0) - 1;
+        const auto [i1, i2] = checkedGridIndexRange(record.getItem<AQUCON::I1>(), record.getItem<AQUCON::I2>(),
+                                                    grid.getNX(), 'I', recordIndex, location);
+        const auto [j1, j2] = checkedGridIndexRange(record.getItem<AQUCON::J1>(), record.getItem<AQUCON::J2>(),
+                                                    grid.getNY(), 'J', recordIndex, location);
+        const auto [k1, k2] = checkedGridIndexRange(record.getItem<AQUCON::K1>(), record.getItem<AQUCON::K2>(),
+                                                    grid.getNZ(), 'K', recordIndex, location);
 
         const bool allow_internal_cells = DeckItem::to_bool( record.getItem<AQUCON::ALLOW_INTERNAL_CELLS>().getTrimmedString(0) );
 
