@@ -55,10 +55,24 @@
 
 namespace {
 
+    // GASWAT in a compositional run (COMPS without CO2STORE/H2STORE) is the
+    // gas-water equation-of-state option. Black-oil storage runs use
+    // the GASWAT keyword only to activate the gas and water phases.
+    bool isCompositionalGasWat(const Opm::Deck& deck)
+    {
+        return deck.hasKeyword<Opm::ParserKeywords::GASWAT>()
+            && deck.hasKeyword<Opm::ParserKeywords::COMPS>()
+            && !deck.hasKeyword<Opm::ParserKeywords::CO2STORE>()
+            && !deck.hasKeyword<Opm::ParserKeywords::CO2STOR>()
+            && !deck.hasKeyword<Opm::ParserKeywords::H2STORE>();
+    }
+
     Opm::Phases inferActivePhases(const Opm::Deck& deck)
     {
+        // OBS: The compositional GASWAT option models exactly the gas and aqueous
+        // phases, so an OIL keyword is ignored.
         return {
-            deck.hasKeyword<Opm::ParserKeywords::OIL>(),
+            deck.hasKeyword<Opm::ParserKeywords::OIL>() && !isCompositionalGasWat(deck),
             deck.hasKeyword<Opm::ParserKeywords::GAS>() || deck.hasKeyword<Opm::ParserKeywords::GASWAT>(),
             deck.hasKeyword<Opm::ParserKeywords::WATER>() || deck.hasKeyword<Opm::ParserKeywords::GASWAT>(),
             deck.hasKeyword<Opm::ParserKeywords::SOLVENT>(),
@@ -888,6 +902,7 @@ Runspec::Runspec(const Deck& deck)
     , m_co2sol     (false)
     , m_h2sol      (false)
     , m_h2storage  (false)
+    , m_gaswat     (false)
     , m_micp       (false)
     , m_mech       (false)
     , m_temp       (false)
@@ -948,6 +963,23 @@ Runspec::Runspec(const Deck& deck)
                     "\nThe CO2 storage option is given. Activate GAS, plus WATER or OIL."
                 };
             }
+        }
+
+        if (isCompositionalGasWat(deck)) {
+            m_gaswat = true;
+
+            const auto& location = runspecSection.get<ParserKeywords::GASWAT>().back().location();
+            const bool phaseKeywords = runspecSection.hasKeyword<ParserKeywords::OIL>()
+                || runspecSection.hasKeyword<ParserKeywords::WATER>()
+                || runspecSection.hasKeyword<ParserKeywords::GAS>();
+            const auto msg = fmt::format("\nThe GASWAT option is given in a compositional run. "
+                                         "The gas and aqueous phases are modelled with the "
+                                         "Soreide-Whitson modified Peng-Robinson equation of "
+                                         "state, with H2O as a component.{}",
+                                         phaseKeywords
+                                         ? " The OIL, WATER and GAS keywords are ignored."
+                                         : "");
+            OpmLog::note(location.format(msg + "\nIn {file} line {line}."));
         }
 
         if (runspecSection.hasKeyword<ParserKeywords::CO2SOL>()) {
@@ -1081,6 +1113,7 @@ Runspec Runspec::serializationTestObject()
     result.m_co2sol = true;
     result.m_h2sol = true;
     result.m_h2storage = true;
+    result.m_gaswat = true;
     result.m_micp = true;
     result.m_mech = true;
     result.m_temp = true;
@@ -1186,6 +1219,11 @@ bool Runspec::h2Storage() const noexcept
     return this->m_h2storage;
 }
 
+bool Runspec::gasWat() const noexcept
+{
+    return this->m_gaswat && this->compositional();
+}
+
 bool Runspec::micp() const noexcept
 {
     return this->m_micp;
@@ -1272,6 +1310,7 @@ bool Runspec::rst_cmp(const Runspec& full_spec, const Runspec& rst_spec)
         full_spec.m_co2sol == rst_spec.m_co2sol &&
         full_spec.m_h2sol == rst_spec.m_h2sol &&
         full_spec.m_h2storage == rst_spec.m_h2storage &&
+        full_spec.m_gaswat == rst_spec.m_gaswat &&
         full_spec.m_micp == rst_spec.m_micp &&
         full_spec.m_mech == rst_spec.m_mech &&
         full_spec.m_frac == rst_spec.m_frac &&
@@ -1308,6 +1347,7 @@ bool Runspec::operator==(const Runspec& data) const
         && (this->m_co2sol == data.m_co2sol)
         && (this->m_h2sol == data.m_h2sol)
         && (this->m_h2storage == data.m_h2storage)
+        && (this->m_gaswat == data.m_gaswat)
         && (this->m_micp == data.m_micp)
         && (this->m_mech == data.m_mech)
         && (this->m_frac == data.m_frac)

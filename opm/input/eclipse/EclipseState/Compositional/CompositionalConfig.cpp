@@ -33,6 +33,7 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/A.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/B.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/D.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/F.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/L.hpp>
@@ -243,6 +244,7 @@ namespace {
         switch (eos) {
             case EOSType::PR:
             case EOSType::PRCORR:
+            case EOSType::PRSW:
                 return {pengRobinsonOmegaA, pengRobinsonOmegaB};
             case EOSType::RK:
             case EOSType::SRK:
@@ -452,6 +454,10 @@ namespace {
             std::pair {"LBCCOEF"sv, section.hasKeyword<Opm::ParserKeywords::LBCCOEF>() },
             std::pair {"FACTLI"sv,  section.hasKeyword<Opm::ParserKeywords::FACTLI>() },
             std::pair {"PARACHOR"sv, section.hasKeyword<Opm::ParserKeywords::PARACHOR>() },
+            std::pair {"AQCOEF"sv,  section.hasKeyword<Opm::ParserKeywords::AQCOEF>() },
+            std::pair {"BICAQ1"sv,  section.hasKeyword<Opm::ParserKeywords::BICAQ1>() },
+            std::pair {"BICAQ2"sv,  section.hasKeyword<Opm::ParserKeywords::BICAQ2>() },
+            std::pair {"BICAQ3"sv,  section.hasKeyword<Opm::ParserKeywords::BICAQ3>() },
         };
 
         bool any_comp_prop_kw = false;
@@ -469,6 +475,187 @@ namespace {
         if (any_comp_prop_kw) {
             Opm::OpmLog::warning(msg);
         }
+    }
+
+    // The aqueous-phase keywords of GASWAT have no effect in a compositional
+    // run without that option.
+    void warningForGasWatKeywords(const Opm::PROPSSection& section)
+    {
+        using namespace std::string_view_literals;
+
+        const auto keywordCheckers = std::array {
+            std::pair {"AQCOEF"sv,   section.hasKeyword<Opm::ParserKeywords::AQCOEF>() },
+            std::pair {"BICAQ1"sv,   section.hasKeyword<Opm::ParserKeywords::BICAQ1>() },
+            std::pair {"BICAQ2"sv,   section.hasKeyword<Opm::ParserKeywords::BICAQ2>() },
+            std::pair {"BICAQ3"sv,   section.hasKeyword<Opm::ParserKeywords::BICAQ3>() },
+            std::pair {"DENAQA"sv,   section.hasKeyword<Opm::ParserKeywords::DENAQA>() },
+            std::pair {"VISCAQA"sv,  section.hasKeyword<Opm::ParserKeywords::VISCAQA>() },
+            std::pair {"SALINITY"sv, section.hasKeyword<Opm::ParserKeywords::SALINITY>() },
+        };
+
+        std::string ignored;
+        for (const auto& [kwname, hasKw] : keywordCheckers) {
+            if (hasKw) {
+                fmt::format_to(std::back_inserter(ignored), " {}", kwname);
+            }
+        }
+
+        if (!ignored.empty()) {
+            Opm::OpmLog::warning(fmt::format(" GASWAT is not active, the following keywords "
+                                             "of its aqueous phase in PROPS section will be "
+                                             "ignored:\n{}", ignored));
+        }
+    }
+
+    // BICAQ1, BICAQ2 and BICAQ3 as lower triangles with the defaulted entries
+    // empty. An absent keyword gives an empty vector.
+    std::array<std::vector<std::optional<double>>, 3>
+    readAqueousInteractions(const Opm::PROPSSection& props_section,
+                            const std::size_t bic_size)
+    {
+        using namespace Opm::ParserKeywords;
+        const std::array keywords {
+            getSinglePropsKeyword<BICAQ1>(props_section),
+            getSinglePropsKeyword<BICAQ2>(props_section),
+            getSinglePropsKeyword<BICAQ3>(props_section),
+        };
+
+        std::array<std::vector<std::optional<double>>, 3> result{};
+        for (std::size_t n = 0; n < keywords.size(); ++n) {
+            const auto* kw = keywords[n];
+            if (kw == nullptr) {
+                continue;
+            }
+
+            const auto& item = kw->getRecord(0).getItem(0);
+            if (item.data_size() > bic_size) {
+                throw Opm::OpmInputError {
+                    fmt::format("in keyword {}, {} values are specified, "
+                                "but at most {} values are expected",
+                                kw->name(), item.data_size(), bic_size),
+                    kw->location()
+                };
+            }
+
+            auto& values = result[n];
+            values.resize(bic_size);
+            for (std::size_t i = 0; i < item.data_size(); ++i) {
+                if (!item.defaultApplied(i)) {
+                    values[i] = item.getSIDouble(i);
+                }
+            }
+        }
+
+        return result;
+    }
+
+    // Throw an input error if the PROPS section has a keyword that is not
+    // supported with the compositional GASWAT option.
+    template <typename Keyword>
+    void rejectWithGasWat(const Opm::PROPSSection& props_section)
+    {
+        if (const auto* kw = getSinglePropsKeyword<Keyword>(props_section); kw != nullptr) {
+            throw Opm::OpmInputError {
+                fmt::format("{} is not supported with the compositional GASWAT option",
+                            kw->name()),
+                kw->location()
+            };
+        }
+    }
+
+    Opm::CompositionalConfig::GasWatProps
+    readGasWatProps(const Opm::PROPSSection& props_section,
+                    const std::vector<std::string>& comp_names)
+    {
+        Opm::CompositionalConfig::GasWatProps props;
+
+        // index of the CNAME component
+        const auto index_of = [&comp_names](std::string_view name) {
+            const auto pos = std::ranges::find(comp_names, name);
+            return (pos == comp_names.end())
+                ? -1 : static_cast<int>(std::distance(comp_names.begin(), pos));
+        };
+
+        // H2O (required!), N2, CO2, and H2S are special components in GASWAT with default
+        // properties
+        props.water_component = index_of("H2O");
+        if (props.water_component < 0) {
+            throw Opm::OpmInputError {
+                "GASWAT requires a component named H2O in CNAMES",
+                props_section.get<Opm::ParserKeywords::CNAMES>().back().location()
+            };
+        }
+        props.nitrogen_component = index_of("N2");
+        props.carbon_dioxide_component = index_of("CO2");
+        props.hydrogen_sulfide_component = index_of("H2S");
+
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::SALINITY>(props_section);
+            kw != nullptr)
+        {
+            // Molality is quoted in the same units in every unit system.
+            props.salinity = kw->getRecord(0)
+                .getItem<Opm::ParserKeywords::SALINITY::MOLALITY>().get<double>(0);
+            if (props.salinity < 0.0) {
+                throw Opm::OpmInputError {
+                    fmt::format("SALINITY must not be negative, but {} is given",
+                                props.salinity),
+                    kw->location()
+                };
+            }
+        }
+
+        if (const auto* kw = getSinglePropsKeyword<Opm::ParserKeywords::AQCOEF>(props_section);
+            kw != nullptr)
+        {
+            // A1 and A3 have fixed defaults in the keyword definition. The
+            // default of A2 depends on the salinity and is left empty.
+            using KW = Opm::ParserKeywords::AQCOEF;
+            const auto& record = kw->getRecord(0);
+            const auto& a2 = record.getItem<KW::A2>();
+            props.alpha_coefficients = {
+                record.getItem<KW::A1>().getSIDouble(0),
+                a2.defaultApplied(0) ? std::nullopt : std::optional<double>{a2.getSIDouble(0)},
+                record.getItem<KW::A3>().getSIDouble(0),
+            };
+        }
+
+        const std::size_t num_comps = comp_names.size();
+        const std::size_t bic_size = num_comps * (num_comps - 1) / 2;
+        props.aqueous_interaction = readAqueousInteractions(props_section, bic_size);
+
+        // The Ezrokhi aqueous-phase properties are rejected for now
+        rejectWithGasWat<Opm::ParserKeywords::DENAQA>(props_section);
+        rejectWithGasWat<Opm::ParserKeywords::VISCAQA>(props_section);
+
+        return props;
+    }
+
+    // GASWAT uses the Soreide-Whitson variant of Peng-Robinson, which neither
+    // the other equations of state nor the PRCORR variant combine with.  Every
+    // region gets the variant.  The regions whose equation of state from EOS or
+    // EOSS is not Peng-Robinson are returned for a warning, or an empty string
+    // if there are none.
+    std::string setGasWatEos(std::vector<Opm::CompositionalConfig::EOSProps>& regions,
+                             const std::string_view description)
+    {
+        using EOSType = Opm::CompositionalConfig::EOSType;
+
+        std::string overridden;
+        for (std::size_t r = 0; r < regions.size(); ++r) {
+            auto& type = regions[r].eos_type;
+            if (type != EOSType::PR) {
+                if (!overridden.empty()) {
+                    overridden += ", ";
+                }
+                fmt::format_to(std::back_inserter(overridden), "{} ({})", r + 1,
+                               Opm::CompositionalConfig::eosTypeToString(type));
+            }
+            type = EOSType::PRSW;
+        }
+
+        return overridden.empty()
+            ? overridden
+            : fmt::format("{} EOS region(s) {}", description, overridden);
     }
 }
 
@@ -634,6 +821,20 @@ CompositionalConfig::CompositionalConfig(const Deck& deck, const Runspec& runspe
         }
     }
 
+    // GASWAT replaces Peng-Robinson by its Soreide-Whitson variant (PRSW), in both
+    // the reservoir and the surface regions.
+    if (runspec.gasWat()) {
+        const auto reservoir = setGasWatEos(this->reservoir_props, "reservoir");
+        const auto surface = setGasWatEos(this->surface_props, "surface");
+        if (!reservoir.empty() || !surface.empty()) {
+            const auto separator = (!reservoir.empty() && !surface.empty()) ? " and " : "";
+            OpmLog::warning(fmt::format("GASWAT uses the Soreide-Whitson variant of the "
+                                        "Peng-Robinson equation of state. It replaces the "
+                                        "equation of state of {}{}{}.",
+                                        reservoir, separator, surface));
+        }
+    }
+
     processKeyword<ParserKeywords::MW>(props_section, this->reservoir_props,
                                        &EOSProps::molecular_weights, this->num_comps);
     processKeyword<ParserKeywords::ACF>(props_section, this->reservoir_props,
@@ -757,6 +958,13 @@ CompositionalConfig::CompositionalConfig(const Deck& deck, const Runspec& runspe
             std::ranges::copy(data, this->li_correlation_factors.begin());
         }
     }
+
+    if (runspec.gasWat()) {
+        this->gaswat_props = readGasWatProps(props_section, this->comp_names);
+    }
+    else {
+        warningForGasWatKeywords(props_section);
+    }
 }
 
 bool CompositionalConfig::EOSProps::operator==(const EOSProps& other) const {
@@ -783,7 +991,8 @@ bool CompositionalConfig::operator==(const CompositionalConfig& other) const {
            this->reservoir_props == other.reservoir_props &&
            this->surface_props == other.surface_props &&
            this->lbc_coefficients == other.lbc_coefficients &&
-           this->li_correlation_factors == other.li_correlation_factors;
+           this->li_correlation_factors == other.li_correlation_factors &&
+           this->gaswat_props == other.gaswat_props;
 }
 
 
@@ -830,6 +1039,14 @@ CompositionalConfig CompositionalConfig::serializationTestObject() {
     surf_props.omega_b = std::vector<double>(result.num_comps, 0.08664035);
     result.surface_props.assign(3, surf_props);
 
+    GasWatProps gaswat;
+    gaswat.water_component = 2;
+    gaswat.carbon_dioxide_component = 1;
+    gaswat.salinity = 1.5;
+    gaswat.alpha_coefficients = {0.45, std::nullopt, 0.0034};
+    gaswat.aqueous_interaction[0] = {std::nullopt, 0.1, -0.2};
+    result.gaswat_props = gaswat;
+
     return result;
 }
 
@@ -858,6 +1075,7 @@ std::string CompositionalConfig::eosTypeToString(Opm::CompositionalConfig::EOSTy
         case EOSType::RK: return "RK";
         case EOSType::SRK: return "SRK";
         case EOSType::ZJ: return "ZJ";
+        case EOSType::PRSW: return "PRSW";
         default: throw std::invalid_argument("Unknown EOSType");
     }
 }
@@ -997,6 +1215,13 @@ const std::vector<double>& CompositionalConfig::omegaBSurf(std::size_t eos_regio
 
 std::size_t CompositionalConfig::numComps() const {
     return this->num_comps;
+}
+
+const CompositionalConfig::GasWatProps& CompositionalConfig::gasWatProps() const {
+    if (!this->gaswat_props.has_value()) {
+        throw std::logic_error("The GASWAT properties are requested, but GASWAT is not active");
+    }
+    return *this->gaswat_props;
 }
 
 }

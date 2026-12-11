@@ -1,0 +1,27 @@
+{
+  "name": "AQCOEF",
+  "description": "GASWAT: coefficients of the alpha function of the water component. The default of A2 depends on SALINITY.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": 1,
+  "items": [
+    {
+      "name": "A1",
+      "value_type": "DOUBLE",
+      "dimension": "1",
+      "default": 0.4530
+    },
+    {
+      "name": "A2",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    },
+    {
+      "name": "A3",
+      "value_type": "DOUBLE",
+      "dimension": "1",
+      "default": 0.0034
+    }
+  ]
+}

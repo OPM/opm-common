@@ -24,6 +24,7 @@
 
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -39,7 +40,8 @@ public:
         PRCORR,     // Peng-Robinson modified
         RK,         // Redlich-Kwong
         SRK,        // Soave-Redlich-Kwong
-        ZJ          // Zudkevitch-Joffe-Redlich-Kwong
+        ZJ,         // Zudkevitch-Joffe-Redlich-Kwong
+        PRSW        // Peng-Robinson with the Soreide-Whitson modifications
     };
 
     static EOSType eosTypeFromString(const std::string& str);
@@ -85,6 +87,40 @@ public:
             serializer(omega_a);
             serializer(omega_b);
             serializer(parachors);
+        }
+    };
+
+    // Input of the GASWAT option: gas and aqueous phases described by the
+    // Peng-Robinson equation of state with the modifications of Soreide and
+    // Whitson, and H2O as a component.
+    //
+    // A defaulted A2 in AQCOEF and defaulted BICAQ1-3 entries are left empty,
+    // since their defaults depend on the salinity, the acentric factors and
+    // the temperature; the fluid system evaluates them.
+    struct GasWatProps {
+        int water_component = -1;
+        int nitrogen_component = -1;
+        int carbon_dioxide_component = -1;
+        int hydrogen_sulfide_component = -1;
+
+        double salinity = 0.0;
+
+        std::array<std::optional<double>, 3> alpha_coefficients{0.4530, std::nullopt, 0.0034};
+
+        std::array<std::vector<std::optional<double>>, 3> aqueous_interaction{};
+
+        bool operator==(const GasWatProps& other) const = default;
+
+        template<class Serializer>
+        void serializeOp(Serializer& serializer)
+        {
+            serializer(water_component);
+            serializer(nitrogen_component);
+            serializer(carbon_dioxide_component);
+            serializer(hydrogen_sulfide_component);
+            serializer(salinity);
+            serializer(alpha_coefficients);
+            serializer(aqueous_interaction);
         }
     };
 
@@ -145,6 +181,9 @@ public:
 
     std::size_t numComps() const;
 
+    // GASWAT specific properties
+    const GasWatProps& gasWatProps() const;
+
     template<class Serializer>
     void serializeOp(Serializer& serializer)
     {
@@ -156,6 +195,7 @@ public:
         serializer(surface_props);
         serializer(lbc_coefficients);
         serializer(li_correlation_factors);
+        serializer(gaswat_props);
     }
 
 private:
@@ -180,6 +220,9 @@ private:
 
     // One set of properties for each surface condition EOS region
     std::vector<EOSProps> surface_props;
+
+    // GASWAT properties set once and used for all EOS regions
+    std::optional<GasWatProps> gaswat_props;
 };
 
 }
