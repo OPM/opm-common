@@ -1988,6 +1988,7 @@ COMPTRAJ
         const auto& connections = sched.getWell("W1", 0).getConnections();
 
         BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{1});
+        BOOST_CHECK_EQUAL(connections[0].global_index(), std::size_t{12});
         BOOST_CHECK_CLOSE(connections[0].ctfProperties().connection_length, 6.0, 1.0e-8);
     }
 }
