@@ -4422,6 +4422,24 @@ BOOST_AUTO_TEST_CASE(DzmtrxAndDzmtrxvInputErrors) {
                 "EQUALREG\n 'DZMTRXV' -3.0 1 M /\n/\n", "the last keyword that sets DZMTRXV");
 }
 
+BOOST_AUTO_TEST_CASE(DzmtrxvOnTheMatrixHalfOnly) {
+    // A block height given for the matrix cells only gives a complete DZMTRXV:
+    // the cells the deck does not set have height 0.
+    const Opm::EclipseState es{ sigmaArrayDeck("EQUALS\n"
+                                               " 'DZMTRXV' 8.0 1 3 1 1 1 1 /\n"
+                                               "/\n") };
+
+    BOOST_REQUIRE(es.fieldProps().has_double("DZMTRXV"));
+    const auto& dzmtrxv = es.fieldProps().get_double("DZMTRXV");
+    BOOST_REQUIRE_EQUAL(dzmtrxv.size(), 6U);
+    for (std::size_t cell = 0; cell < 3; ++cell) {
+        BOOST_CHECK_CLOSE(dzmtrxv[cell], 8.0, 1e-10);     // matrix, set by EQUALS
+    }
+    for (std::size_t cell = 3; cell < 6; ++cell) {
+        BOOST_CHECK_EQUAL(dzmtrxv[cell], 0.0);            // fracture, not set
+    }
+}
+
 BOOST_AUTO_TEST_CASE(DPGRIDCopiesDefaultedProperties) {
     // Properties given for the matrix half only follow onto the fracture
     // twins; explicitly-supplied fracture values are kept.

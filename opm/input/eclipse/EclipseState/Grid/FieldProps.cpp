@@ -2686,6 +2686,11 @@ void FieldProps::applyMatrixBlockHeight(const GRIDSection& grid_section)
         return;
     }
 
+    // A block height given for some cells only (in a BOX, by EQUALS) and not
+    // filled by DZMTRX leaves the other cells at height 0, so that DZMTRXV is
+    // a complete array.
+    it->second.default_update(std::vector<double>(it->second.dataSize(), 0.0));
+
     const auto& values = it->second.data;
     const auto  bad    = std::find_if(values.begin(), values.end(),
                                       [](const double v) { return v < 0.0; });
