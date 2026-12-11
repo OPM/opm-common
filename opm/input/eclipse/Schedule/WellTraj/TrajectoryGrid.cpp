@@ -26,17 +26,42 @@
 #include <external/resinsight/LibGeometry/cvfBoundingBoxTree.h>
 #include <external/resinsight/ReservoirDataModel/RigWellPath.h>
 
-#include <optional>
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
+namespace {
+
+    double computeLengthThreshold(const Opm::EclipseGrid& grid)
+    {
+        double tolerance = 0.01;
+        const std::size_t numActive = grid.getNumActive();
+        if (numActive > 0) {
+            double sumDZ = 0.0;
+            for (std::size_t activeIndex = 0; activeIndex < numActive; ++activeIndex) {
+                sumDZ += std::abs(grid.getCellThickness(grid.getGlobalIndex(activeIndex)));
+            }
+
+            tolerance = std::min(tolerance, sumDZ / numActive * 0.05);
+        }
+
+        return tolerance;
+    }
+
+} // namespace
 
 struct Opm::TrajectoryGrid::SearchCache
 {
     external::cvf::ref<external::cvf::BoundingBoxTree> tree{};
-    std::optional<double> lengthThreshold{};
+    double lengthThreshold{};
 };
 
 Opm::TrajectoryGrid::TrajectoryGrid(const EclipseGrid& grid)
     : grid_(grid)
-    , search_ { std::make_unique<SearchCache>() }
+    , search_ { std::make_unique<SearchCache>(SearchCache {
+          external::RigEclipseWellLogExtractor::createCellSearchTree(grid),
+          computeLengthThreshold(grid),
+      }) }
 {}
 
 Opm::TrajectoryGrid::~TrajectoryGrid() = default;
@@ -60,9 +85,6 @@ Opm::TrajectoryGrid::crossings(const std::vector<std::array<double, 3>>& points,
             path.p(), this->grid_, this->search_->tree, this->search_->lengthThreshold
         }
     };
-
-    // Building the search tree is expensive, so keep it for the next path.
-    this->search_->tree = extractor->getCellSearchTree();
 
     auto result = std::vector<CellCrossing>{};
     for (const auto& intersection : extractor->cellIntersectionInfosAlongWellPath()) {

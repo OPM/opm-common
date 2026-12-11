@@ -179,10 +179,6 @@ public:
     /// grid object.
     const EclipseGrid* get_grid() const;
 
-    /// Retrieve the grid-dependent tolerance used when intersecting well
-    /// trajectories.  Computed on first use and cached for this grid.
-    double get_trajectory_length_threshold() const;
-
     /// Retrieve grid that well trajectories are intersected with.
     ///
     /// Usable only if the ScheduleGrid was created with a reference to a
@@ -209,9 +205,6 @@ public:
 private:
     /// Underlying grid object.
     const EclipseGrid* grid{nullptr};
-
-    /// Grid-dependent trajectory intersection tolerance.  Computed lazily.
-    mutable std::optional<double> trajectory_length_threshold{};
 
     /// Grid that well trajectories are intersected with.  Created on
     /// first use.
