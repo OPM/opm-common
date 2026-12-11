@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstddef>
 #include <map>
+#include <optional>
 
 namespace external {
 
@@ -162,56 +163,48 @@ void RigEclipseWellLogExtractor::calculateIntersection()
         cvf::Vec3d firstPoint = m_wellPathGeometry->wellPathPoints().front();
         cvf::Vec3d lastPoint  = m_wellPathGeometry->wellPathPoints().back();
 
-        {
-            cvf::BoundingBox bb;
-            bb.add( firstPoint );
+        cvf::BoundingBox bb;
+        bb.add( firstPoint );
 
-            std::vector<std::size_t> closeCellIndices = findCloseCellIndices( bb );
-
-            for ( const auto& globalCellIndex : closeCellIndices )
-            {
-                if ( !m_grid.cellActive( globalCellIndex ) )
-                {
-                    continue;
-                }
-
-                std::array<cvf::Vec3d, 8> hexCorners;
-                hexCornersOpmToResinsight( hexCorners.data(), globalCellIndex );
-                if ( isPointInsideCell( firstPoint, hexCorners ) )
-                {
-                    if ( isPointInsideCell( lastPoint, hexCorners ) )
-                    {
-                        {
-                            // Mark the first well path point as entering the cell
-
-                            bool                      isEntering = true;
-                            HexIntersectionInfo       info( firstPoint, isEntering, cvf::StructGridInterface::NO_FACE, globalCellIndex );
-                            RigMDCellIdxEnterLeaveKey enterLeaveKey( m_wellPathGeometry->measuredDepths().front(),
-                                                                     globalCellIndex,
-                                                                     isEntering,
-                                                                     tolerance );
-
-                            uniqueIntersections.insert( std::make_pair( enterLeaveKey, info ) );
-                        }
-
-                        {
-                            // Mark the last well path point as leaving cell
-
-                            bool                      isEntering = false;
-                            HexIntersectionInfo       info( lastPoint, isEntering, cvf::StructGridInterface::NO_FACE, globalCellIndex );
-                            RigMDCellIdxEnterLeaveKey enterLeaveKey( m_wellPathGeometry->measuredDepths().back(),
-                                                                     globalCellIndex,
-                                                                     isEntering,
-                                                                     tolerance );
-
-                            uniqueIntersections.insert( std::make_pair( enterLeaveKey, info ) );
-                        }
-
-                        // Points on a shared face may be inside multiple cells; take the first active one.
-                        break;
-                    }
-                }
+        const auto closeCellIndices = findCloseCellIndices( bb );
+        auto containingCell = std::optional<std::size_t>{};
+        for (const auto globalCellIndex : closeCellIndices) {
+            if (!m_grid.cellActive(globalCellIndex)) {
+                continue;
             }
+
+            std::array<cvf::Vec3d, 8> hexCorners;
+            hexCornersOpmToResinsight(hexCorners.data(), globalCellIndex);
+            if (isPointInsideCell(firstPoint, hexCorners)
+                && isPointInsideCell(lastPoint, hexCorners)
+                && (!containingCell || globalCellIndex < *containingCell))
+            {
+                containingCell = globalCellIndex;
+            }
+        }
+
+        if (containingCell) {
+            // Choose the lowest active global index when a path lies on a
+            // shared face, so ownership does not depend on tree iteration order.
+            const auto globalCellIndex = *containingCell;
+
+            const auto isEntering = true;
+            const HexIntersectionInfo firstInfo(firstPoint, isEntering,
+                                                cvf::StructGridInterface::NO_FACE,
+                                                globalCellIndex);
+            RigMDCellIdxEnterLeaveKey enterLeaveKey(
+                m_wellPathGeometry->measuredDepths().front(), globalCellIndex,
+                isEntering, tolerance);
+            uniqueIntersections.insert(std::make_pair(enterLeaveKey, firstInfo));
+
+            const auto isLeaving = false;
+            const HexIntersectionInfo lastInfo(lastPoint, isLeaving,
+                                               cvf::StructGridInterface::NO_FACE,
+                                               globalCellIndex);
+            RigMDCellIdxEnterLeaveKey leaveKey(
+                m_wellPathGeometry->measuredDepths().back(), globalCellIndex,
+                isLeaving, tolerance);
+            uniqueIntersections.insert(std::make_pair(leaveKey, lastInfo));
         }
     }
 
