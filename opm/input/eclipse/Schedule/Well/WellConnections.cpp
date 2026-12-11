@@ -28,8 +28,6 @@
 #include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/numeric/linearInterpolation.hpp>
 
-#include <opm/common/utility/ActiveGridCells.hpp>
-
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/GridDims.hpp>
@@ -52,7 +50,6 @@
 #include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
 #include "WellTrajInfo.hpp"
 
-#include <cassert>
 #include <algorithm>
 #include <array>
 #include <cmath>
