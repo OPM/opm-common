@@ -886,6 +886,10 @@ private:
                             const DeckKeyword& keyword,
                             const Box& box);
 
+    void handle_satfunc_keyword(const Fieldprops::keywords::keyword_info<double>& kw_info,
+                                const DeckKeyword& keyword,
+                                const Box& box);
+
     void init_satfunc(const std::string& keyword, Fieldprops::FieldData<double>& satfunc);
     void init_porv(Fieldprops::FieldData<double>& porv);
     void init_tempi(Fieldprops::FieldData<double>& tempi);

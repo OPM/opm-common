@@ -68,6 +68,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace Opm;
@@ -4493,4 +4494,166 @@ ZMF
  0.10 0.25 /
 ENDBOX
 )"));
+}
+
+namespace {
+
+// A 3x2x1 grid in two saturation regions: SATNUM is 1 in the first row of
+// cells and 2 in the second.  The water tables end at saturations 0.93 and
+// 0.852, the table values of SWU.  The BOX keywords below hold the cells
+// 1-2 of both rows, that is the cells 0, 1, 3 and 4.
+std::string satfuncBoxDeck(const std::string& grid, const std::string& props)
+{
+    return R"(RUNSPEC
+OIL
+WATER
+TABDIMS
+ 2 /
+DIMENS
+ 3 2 1 /
+GRID
+DXV
+ 3*1 /
+DYV
+ 2*1 /
+DZV
+ 1 /
+TOPS
+ 6*100 /
+PERMX
+ 6*100 /
+PORO
+ 6*0.2 /
+)" + grid + R"(
+PROPS
+SWOF
+ 0.1   0.0  1.0  0.0
+ 0.93  1.0  0.0  0.0 /
+ 0.0   0.0  1.0  0.0
+ 0.852 1.0  0.0  0.0 /
+)" + props + R"(
+REGIONS
+SATNUM
+ 3*1 3*2 /
+)";
+}
+
+// Values of a double keyword, and the warnings logged while the field
+// properties are built.
+std::pair<std::vector<double>, std::size_t>
+doubleWithWarnings(const std::string& deckData, const std::string& keyword)
+{
+    const auto deck = Parser{}.parseString(deckData);
+    EclipseGrid grid(deck);
+    const TableManager tables(deck);
+
+    auto counter = std::make_shared<CounterLog>(Log::MessageType::Warning);
+    OpmLog::addBackend("SATFUNC_BOX_COUNTER", counter);
+    const FieldPropsManager fpm(deck, Phases{true, false, true}, grid, tables);
+    OpmLog::removeBackend("SATFUNC_BOX_COUNTER");
+
+    return { fpm.get_double(keyword), counter->numMessages(Log::MessageType::Warning) };
+}
+
+} // anonymous namespace
+
+BOOST_AUTO_TEST_CASE(SatfuncShortBoxTakesTableValues) {
+    // Three values for four cells: the last box cell (region 2) is
+    // defaulted and takes the table value.
+    const auto [swu, warnings] = doubleWithWarnings(satfuncBoxDeck("", R"(
+BOX
+ 1 2 1 2 1 1 /
+SWU
+ 0.95 0.95 0.95 /
+ENDBOX
+)"), "SWU");
+
+    const auto expected = std::vector<double> {
+        0.95, 0.95, 0.93,
+        0.95, 0.852, 0.852,
+    };
+    BOOST_CHECK_EQUAL_COLLECTIONS(swu.begin(), swu.end(), expected.begin(), expected.end());
+    BOOST_CHECK_EQUAL(warnings, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(SatfuncShortArrayWithoutBoxThrows) {
+    // Without a BOX the array must cover the whole grid.
+    const auto deck = Parser{}.parseString(satfuncBoxDeck("", R"(
+SWU
+ 0.95 0.95 0.95 /
+)"));
+    EclipseGrid grid(deck);
+    BOOST_CHECK_THROW(FieldPropsManager(deck, Phases{true, false, true}, grid, TableManager{deck}),
+                      std::invalid_argument);
+}
+
+BOOST_AUTO_TEST_CASE(SatfuncDefaultedEntryTakesTableValue) {
+    // The second box cell (region 1) is set by the first SWU, then
+    // defaulted.  It takes the table value, the cells outside the box keep
+    // the first SWU.
+    const auto [swu, warnings] = doubleWithWarnings(satfuncBoxDeck("", R"(
+SWU
+ 6*0.5 /
+BOX
+ 1 2 1 2 1 1 /
+SWU
+ 0.95 1* 0.95 0.95 /
+ENDBOX
+)"), "SWU");
+
+    const auto expected = std::vector<double> {
+        0.95, 0.93, 0.5,
+        0.95, 0.95, 0.5,
+    };
+    BOOST_CHECK_EQUAL_COLLECTIONS(swu.begin(), swu.end(), expected.begin(), expected.end());
+    BOOST_CHECK_EQUAL(warnings, 1U);
+
+    // The same for a short box after EQUALS.
+    const auto [swu2, warnings2] = doubleWithWarnings(satfuncBoxDeck("", R"(
+EQUALS
+ SWU 0.5 /
+/
+BOX
+ 1 2 1 2 1 1 /
+SWU
+ 0.95 0.95 0.95 /
+ENDBOX
+)"), "SWU");
+
+    const auto expected2 = std::vector<double> {
+        0.95, 0.95, 0.5,
+        0.95, 0.852, 0.5,
+    };
+    BOOST_CHECK_EQUAL_COLLECTIONS(swu2.begin(), swu2.end(), expected2.begin(), expected2.end());
+    BOOST_CHECK_EQUAL(warnings2, 1U);
+}
+
+BOOST_AUTO_TEST_CASE(NonSatfuncShortBoxThrowsDefaultedEntryKeepsValue) {
+    // Other keywords still need one value per box cell ...
+    const auto deck = Parser{}.parseString(satfuncBoxDeck(R"(
+BOX
+ 1 2 1 2 1 1 /
+PORO
+ 0.25 0.25 0.25 /
+ENDBOX
+)", ""));
+    EclipseGrid grid(deck);
+    BOOST_CHECK_THROW(FieldPropsManager(deck, Phases{true, false, true}, grid, TableManager{deck}),
+                      std::invalid_argument);
+
+    // ... and a defaulted entry keeps the earlier value.
+    const auto [poro, warnings] = doubleWithWarnings(satfuncBoxDeck(R"(
+BOX
+ 1 2 1 2 1 1 /
+PORO
+ 0.25 1* 0.25 0.25 /
+ENDBOX
+)", ""), "PORO");
+
+    const auto expected = std::vector<double> {
+        0.25, 0.2, 0.2,
+        0.25, 0.25, 0.2,
+    };
+    BOOST_CHECK_EQUAL_COLLECTIONS(poro.begin(), poro.end(), expected.begin(), expected.end());
+    BOOST_CHECK_EQUAL(warnings, 0U);
 }
