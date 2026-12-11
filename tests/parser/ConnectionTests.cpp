@@ -706,6 +706,119 @@ END
     }
 }
 
+BOOST_AUTO_TEST_CASE(Comptraj_Thin_Layer_Is_Connected) {
+    // The middle layer is 0.05 m thick. With a fixed tolerance of 0.1 m,
+    // its top and bottom crossings are merged and the cell is lost.
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+  1 1 3 /
+OIL
+WATER
+METRIC
+START
+  1 'JAN' 2015 /
+WELLDIMS
+  1 3 1 1 /
+GRID
+DX
+  3*100 /
+DY
+  3*100 /
+DZ
+  10 0.05 10 /
+TOPS
+  1000 /
+PORO
+  3*0.3 /
+PERMX
+  3*100 /
+PERMY
+  3*100 /
+PERMZ
+  3*100 /
+SCHEDULE
+WELSPECS
+  'PROD' 'G1' 1* 1* 1* 'OIL' /
+/
+WELTRAJ
+  'PROD' 1* 30.0 40.0    0.0    0.0 /
+  'PROD' 1* 30.0 40.0 1030.0 1030.0 /
+/
+COMPTRAJ
+  'PROD' 1* 995.0 1025.0 /
+/
+END
+)");
+    auto python = std::make_shared<Opm::Python>();
+    const Opm::EclipseState state(deck);
+    const Opm::Schedule sched(deck, state, python);
+
+    const auto& connections = sched.getWell("PROD", 0).getConnections();
+
+    BOOST_REQUIRE_EQUAL(connections.size(), 3);
+    const std::array<double, 3> length{10.0, 0.05, 10.0};
+    for (std::size_t k = 0; k < connections.size(); ++k) {
+        BOOST_CHECK_EQUAL(connections[k].global_index(), k);
+        BOOST_CHECK_CLOSE(connections[k].connectionLength(), length[k], 1e-6);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_Thin_Layer_Field_Units_Is_Connected) {
+    // The middle layer is 0.164 ft (0.05 m); lengths are checked in SI.
+    const auto deck = Opm::Parser{}.parseString(R"(RUNSPEC
+DIMENS
+  1 1 3 /
+OIL
+WATER
+FIELD
+START
+  1 'JAN' 2015 /
+WELLDIMS
+  1 3 1 1 /
+GRID
+DX
+  3*328.0839895013123 /
+DY
+  3*328.0839895013123 /
+DZ
+  32.80839895013123 0.1640419947506562 32.80839895013123 /
+TOPS
+  3280.839895013123 /
+PORO
+  3*0.3 /
+PERMX
+  3*100 /
+PERMY
+  3*100 /
+PERMZ
+  3*100 /
+SCHEDULE
+WELSPECS
+  'PROD' 'G1' 1* 1* 1* 'OIL' /
+/
+WELTRAJ
+  'PROD' 1* 98.4251968503937 131.233595800525 0.0 0.0 /
+  'PROD' 1* 98.4251968503937 131.233595800525 3379.265091863519 3379.265091863519 /
+/
+COMPTRAJ
+  'PROD' 1* 3264.43569553806 3362.860892388325 /
+/
+END
+)");
+    auto python = std::make_shared<Opm::Python>();
+    const Opm::EclipseState state(deck);
+    const Opm::Schedule sched(deck, state, python);
+
+    const auto& connections = sched.getWell("PROD", 0).getConnections();
+
+    BOOST_REQUIRE_EQUAL(connections.size(), 3);
+    const std::array<double, 3> length{10.0, 0.05, 10.0};
+    for (std::size_t k = 0; k < connections.size(); ++k) {
+        BOOST_CHECK_EQUAL(connections[k].global_index(), k);
+        BOOST_CHECK_CLOSE(connections[k].connectionLength(), length[k], 1e-6);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(testReAndConnectionLength) {
     Opm::Parser parser;
 
