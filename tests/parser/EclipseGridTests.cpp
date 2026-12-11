@@ -547,8 +547,11 @@ Opm::Deck createOnlyTopDZCartGrid() {
         "1000*0.25 /\n"
         "DZ\n"
         "101*0.25 /\n"
+        "BOX\n"
+        "1 10 1 5 1 1 /\n"
         "TOPS\n"
-        "110*0.25 /\n"
+        "50*0.25 /\n"
+        "ENDBOX\n"
         "EDIT\n"
         "\n";
 
@@ -632,6 +635,103 @@ BOOST_AUTO_TEST_CASE(AllActiveExportActnum) {
     std::vector<int> actnum = grid.getACTNUM();
 
     BOOST_CHECK_EQUAL( 1000U , actnum.size());
+}
+
+namespace {
+
+// A 2x2x3 grid with DZ = 10; the line after DZ is line 11.
+Opm::Deck topsDeck(const std::string& tops)
+{
+    return Opm::Parser{}.parseString("RUNSPEC\nDIMENS\n 2 2 3 /\n"
+                                     "GRID\nDX\n 12*100 /\nDY\n 12*100 /\nDZ\n 12*10 /\n" + tops);
+}
+
+// The input error that building the grid of topsDeck(tops) stops with, or "".
+std::string topsError(const std::string& tops)
+{
+    try {
+        const Opm::EclipseGrid grid{ topsDeck(tops) };
+    }
+    catch (const Opm::OpmInputError& e) {
+        return e.what();
+    }
+    return "";
+}
+
+bool contains(const std::string& text, const std::string& part)
+{
+    return text.find(part) != std::string::npos;
+}
+
+double cellTop(const Opm::EclipseGrid& grid, const std::size_t i, const std::size_t j, const std::size_t k)
+{
+    return grid.getCornerPos(i, j, k, 0)[2];
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(TOPS_WholeGridOrTopLayerBox) {
+    const Opm::EclipseGrid full{ topsDeck("TOPS\n 4*100 4*110 4*120 /\n") };
+    BOOST_CHECK_CLOSE(cellTop(full, 1, 1, 2), 120.0, 1e-10);
+
+    // The lower layers follow from DZ when TOPS gives the top layer in a BOX,
+    // or defaults the lower layers.
+    for (const std::string tops : { "BOX\n 1 2 1 2 1 1 /\nTOPS\n 4*100 /\nENDBOX\n",
+                                    "TOPS\n 4*100 8* /\n" })
+    {
+        const Opm::EclipseGrid grid{ topsDeck(tops) };
+        BOOST_CHECK(grid.getZCORN() == full.getZCORN());
+        BOOST_CHECK(grid.getCOORD() == full.getCOORD());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TOPS_TopLayerFromTwoBoxes) {
+    const Opm::EclipseGrid grid{ topsDeck("BOX\n 1 1 1 2 1 1 /\nTOPS\n 2*100 /\n"
+                                          "BOX\n 2 2 1 2 1 1 /\nTOPS\n 2*200 /\nENDBOX\n") };
+
+    BOOST_CHECK_CLOSE(cellTop(grid, 0, 1, 0), 100.0, 1e-10);
+    BOOST_CHECK_CLOSE(cellTop(grid, 1, 0, 0), 200.0, 1e-10);
+    BOOST_CHECK_CLOSE(cellTop(grid, 0, 0, 2), 120.0, 1e-10);
+    BOOST_CHECK_CLOSE(cellTop(grid, 1, 1, 2), 220.0, 1e-10);
+}
+
+BOOST_AUTO_TEST_CASE(TOPS_OneValuePerCellOfTheInputBox) {
+    // Without BOX: the top layer only, and one value too many.
+    const auto topLayer = topsError("TOPS\n 4*100 /\n");
+    BOOST_CHECK_MESSAGE(contains(topLayer, "Problem with keyword TOPS"), topLayer);
+    BOOST_CHECK_MESSAGE(contains(topLayer, "line 11"), topLayer);
+    BOOST_CHECK_MESSAGE(contains(topLayer, "TOPS gives 4 values, but the grid has 12 cells"), topLayer);
+    BOOST_CHECK_MESSAGE(contains(topLayer, "BOX 1 2 1 2 1 1 / ... ENDBOX"), topLayer);
+
+    const auto tooMany = topsError("TOPS\n 13*100 /\n");
+    BOOST_CHECK_MESSAGE(contains(tooMany, "TOPS gives 13 values, but the grid has 12 cells"), tooMany);
+
+    // Inside a BOX: too few and too many.
+    const auto tooFewInBox = topsError("BOX\n 1 2 1 2 1 1 /\nTOPS\n 3*100 /\nENDBOX\n");
+    BOOST_CHECK_MESSAGE(contains(tooFewInBox, "line 13"), tooFewInBox);
+    BOOST_CHECK_MESSAGE(contains(tooFewInBox, "TOPS gives 3 values, but BOX 1 2 1 2 1 1 has 4 cells"),
+                        tooFewInBox);
+
+    const auto tooManyInBox = topsError("BOX\n 1 2 1 2 1 1 /\nTOPS\n 12*100 /\nENDBOX\n");
+    BOOST_CHECK_MESSAGE(contains(tooManyInBox, "TOPS gives 12 values, but BOX 1 2 1 2 1 1 has 4 cells"),
+                        tooManyInBox);
+
+    // A BOX that leaves cells of the top layer without a depth.
+    const auto gap = topsError("BOX\n 1 2 1 1 1 1 /\nTOPS\n 2*100 /\nENDBOX\n");
+    BOOST_CHECK_MESSAGE(contains(gap, "TOPS gives no depth for cell (1,2,1)"), gap);
+}
+
+BOOST_AUTO_TEST_CASE(TOPS_DPGRIDMatrixLayers) {
+    // With DPGRID, TOPS may give the matrix layers only, as ZCORN may.
+    const auto deck = [](const std::string& dpgrid) {
+        return Opm::Parser{}.parseString("RUNSPEC\nDIMENS\n 1 1 4 /\nDUALPORO\n"
+                                         "GRID\n" + dpgrid +
+                                         "DX\n 4*100 /\nDY\n 4*100 /\nDZ\n 4*10 /\n"
+                                         "TOPS\n 100 110 /\n");
+    };
+
+    BOOST_CHECK_NO_THROW(Opm::EclipseGrid{ deck("DPGRID\n") });
+    BOOST_CHECK_THROW(Opm::EclipseGrid{ deck("") }, Opm::OpmInputError);
 }
 
 BOOST_AUTO_TEST_CASE(CornerPointSizeMismatchCOORD) {
@@ -1886,9 +1986,7 @@ Opm::Deck radial_keywords_DTHETAV_size_mismatch() {
     return parser.parseString( deckData);
 }
 
-//  This is stricter than the ECLIPSE implementation; we assume that
-//  *only* the top layer is explicitly given.
-
+// 65 TOPS values: neither the grid nor its top layer.
 Opm::Deck radial_keywords_TOPS_size_mismatch() {
     const char* deckData =
         "RUNSPEC\n"
@@ -1950,7 +2048,7 @@ BOOST_AUTO_TEST_CASE(RadialKeywords_SIZE_ERROR) {
     BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_DRV_size_mismatch() } , std::invalid_argument);
     BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_DZV_size_mismatch() } , std::invalid_argument);
     BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_DZ_size_mismatch() } , std::invalid_argument);
-    BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_TOPS_size_mismatch() } , std::invalid_argument);
+    BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_TOPS_size_mismatch() } , Opm::OpmInputError);
     BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_DTHETAV_size_mismatch() } , std::invalid_argument);
     BOOST_CHECK_THROW( Opm::EclipseGrid{ radial_keywords_ANGLE_OVERFLOW() } , std::invalid_argument);
 }
