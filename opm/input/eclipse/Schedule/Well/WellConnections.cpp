@@ -1005,6 +1005,10 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         // A record repeating the perforation interval of an earlier one
         // replaces all of that interval's contributions, including those to
         // cells that it no longer perforates.
+        assert(std::ranges::all_of(this->m_connections,
+                                   [](const Connection& connection) {
+                                       return connection.fromTrajectory();
+                                   }));
         for (auto& connection : this->m_connections) {
             connection.removeIntervalContribution(interval);
         }
