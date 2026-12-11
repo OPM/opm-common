@@ -9274,8 +9274,11 @@ DY
  2*100 /
 DZ
  2*10 /
+BOX
+ 1 1 1 1 1 1 /
 TOPS
  2000 /
+ENDBOX
 PORO
  0.25 0.05 /
 PERMX
