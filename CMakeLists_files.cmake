@@ -613,6 +613,7 @@ list(APPEND TEST_SOURCE_FILES
   tests/test_WindowedArray.cpp
   tests/material/test_2dtables.cpp
   tests/material/test_eclmateriallawmanager.cpp
+  tests/material/test_gaswat_law.cpp
   tests/material/test_hysteresis.cpp
   tests/material/test_spline.cpp
   tests/ml/test_ml_model.cpp
@@ -733,6 +734,8 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_eos_regions.cpp
   tests/material/test_fluidmatrixinteractions.cpp
   tests/material/test_fluidsystems.cpp
+  tests/material/test_gaswat_fluidsystem.cpp
+  tests/material/test_gaswat_ptflash.cpp
   tests/material/test_h2brinepvt.cpp
   tests/material/test_immiscibleflash.cpp
   tests/material/test_materialstates.cpp
@@ -741,6 +744,7 @@ list(APPEND DUNE_TEST_SOURCE_FILES
   tests/material/test_pengrobinson.cpp
   tests/material/test_phflash.cpp
   tests/material/test_phflash_derivatives.cpp
+  tests/material/test_prsw_params.cpp
   tests/material/test_ptflash_jacobian_reuse.cpp
   tests/material/test_ptflash_newton_residual_scale.cpp
   tests/material/test_ptflash_pressure_derivatives.cpp
@@ -1448,6 +1452,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/eos/CubicEOS.hpp
   opm/material/eos/CubicEOSParams.hpp
   opm/material/eos/PRParams.hpp
+  opm/material/eos/PRSWParams.hpp
   opm/material/eos/PengRobinson.hpp
   opm/material/eos/PengRobinsonMixture.hpp
   opm/material/eos/PengRobinsonParams.hpp
@@ -1484,6 +1489,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/fluidmatrixinteractions/EclTwoPhaseMaterialParams.hpp
   opm/material/fluidmatrixinteractions/EffToAbsLaw.hpp
   opm/material/fluidmatrixinteractions/EffToAbsLawParams.hpp
+  opm/material/fluidmatrixinteractions/GasWatLaw.hpp
   opm/material/fluidmatrixinteractions/LinearMaterial.hpp
   opm/material/fluidmatrixinteractions/LinearMaterialParams.hpp
   opm/material/fluidmatrixinteractions/MaterialTraits.hpp

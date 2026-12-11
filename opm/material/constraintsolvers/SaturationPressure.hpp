@@ -101,6 +101,7 @@ class SaturationPressure : private SaturationPressureDetail::Common<Scalar, Flui
     using Base::isTrivial;
     using Base::compositionDistance;
     using Base::isVapourLike;
+    using Base::incipientFitsSlot;
     using Base::rootsDistinctAtComposition;
     using Base::wilsonKp;
     using Base::wilsonK;
@@ -131,6 +132,9 @@ public:
     /// fails, trace the envelope from a lower dew point or a bubble point.
     /// Return the lower point only for a pure fluid or when a bubble point
     /// establishes the other boundary of the connected vapour/liquid envelope.
+    /// With the GASWAT input, water condenses from the gas as the pressure
+    /// rises, so the gas is single-phase below its dew point, and only the
+    /// lower dew point is searched.
     /// On failure, \p press and \p liquid are both unchanged.
     /// \return whether the calculation converged
     [[nodiscard]] static bool dewPressure(const CompVec& vapor,
@@ -160,6 +164,10 @@ private:
                                                     const Scalar temp,
                                                     const unsigned eosRegionIdx)
     {
+        if (FluidSystem::isGasWat()) {
+            return solve_(z, temp, eosRegionIdx, Mode::DewLower);
+        }
+
         if (auto upper = solve_(z, temp, eosRegionIdx, Mode::DewUpper)) {
             return upper;
         }
@@ -229,7 +237,8 @@ private:
      * only when it differs from z or the EOS roots are distinct, and when it
      * lies on the searched branch's side of the Wilson volatility direction.
      * Without a decisive direction only distinct roots, a pure-fluid or
-     * azeotropic boundary, qualify. The caller still checks that the known
+     * azeotropic boundary, qualify. With the GASWAT input, \p w must also fit
+     * its slot (incipientFitsSlot()). The caller still checks that the known
      * phase is stable.
      */
     static bool isBranchRoot_(const CompVec& z,
@@ -242,7 +251,7 @@ private:
         const bool branchMatches = vapourLike ? *vapourLike == bubble : rootsDistinct;
         const bool distinct = compositionDistance(w, z) > distinctCompositionDistance
             || rootsDistinct;
-        return distinct && branchMatches;
+        return distinct && branchMatches && incipientFitsSlot(w, /*incipientIsVapour=*/bubble);
     }
 
     /*!
