@@ -36,7 +36,7 @@ class KeywordLocation;
 /// \param recordIndex Zero-based record number, for diagnostics.
 /// \param location Location of the keyword, for diagnostics.
 ///
-/// \throw OpmInputError unless the value lies within the n cells.
+/// \throw OpmInputError unless the item has a value within the n cells.
 std::size_t checkedGridIndex(const DeckItem& item,
                              std::size_t n,
                              char direction,

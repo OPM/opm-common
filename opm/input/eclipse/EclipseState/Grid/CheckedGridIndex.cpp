@@ -37,6 +37,14 @@ std::size_t checkedGridIndex(const DeckItem& item,
                              const std::size_t recordIndex,
                              const KeywordLocation& location)
 {
+    if (! item.hasValue(0)) {
+        throw OpmInputError {
+            fmt::format("Record {}: {} is not given, and has no default value",
+                        recordIndex + 1, item.name()),
+            location
+        };
+    }
+
     const int value = item.get<int>(0);
     if ((value < 1) || (static_cast<std::size_t>(value) > n)) {
         throw OpmInputError {

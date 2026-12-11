@@ -1139,6 +1139,9 @@ BOOST_AUTO_TEST_CASE(NumericalAquiferConnectionOutsideGrid)
 
     BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 3 2 1 1 1 1 'I-' /\n") }, OpmInputError,
                           inputErrorEndsWith("AQUCON", "Record 1: I1 = 3 exceeds I2 = 2"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 1 1 1 1* 1 1 'I-' /\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUCON", "Record 1: J2 is not given, and has no default value"));
 }
 
 BOOST_AUTO_TEST_CASE(NumericalAquiferCellOutsideGrid)
@@ -1155,6 +1158,11 @@ BOOST_AUTO_TEST_CASE(NumericalAquiferCellOutsideGrid)
                                                      "/\n") }, OpmInputError,
                           inputErrorEndsWith("AQUNUM", "Record 2: K = 0 is outside the grid, "
                                                        "which has 2 cells in the K direction"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquiferDeck("AQUNUM\n"
+                                                     " 1 4 1* 2 1.0e6 1000 0.25 100 2000 /\n"
+                                                     "/\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUNUM", "Record 1: J is not given, and has no default value"));
 }
 
 BOOST_AUTO_TEST_CASE(AnalyticAquiferConnectionOutsideGrid)
@@ -1170,6 +1178,11 @@ BOOST_AUTO_TEST_CASE(AnalyticAquiferConnectionOutsideGrid)
                                                      " 1 1 1 3 2 1 1 'I-' /\n"
                                                      "/\n") }, OpmInputError,
                           inputErrorEndsWith("AQUANCON", "Record 2: J1 = 3 exceeds J2 = 2"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquiferDeck("AQUANCON\n"
+                                                     " 1 1 1 1 1 /\n"
+                                                     "/\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUANCON", "Record 1: K1 is not given, and has no default value"));
 }
 
 namespace {
