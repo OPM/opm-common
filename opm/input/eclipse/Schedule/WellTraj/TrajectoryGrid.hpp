@@ -66,10 +66,10 @@ public:
 private:
     const EclipseGrid& grid_;
 
-    /// Cell search tree and merge tolerance.  Computed for the first path
-    /// and kept for the following ones.
+    /// Cell search tree and merge tolerance.  Built once with this grid and
+    /// reused for every path.
     struct SearchCache;
-    std::unique_ptr<SearchCache> search_;
+    std::unique_ptr<const SearchCache> search_;
 };
 
 } // namespace Opm
