@@ -52,6 +52,8 @@
 #include <opm/input/eclipse/Schedule/Action/State.hpp>
 #include <opm/input/eclipse/Schedule/Action/WGNames.hpp>
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
+#include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
+#include <opm/input/eclipse/Schedule/Network/Node.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQConfig.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQParams.hpp>
@@ -61,6 +63,7 @@
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellMatcher.hpp>
+#include <opm/input/eclipse/Units/Units.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
@@ -2476,5 +2479,84 @@ END
         for (const auto& conn : well.getConnections()) {
             BOOST_CHECK_EQUAL(conn.activeInjMult(), conn.getK() == 1);
         }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Action_NODEPROP)
+{
+    const auto deck_string = std::string{ R"(
+RUNSPEC
+OIL
+WATER
+GAS
+NETWORK
+ 3 2 /
+GRID
+PORO
+    1000*0.1 /
+PERMX
+    1000*1 /
+PERMY
+    1000*1 /
+PERMZ
+    1000*1 /
+SCHEDULE
+
+GRUPTREE
+ 'B1' 'PLAT-A' /
+/
+
+WELSPECS
+    'P1' 'B1'  5 5 1* 'OIL' /
+/
+
+COMPDAT
+ 'P1'  5  5   1   3 'OPEN' 1* 100 /
+/
+
+WCONPROD
+ 'P1' 'OPEN' 'ORAT' 1000 4* 50 /
+/
+
+BRANPROP
+ 'B1' 'PLAT-A' 5 1* /
+/
+
+NODEPROP
+ 'PLAT-A' 35.0 'NO' 'NO' 1* /
+ 'B1'     1*   'NO' 'NO' 1* /
+/
+
+ACTIONX
+'ACT-01' /
+DAY > 10 /
+/
+NODEPROP
+ 'PLAT-A' 25.0 'NO' 'NO' 1* /
+/
+ENDACTIO
+
+TSTEP
+10 10 /
+END
+)"};
+
+    Schedule sched = make_schedule(deck_string);
+    BOOST_CHECK_CLOSE(sched[0].network().node("PLAT-A").terminal_pressure().value(),
+                      35.0 * unit::barsa, 1e-10);
+    BOOST_CHECK(!sched[0].network().node("B1").terminal_pressure().has_value());
+
+    const Action::Result action_result(true);
+    sched.applyAction(0, sched[0].actions.get()["ACT-01"],
+                      action_result.matches(),
+                      std::unordered_map<std::string,double>{}, true);
+
+    for (const std::size_t step : { 0, 1, 2 }) {
+        const auto& network = sched[step].network();
+        BOOST_CHECK(network.active());
+        BOOST_CHECK_CLOSE(network.node("PLAT-A").terminal_pressure().value(),
+                          25.0 * unit::barsa, 1e-10);
+        BOOST_CHECK(!network.node("B1").terminal_pressure().has_value());
+        BOOST_CHECK(network.uptree_branch("B1").has_value());
     }
 }
