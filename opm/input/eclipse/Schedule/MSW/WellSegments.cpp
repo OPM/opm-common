@@ -423,7 +423,6 @@ namespace Opm {
         const double invalid_value = Segment::invalidValue();
 
         const auto& wname = record1.getItem<Kw::WELL>().getTrimmedString(0);
-        const double depth_top = record1.getItem<Kw::TOP_DEPTH>().getSIDouble(0);
         const double length_top = record1.getItem<Kw::TOP_LENGTH>().getSIDouble(0);
         const double volume_top = record1.getItem<Kw::WELLBORE_VOLUME>().getSIDouble(0);
         const LengthDepth length_depth_type = LengthDepthFromString(record1.getItem<Kw::INFO_TYPE>().getTrimmedString(0));
@@ -439,6 +438,10 @@ namespace Opm {
         if (!use_trajectory && record1.getItem<Kw::TOP_DEPTH>().defaultApplied(0)) {
             throwDefaultedWelsegsDepth("TOP_DEPTH", wname, 1, 1, location);
         }
+
+        // Trajectory depths are assigned by process().
+        const double depth_top = use_trajectory
+            ? 0.0 : record1.getItem<Kw::TOP_DEPTH>().getSIDouble(0);
 
         if (use_trajectory) {
             const auto mainBranch = trajectories.find(1);
@@ -564,10 +567,11 @@ namespace Opm {
 
             // If the length_depth_type is INC, then the depth is the depth change of the segment from the outlet segment.
             // If the length_depth_type is ABS, then the depth is the absolute depth of last the segment node in the range.
-            const double depth = record.getItem<Kw::DEPTH>().getSIDouble(0);
             if (!use_trajectory && record.getItem<Kw::DEPTH>().defaultApplied(0)) {
                 throwDefaultedWelsegsDepth("DEPTH", wname, segment1, segment2, location);
             }
+            const double depth = use_trajectory
+                ? 0.0 : record.getItem<Kw::DEPTH>().getSIDouble(0);
 
             if (use_trajectory) {
                 for (const auto& item : {Kw::DEPTH::itemName, Kw::LENGTH_X::itemName, Kw::LENGTH_Y::itemName}) {
