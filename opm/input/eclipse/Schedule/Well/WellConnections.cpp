@@ -27,6 +27,7 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 
 #include <opm/common/utility/ActiveGridCells.hpp>
+#include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/numeric/linearInterpolation.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
@@ -48,13 +49,7 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/W.hpp>
 
-#include <external/resinsight/LibCore/cvfVector3.h>
-#include <external/resinsight/ReservoirDataModel/RigHexIntersectionTools.h>
-#include <external/resinsight/ReservoirDataModel/RigWellLogExtractionTools.h>
-#include <external/resinsight/ReservoirDataModel/RigWellLogExtractor.h>
-#include <external/resinsight/ReservoirDataModel/RigWellPath.h>
-
-#include "../WellTraj/RigEclipseWellLogExtractor.hpp"
+#include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
 #include "WellTrajInfo.hpp"
 
 #include <algorithm>
@@ -235,7 +230,7 @@ Connection ({},{},{}) (direction '{}') for well {} ignored because
 
     // Calculate permeability thickness Kh for line segment in a cell for x,y,z directions
     std::array<double, 3>
-    permThickness(const external::cvf::Vec3d& effective_connection,
+    permThickness(const std::array<double, 3>& effective_connection,
                   const std::array<double,3>& cell_perm,
                   const double                ntg)
     {
@@ -774,6 +769,15 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
 
         using Kw = ParserKeywords::COMPTRAJ;
 
+        if (grid.get_grid() == nullptr) {
+            throw OpmInputError {
+                fmt::format("Well {}: COMPTRAJ cannot be processed without grid geometry. "
+                            "This can occur during schedule re-evaluation after an ACTIONX triggers.",
+                            wname),
+                location
+            };
+        }
+
         const auto& perf_top = record.getItem<Kw::PERF_TOP>();
         const auto& perf_bot = record.getItem<Kw::PERF_BOT>();
 
@@ -803,16 +807,16 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             rw = 0.5*unit::feet;
         }
 
-        // Get the grid
-        const auto& ecl_grid = grid.get_grid();
+        // The grid that the trajectory is intersected with.
+        const auto& trajectory_grid = grid.get_trajectory_grid();
 
-        std::vector<external::cvf::Vec3d> points;
+        std::vector<std::array<double, 3>> points;
         std::vector<double> measured_depths;
 
         // Calulate the x,y,z coordinates of the begin and end of a perforation
         const auto m_top = perf_top.getSIDouble(0);
         const auto m_bot = perf_bot.getSIDouble(0);
-        external::cvf::Vec3d p_top, p_bot;
+        std::array<double, 3> p_top, p_bot;
         for (std::size_t i = 0; i < 3 ; ++i) {
             p_top[i] = linearInterpolation(this->md, this->coord[i], m_top);
             p_bot[i] = linearInterpolation(this->md, this->coord[i], m_bot);
@@ -824,7 +828,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         measured_depths.reserve(this->coord[0].size());
         for (std::size_t i = 0; i < coord[0].size(); ++i) {
             if (this->md[i] > m_top and this->md[i] < m_bot) {
-                points.push_back(external::cvf::Vec3d(coord[0][i], coord[1][i], coord[2][i]));
+                points.push_back({ coord[0][i], coord[1][i], coord[2][i] });
                 measured_depths.push_back(this->md[i]);
             }
         }
@@ -832,25 +836,16 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         points.push_back(p_bot);
         measured_depths.push_back(m_bot);
 
-        wellTraj.wellPathGeometry->setWellPathPoints(points);
-        wellTraj.wellPathGeometry->setMeasuredDepths(measured_depths);
+        wellTraj.wellPathPoints = points;
+        wellTraj.wellPathMDs = measured_depths;
 
-        external::cvf::ref<external::RigEclipseWellLogExtractor> e {
-            new external::RigEclipseWellLogExtractor {
-                wellTraj.wellPathGeometry.p(), *ecl_grid, wellTraj.cellSearchTree
-            }
-        };
-
-        // Keep the AABB search tree of the grid to avoid redoing an
-        // expensive calulation.
-        wellTraj.cellSearchTree = e->getCellSearchTree();
-
-        // This gives the intersected grid cells IJK, cell face entrance &
-        // exit cell face point and connection length.
-        wellTraj.intersections = e->cellIntersectionInfosAlongWellPath();
+        // This gives the intersected grid cells, the measured depths at
+        // which the trajectory enters and leaves them, and the lengths of
+        // the trajectory in them.
+        wellTraj.intersections = trajectory_grid.crossings(points, measured_depths);
 
         for (std::size_t is = 0; is < wellTraj.intersections.size(); ++is) {
-            const auto ijk = ecl_grid->getIJK(wellTraj.intersections[is].globCellIndex);
+            const auto& ijk = wellTraj.intersections[is].ijk;
 
             // When using WELTRAJ & COMPTRAJ one may use default settings in
             // WELSPECS for headI/J and let the headI/J be calculated by the
@@ -912,7 +907,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
                 ctf_kind = ::Opm::Connection::CTFKind::Defaulted;
 
                 const auto& connection_vector =
-                    wellTraj.intersections[is].intersectionLengthsInCellCS;
+                    wellTraj.intersections[is].lengthInCell;
 
                 const auto perm_thickness =
                     permThickness(connection_vector, cell_perm, props->ntg);
@@ -921,7 +916,10 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
                     connectionFactor(cell_perm, cell.dimensions, props->ntg,
                                      perm_thickness, rw, skin_factor);
 
-                ctf_props.connection_length = connection_vector.length();
+                ctf_props.connection_length =
+                    std::sqrt(connection_vector[0] * connection_vector[0] +
+                              connection_vector[1] * connection_vector[1] +
+                              connection_vector[2] * connection_vector[2]);
 
                 ctf_props.CF = std::hypot(connection_factor[0],
                                           connection_factor[1],
