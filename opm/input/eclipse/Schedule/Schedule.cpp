@@ -119,6 +119,7 @@
 #include <chrono>
 #include <cstddef>
 #include <ctime>
+#include <limits>
 #include <functional>
 #include <initializer_list>
 #include <iostream>
@@ -2351,7 +2352,7 @@ File {} line {}.)", pattern, location.keyword, location.filename, location.linen
             auto new_frac_wconns = std::vector<std::size_t>{};
             for (const auto& newConn : newConns) {
                 auto* existingConn = conns
-                    .maybeGetFromGlobalIndex(newConn.global_index());
+                    .maybeGetFromGlobalIndex(newConn.global_index(), newConn.get_lgr_level());
 
                 if (existingConn != nullptr) {
                     // Connection 'newConn' already exists in 'conns'.
@@ -2377,7 +2378,28 @@ File {} line {}.)", pattern, location.keyword, location.filename, location.linen
                                         newConn.dir(),
                                         newConn.kind(),
                                         seqIndex,
-                                        /* defaultSatTableID = */ false);
+                                        newConn.get_lgr_level(),
+                                        /* defaultSatTableID = */ true);
+
+                    // Multisegment wells: forward the segment attribution
+                    // (segment number + measured-depth range) that the caller
+                    // prepared on 'newConn'.  addConnection() cannot carry it,
+                    // and a segment-less connection on an MSW well leaves the
+                    // well model unable to route the completion (observed as
+                    // the well delivering zero rate after a fracture-driven
+                    // connection update).
+                    if (newConn.attachedToSegment()) {
+                        if (auto* added =
+                                conns.maybeGetFromGlobalIndex(newConn.global_index(), newConn.get_lgr_level());
+                            added != nullptr)
+                        {
+                            added->updateSegment(newConn.segment(),
+                                                 newConn.depth(),
+                                                 newConn.thermalLength(),
+                                                 std::numeric_limits<std::size_t>::max(),
+                                                 newConn.perf_range());
+                        }
+                    }
                 }
             }
 
