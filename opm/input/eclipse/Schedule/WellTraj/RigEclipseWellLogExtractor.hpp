@@ -49,9 +49,14 @@ class BoundingBox;
 class RigEclipseWellLogExtractor : public RigWellLogExtractor
 {
 public:
-    RigEclipseWellLogExtractor( const RigWellPath* wellpath, const Opm::EclipseGrid& grid, cvf::ref<cvf::BoundingBoxTree>& cellSearchTree);
+    RigEclipseWellLogExtractor( const RigWellPath*              wellpath,
+                                const Opm::EclipseGrid&         grid,
+                                cvf::ref<cvf::BoundingBoxTree>   cellSearchTree,
+                                double                          lengthThreshold );
 
-    cvf::ref<cvf::BoundingBoxTree> getCellSearchTree();
+    static cvf::ref<cvf::BoundingBoxTree>
+    createCellSearchTree(const Opm::EclipseGrid& grid);
+
 private:
     void                calculateIntersection();
     std::vector<std::size_t> findCloseCellIndices( const cvf::BoundingBox& bb );
@@ -69,11 +74,11 @@ private:
                            cvf::Vec3d&                      localXdirection,
                            cvf::Vec3d&                      localYdirection,
                            cvf::Vec3d&                      localZdirection ) const;
-    void buildCellSearchTree();
     void findIntersectingCells( const cvf::BoundingBox& inputBB, std::vector<std::size_t>* cellIndices ) const;
     void computeCachedData();
 
     const Opm::EclipseGrid& m_grid;
     cvf::ref<cvf::BoundingBoxTree> m_cellSearchTree;
+    double m_lengthThreshold;
 };
 } //namespace external

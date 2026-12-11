@@ -39,17 +39,77 @@
 
 #include <external/resinsight/LibGeometry/cvfBoundingBox.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <map>
+#include <optional>
 
 namespace external {
 
+namespace {
+
+double signedVolume( const cvf::Vec3d& a, const cvf::Vec3d& b, const cvf::Vec3d& c, const cvf::Vec3d& d )
+{
+    return ( b - a ) * ( ( c - a ) ^ ( d - a ) );
+}
+
+// The ray-casting check in RigHexIntersectionTools::isPointInCell() misses
+// points vertically below a face centre or a face diagonal. Split the cell
+// into 24 tetrahedra, each formed by the cell centre and one of the face
+// triangles that RigHexIntersectionTools::lineHexCellIntersection uses.
+// Boundary points count as inside.
+bool isPointInsideCell( const cvf::Vec3d& point, const std::array<cvf::Vec3d, 8>& hexCorners )
+{
+    cvf::Vec3d cellCenter = cvf::Vec3d::ZERO;
+    for ( int i = 0; i < 8; ++i )
+    {
+        cellCenter += hexCorners[i];
+    }
+    cellCenter /= 8.0;
+
+    for ( int face = 0; face < 6; ++face )
+    {
+        cvf::ubyte faceVertexIndices[4];
+        cvf::StructGridInterface::cellFaceVertexIndices( static_cast<cvf::StructGridInterface::FaceType>( face ),
+                                                         faceVertexIndices );
+        cvf::Vec3d faceCenter = cvf::GeometryTools::computeFaceCenter( hexCorners[faceVertexIndices[0]],
+                                                                       hexCorners[faceVertexIndices[1]],
+                                                                       hexCorners[faceVertexIndices[2]],
+                                                                       hexCorners[faceVertexIndices[3]] );
+
+        for ( int i = 0; i < 4; ++i )
+        {
+            int next = i < 3 ? i + 1 : 0;
+
+            const cvf::Vec3d& a = hexCorners[faceVertexIndices[i]];
+            const cvf::Vec3d& b = hexCorners[faceVertexIndices[next]];
+
+            // The point is in the tetrahedron if replacing any of its vertices by
+            // the point does not flip the sign of the volume.
+            const double volume = signedVolume( cellCenter, faceCenter, a, b );
+            if ( volume != 0.0 && signedVolume( point, faceCenter, a, b ) * volume >= 0.0 &&
+                 signedVolume( cellCenter, point, a, b ) * volume >= 0.0 &&
+                 signedVolume( cellCenter, faceCenter, point, b ) * volume >= 0.0 &&
+                 signedVolume( cellCenter, faceCenter, a, point ) * volume >= 0.0 )
+            {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+}
+
  RigEclipseWellLogExtractor::RigEclipseWellLogExtractor( const RigWellPath* wellpath,
                                                          const Opm::EclipseGrid& grid,
-                                                         cvf::ref<cvf::BoundingBoxTree>& cellSearchTree )
+                                                         cvf::ref<cvf::BoundingBoxTree> cellSearchTree,
+                                                         double lengthThreshold )
     : RigWellLogExtractor( wellpath, "" )
       ,m_grid(grid)
       ,m_cellSearchTree(cellSearchTree)
+      ,m_lengthThreshold(lengthThreshold)
 {
     calculateIntersection();
 }
@@ -61,7 +121,7 @@ void RigEclipseWellLogExtractor::calculateIntersection()
 
     if ( m_wellPathGeometry->wellPathPoints().empty() ) return;
 
-    buildCellSearchTree();
+    const double tolerance = m_lengthThreshold;
 
     for ( std::size_t wpp = 0; wpp < m_wellPathGeometry->wellPathPoints().size() - 1; ++wpp )
     {
@@ -92,7 +152,60 @@ void RigEclipseWellLogExtractor::calculateIntersection()
         double md1 = m_wellPathGeometry->measuredDepths()[wpp];
         double md2 = m_wellPathGeometry->measuredDepths()[wpp + 1];
 
-        insertIntersectionsInMap( intersections, p1, md1, p2, md2, &uniqueIntersections );
+        insertIntersectionsInMap( intersections, p1, md1, p2, md2, tolerance, &uniqueIntersections );
+    }
+
+    if ( uniqueIntersections.empty() && m_wellPathGeometry->wellPathPoints().size() > 1 )
+    {
+        // When entering this function, all well path points are either completely outside the grid
+        // or all well path points are inside one cell
+
+        cvf::Vec3d firstPoint = m_wellPathGeometry->wellPathPoints().front();
+        cvf::Vec3d lastPoint  = m_wellPathGeometry->wellPathPoints().back();
+
+        cvf::BoundingBox bb;
+        bb.add( firstPoint );
+
+        const auto closeCellIndices = findCloseCellIndices( bb );
+        auto containingCell = std::optional<std::size_t>{};
+        for (const auto globalCellIndex : closeCellIndices) {
+            if (!m_grid.cellActive(globalCellIndex)) {
+                continue;
+            }
+
+            std::array<cvf::Vec3d, 8> hexCorners;
+            hexCornersOpmToResinsight(hexCorners.data(), globalCellIndex);
+            if (isPointInsideCell(firstPoint, hexCorners)
+                && isPointInsideCell(lastPoint, hexCorners)
+                && (!containingCell || globalCellIndex < *containingCell))
+            {
+                containingCell = globalCellIndex;
+            }
+        }
+
+        if (containingCell) {
+            // Choose the lowest active global index when a path lies on a
+            // shared face, so ownership does not depend on tree iteration order.
+            const auto globalCellIndex = *containingCell;
+
+            const auto isEntering = true;
+            const HexIntersectionInfo firstInfo(firstPoint, isEntering,
+                                                cvf::StructGridInterface::NO_FACE,
+                                                globalCellIndex);
+            RigMDCellIdxEnterLeaveKey enterLeaveKey(
+                m_wellPathGeometry->measuredDepths().front(), globalCellIndex,
+                isEntering, tolerance);
+            uniqueIntersections.insert(std::make_pair(enterLeaveKey, firstInfo));
+
+            const auto isLeaving = false;
+            const HexIntersectionInfo lastInfo(lastPoint, isLeaving,
+                                               cvf::StructGridInterface::NO_FACE,
+                                               globalCellIndex);
+            RigMDCellIdxEnterLeaveKey leaveKey(
+                m_wellPathGeometry->measuredDepths().back(), globalCellIndex,
+                isLeaving, tolerance);
+            uniqueIntersections.insert(std::make_pair(leaveKey, lastInfo));
+        }
     }
 
     this->populateReturnArrays( uniqueIntersections );
@@ -199,17 +312,16 @@ void RigEclipseWellLogExtractor::hexCornersOpmToResinsight( cvf::Vec3d hexCorner
 }
 
 // Modified version of ApplicationLibCode\ReservoirDataModel\RigMainGrid.cpp
-void RigEclipseWellLogExtractor::buildCellSearchTree()
+cvf::ref<cvf::BoundingBoxTree>
+RigEclipseWellLogExtractor::createCellSearchTree(const Opm::EclipseGrid& grid)
 {
-    if (m_cellSearchTree.isNull()) {
+    auto nx = grid.getNX();
+    auto ny = grid.getNY();
+    auto nz = grid.getNZ();
 
-        auto nx = m_grid.getNX();
-        auto ny = m_grid.getNY();
-        auto nz = m_grid.getNZ();
-
-        std::size_t cellCount = nx * ny * nz;
-        std::vector<std::size_t>           cellIndicesForBoundingBoxes;
-        std::vector<cvf::BoundingBox> cellBoundingBoxes;
+    std::size_t cellCount = nx * ny * nz;
+    std::vector<std::size_t> cellIndicesForBoundingBoxes;
+    std::vector<cvf::BoundingBox> cellBoundingBoxes;
 
 // #pragma omp parallel
 //         {
@@ -226,10 +338,10 @@ void RigEclipseWellLogExtractor::buildCellSearchTree()
 
 // #pragma omp for
             for (int cIdx = 0; cIdx < (int)cellCount; ++cIdx) {
-                const auto[i,j,k] = m_grid.getIJK(cIdx);
+                const auto[i,j,k] = grid.getIJK(cIdx);
                 cvf::BoundingBox cellBB;
                 for (std::size_t l = 0; l < 8; l++) {
-                     cornerPointArray = m_grid.getCornerPos(i,j,k,l);
+                     cornerPointArray = grid.getCornerPos(i,j,k,l);
                      cornerPoint = cvf::Vec3d(cornerPointArray[0], cornerPointArray[1], cornerPointArray[2]);
                      cellBB.add(cornerPoint);
                 }
@@ -251,9 +363,9 @@ void RigEclipseWellLogExtractor::buildCellSearchTree()
              cellBoundingBoxes.insert( cellBoundingBoxes.end(), threadBoundingBoxes.begin(), threadBoundingBoxes.end() );
         //  }
     // } #pragma omp parallel
-         m_cellSearchTree = new cvf::BoundingBoxTree;
-         m_cellSearchTree->buildTreeFromBoundingBoxes( cellBoundingBoxes, &cellIndicesForBoundingBoxes );
-    }
+    cvf::ref<cvf::BoundingBoxTree> cellSearchTree { new cvf::BoundingBoxTree };
+    cellSearchTree->buildTreeFromBoundingBoxes( cellBoundingBoxes, &cellIndicesForBoundingBoxes );
+    return cellSearchTree;
 }
 
 // From ApplicationLibCode\ReservoirDataModel\RigMainGrid.cpp
@@ -272,8 +384,4 @@ std::vector<std::size_t> RigEclipseWellLogExtractor::findCloseCellIndices( const
     return closeCells;
 }
 
- cvf::ref<cvf::BoundingBoxTree> RigEclipseWellLogExtractor::getCellSearchTree()
- {
-    return m_cellSearchTree;
- }
  } //namespace external

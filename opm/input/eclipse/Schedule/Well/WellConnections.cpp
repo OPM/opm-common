@@ -25,8 +25,7 @@
 
 #include <opm/common/OpmLog/KeywordLocation.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
-
-#include <opm/common/utility/ActiveGridCells.hpp>
+#include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/numeric/linearInterpolation.hpp>
 
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
@@ -48,13 +47,7 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/W.hpp>
 
-#include <external/resinsight/LibCore/cvfVector3.h>
-#include <external/resinsight/ReservoirDataModel/RigHexIntersectionTools.h>
-#include <external/resinsight/ReservoirDataModel/RigWellLogExtractionTools.h>
-#include <external/resinsight/ReservoirDataModel/RigWellLogExtractor.h>
-#include <external/resinsight/ReservoirDataModel/RigWellPath.h>
-
-#include "../WellTraj/RigEclipseWellLogExtractor.hpp"
+#include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
 #include "WellTrajInfo.hpp"
 
 #include <algorithm>
@@ -62,6 +55,7 @@
 #include <cmath>
 #include <cstddef>
 #include <iterator>
+#include <map>
 #include <numbers>
 #include <optional>
 #include <ranges>
@@ -75,6 +69,56 @@
 #include <fmt/format.h>
 
 namespace {
+
+    std::pair<std::vector<std::array<double, 3>>, std::vector<double>>
+    trajectoryPoints(const std::array<std::vector<double>, 3>& coords,
+                     const std::vector<double>&                mds,
+                     const std::string&                        well,
+                     const int                                 branch,
+                     const Opm::KeywordLocation&               location,
+                     std::optional<double>                     top_opt = std::nullopt,
+                     std::optional<double>                     bot_opt = std::nullopt)
+    {
+        const double top = top_opt.value_or(mds.front());
+        const double bot = bot_opt.value_or(mds.back());
+
+        if ((top < mds.front()) || (bot > mds.back()) || (bot < top)) {
+            throw Opm::OpmInputError {
+                fmt::format("Well {}: perforation interval {} to {} of branch {} "
+                            "is not contained in its trajectory, which covers "
+                            "measured depths {} to {}.",
+                            well, top, bot, branch, mds.front(), mds.back()),
+                location
+            };
+        }
+
+        std::vector<std::array<double, 3>> points;
+        std::vector<double> measured_depths;
+
+        points.reserve(coords[0].size());
+        measured_depths.reserve(coords[0].size());
+
+        std::array<double, 3> p_top, p_bot;
+        for (std::size_t i = 0; i < 3; ++i) {
+            p_top[i] = Opm::linearInterpolation(mds, coords[i], top);
+            p_bot[i] = Opm::linearInterpolation(mds, coords[i], bot);
+        }
+
+        points.push_back(p_top);
+        measured_depths.push_back(top);
+
+        for (std::size_t i = 0; i < coords[0].size(); ++i) {
+            if ((mds[i] > top) && (mds[i] < bot)) {
+                points.push_back({ coords[0][i], coords[1][i], coords[2][i] });
+                measured_depths.push_back(mds[i]);
+            }
+        }
+
+        points.push_back(p_bot);
+        measured_depths.push_back(bot);
+
+        return { std::move(points), std::move(measured_depths) };
+    }
 
     // Compute direction permutation corresponding to completion's
     // direction.  First two elements of return value are directions
@@ -233,9 +277,27 @@ Connection ({},{},{}) (direction '{}') for well {} ignored because
             * ctf_props.Ke / (ctf_props.connection_length * ctf_props.rw);
     }
 
+    // ResInsight's calculateCellMainDirection: compare fractions of the cell
+    // crossed along each local axis. All ties fall back to Z.
+    Opm::Connection::Direction
+    trajectoryDirection(const std::array<double, 3>& lengths,
+                        const std::array<double, 3>& dimensions)
+    {
+        const auto x = std::abs(lengths[0] / dimensions[0]);
+        const auto y = std::abs(lengths[1] / dimensions[1]);
+        const auto z = std::abs(lengths[2] / dimensions[2]);
+        if ((x > y) && (x > z)) {
+            return Opm::Connection::Direction::X;
+        }
+        if ((y > x) && (y > z)) {
+            return Opm::Connection::Direction::Y;
+        }
+        return Opm::Connection::Direction::Z;
+    }
+
     // Calculate permeability thickness Kh for line segment in a cell for x,y,z directions
     std::array<double, 3>
-    permThickness(const external::cvf::Vec3d& effective_connection,
+    permThickness(const std::array<double, 3>& effective_connection,
                   const std::array<double,3>& cell_perm,
                   const double                ntg)
     {
@@ -326,6 +388,12 @@ namespace Opm {
         result.headI = 1;
         result.headJ = 2;
         result.m_connections = {Connection::serializationTestObject()};
+        result.coord.emplace(1, std::array<std::vector<double>, 3>{
+            std::vector<double>{100.0, 110.0, 120.0},
+            std::vector<double>{200.0, 205.0, 210.0},
+            std::vector<double>{300.0, 310.0, 320.0},
+        });
+        result.md.emplace(1, std::vector<double>{0.0, 10.0, 20.0});
 
         return result;
     }
@@ -770,9 +838,35 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
                                   const KeywordLocation& location,
                                   WellTrajInfo&          wellTraj)
     {
-        if (this->coord[0].size() == 0) return;  // No path.
-
         using Kw = ParserKeywords::COMPTRAJ;
+
+        if (grid.get_grid() == nullptr) {
+            throw OpmInputError {
+                fmt::format("Well {}: COMPTRAJ cannot be processed without grid geometry. "
+                            "This can occur during schedule re-evaluation after an ACTIONX triggers.",
+                            wname),
+                location
+            };
+        }
+
+        const auto branch = record.getItem<Kw::BRANCH_NUMBER>().get<int>(0);
+
+        if (branch <= 0) {
+            throw OpmInputError {
+                fmt::format("Branch number {} for well {} must be a positive "
+                            "integer. Branch 1 is the main branch.", branch, wname),
+                location
+            };
+        }
+
+        if (! this->coord.contains(branch)) {
+            throw OpmInputError {
+                fmt::format("Well {} has no WELTRAJ trajectory for branch {}. "
+                            "Every branch referenced by COMPTRAJ must first be "
+                            "defined by WELTRAJ.", wname, branch),
+                location
+            };
+        }
 
         const auto& perf_top = record.getItem<Kw::PERF_TOP>();
         const auto& perf_bot = record.getItem<Kw::PERF_BOT>();
@@ -803,54 +897,73 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             rw = 0.5*unit::feet;
         }
 
-        // Get the grid
-        const auto& ecl_grid = grid.get_grid();
+        auto deck_CF = -1.0;
+        if (CFItem.hasValue(0) && (CFItem.getSIDouble(0) > 0.0)) {
+            deck_CF = CFItem.getSIDouble(0);
+        }
 
-        std::vector<external::cvf::Vec3d> points;
-        std::vector<double> measured_depths;
+        auto deck_Kh = -1.0;
+        if (KhItem.hasValue(0) && (KhItem.getSIDouble(0) > 0.0)) {
+            deck_Kh = KhItem.getSIDouble(0);
+        }
+
+        // Unless both are given in the record, CF and Kh are calculated
+        // from the cell properties.
+        const auto ctf_kind = ((deck_CF < 0.0) && (deck_Kh < 0.0))
+            ? Connection::CTFKind::Defaulted
+            : Connection::CTFKind::DeckValue;
+
+        if ((ctf_kind == Connection::CTFKind::DeckValue) &&
+            ! ((deck_CF > 0.0) && (deck_Kh > 0.0)))
+        {
+            throw OpmInputError {
+                fmt::format("CF and Kh items for well {} must both be specified "
+                            "or both defaulted/negative", wname),
+                location
+            };
+        }
+
+        // The grid that the trajectory is intersected with.
+        const auto& trajectory_grid = grid.get_trajectory_grid();
 
         // Calulate the x,y,z coordinates of the begin and end of a perforation
-        const auto m_top = perf_top.getSIDouble(0);
-        const auto m_bot = perf_bot.getSIDouble(0);
-        external::cvf::Vec3d p_top, p_bot;
-        for (std::size_t i = 0; i < 3 ; ++i) {
-            p_top[i] = linearInterpolation(this->md, this->coord[i], m_top);
-            p_bot[i] = linearInterpolation(this->md, this->coord[i], m_bot);
-        }
-        points.push_back(p_top);
-        measured_depths.push_back(m_top);
+        const auto [points, measured_depths] =
+            trajectoryPoints(this->coord.at(branch), this->md.at(branch),
+                             wname, branch, location,
+                             perf_top.getSIDouble(0), perf_bot.getSIDouble(0));
 
-        points.reserve(this->coord[0].size());
-        measured_depths.reserve(this->coord[0].size());
-        for (std::size_t i = 0; i < coord[0].size(); ++i) {
-            if (this->md[i] > m_top and this->md[i] < m_bot) {
-                points.push_back(external::cvf::Vec3d(coord[0][i], coord[1][i], coord[2][i]));
-                measured_depths.push_back(this->md[i]);
+        wellTraj.wellPathPoints = points;
+        wellTraj.wellPathMDs = measured_depths;
+
+        // This gives the intersected grid cells, the measured depths at
+        // which the trajectory enters and leaves them, and the lengths of
+        // the trajectory in them.
+        const auto intersections = trajectory_grid.crossings(points, measured_depths);
+        wellTraj.intersections = intersections;
+
+        // The trajectory may enter the same cell more than once.  Collect
+        // the pieces of the trajectory in each cell, with the cells in the
+        // order in which the trajectory first enters them.
+        auto cell_pieces = std::vector<std::vector<std::size_t>>{};
+        {
+            auto cell_slot = std::map<std::array<int, 3>, std::size_t>{};
+
+            for (std::size_t is = 0; is < intersections.size(); ++is) {
+                const auto [slot, is_new] =
+                    cell_slot.try_emplace(intersections[is].ijk,
+                                          cell_pieces.size());
+
+                if (is_new) {
+                    cell_pieces.emplace_back();
+                }
+
+                cell_pieces[slot->second].push_back(is);
             }
         }
 
-        points.push_back(p_bot);
-        measured_depths.push_back(m_bot);
-
-        wellTraj.wellPathGeometry->setWellPathPoints(points);
-        wellTraj.wellPathGeometry->setMeasuredDepths(measured_depths);
-
-        external::cvf::ref<external::RigEclipseWellLogExtractor> e {
-            new external::RigEclipseWellLogExtractor {
-                wellTraj.wellPathGeometry.p(), *ecl_grid, wellTraj.cellSearchTree
-            }
-        };
-
-        // Keep the AABB search tree of the grid to avoid redoing an
-        // expensive calulation.
-        wellTraj.cellSearchTree = e->getCellSearchTree();
-
-        // This gives the intersected grid cells IJK, cell face entrance &
-        // exit cell face point and connection length.
-        wellTraj.intersections = e->cellIntersectionInfosAlongWellPath();
-
-        for (std::size_t is = 0; is < wellTraj.intersections.size(); ++is) {
-            const auto ijk = ecl_grid->getIJK(wellTraj.intersections[is].globCellIndex);
+        for (std::size_t ic = 0; ic < cell_pieces.size(); ++ic) {
+            const auto& pieces = cell_pieces[ic];
+            const auto& ijk = intersections[pieces.front()].ijk;
 
             // When using WELTRAJ & COMPTRAJ one may use default settings in
             // WELSPECS for headI/J and let the headI/J be calculated by the
@@ -858,7 +971,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             //
             // If these defaults are used the headI/J are set to the first
             // intersection.
-            if (is == 0) {
+            if (ic == 0) {
                 if (this->headI < 0) { this->headI = ijk[0]; }
                 if (this->headJ < 0) { this->headJ = ijk[1]; }
             }
@@ -885,67 +998,92 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             ctf_props.rw = rw;
             ctf_props.skin_factor = skin_factor;
             ctf_props.d_factor = d_factor;
+            ctf_props.r0 = -1.0;
+            ctf_props.re = -1.0;
 
             if (defaultSatTable) {
                 satTableId = props->satnum;
-            }
-
-            ctf_props.r0 = -1.0;
-            ctf_props.Kh = -1.0;
-            if (KhItem.hasValue(0) && (KhItem.getSIDouble(0) > 0.0)) {
-                ctf_props.Kh = KhItem.getSIDouble(0);
-            }
-
-            ctf_props.CF = -1.0;
-            if (CFItem.hasValue(0) && (CFItem.getSIDouble(0) > 0.0)) {
-                ctf_props.CF = CFItem.getSIDouble(0);
             }
 
             const auto cell_perm = std::array {
                 props->permx, props->permy, props->permz
             };
 
-            auto ctf_kind = ::Opm::Connection::CTFKind::DeckValue;
-            if ((ctf_props.CF < 0.0) && (ctf_props.Kh < 0.0)) {
-                // We must calculate CF and Kh from the items in the
-                // COMPTRAJ record and cell properties.
-                ctf_kind = ::Opm::Connection::CTFKind::Defaulted;
-
-                const auto& connection_vector =
-                    wellTraj.intersections[is].intersectionLengthsInCellCS;
-
-                const auto perm_thickness =
-                    permThickness(connection_vector, cell_perm, props->ntg);
-
-                const auto connection_factor =
-                    connectionFactor(cell_perm, cell.dimensions, props->ntg,
-                                     perm_thickness, rw, skin_factor);
-
-                ctf_props.connection_length = connection_vector.length();
-
-                ctf_props.CF = std::hypot(connection_factor[0],
-                                          connection_factor[1],
-                                          connection_factor[2]);
-
-                ctf_props.Kh = std::hypot(perm_thickness[0],
-                                          perm_thickness[1],
-                                          perm_thickness[2]);
+            if (!std::ranges::all_of(cell.dimensions, [](const double d)
+                                    { return std::isfinite(d) && (d != 0.0); }))
+            {
+                OpmLog::warning(fmt::format(
+                    "COMPTRAJ in {} line {}: cell ({},{},{}) of well {} has "
+                    "non-finite or zero dimensions. The connection will be ignored",
+                    location.filename, location.lineno,
+                    ijk[0] + 1, ijk[1] + 1, ijk[2] + 1, wname));
+                continue;
             }
-            else if (! ((ctf_props.CF > 0.0) && (ctf_props.Kh > 0.0))) {
-                auto msg = fmt::format(R"(Problem with COMPTRAJ keyword
-In {} line {}
-CF and Kh items for well {} must both be specified or both defaulted/negative)",
-                                       location.filename, location.lineno, wname);
 
-                throw std::logic_error(msg);
+            auto direction = trajectoryDirection(
+                intersections[pieces.front()].lengthInCell, cell.dimensions);
+            auto strongest_crossing_cf = -1.0;
+
+            if (ctf_kind == Connection::CTFKind::DeckValue) {
+                // The values given in the record apply once to each cell,
+                // however often the trajectory enters it.
+                ctf_props.CF = deck_CF;
+                ctf_props.Kh = deck_Kh;
+            }
+            else {
+                // We must calculate CF and Kh from the items in the
+                // COMPTRAJ record and cell properties.  Every piece of the
+                // trajectory in the cell contributes.
+                for (const auto is : pieces) {
+                    const auto& connection_vector =
+                        intersections[is].lengthInCell;
+
+                    const auto perm_thickness =
+                        permThickness(connection_vector, cell_perm, props->ntg);
+
+                    const auto connection_factor =
+                        connectionFactor(cell_perm, cell.dimensions, props->ntg,
+                                         perm_thickness, rw, skin_factor);
+
+                    ctf_props.connection_length +=
+                        std::sqrt(connection_vector[0] * connection_vector[0] +
+                                  connection_vector[1] * connection_vector[1] +
+                                  connection_vector[2] * connection_vector[2]);
+
+                    const auto crossing_cf = std::hypot(connection_factor[0],
+                                                        connection_factor[1],
+                                                        connection_factor[2]);
+                    ctf_props.CF += crossing_cf;
+                    if (crossing_cf > strongest_crossing_cf) {
+                        strongest_crossing_cf = crossing_cf;
+                        direction = trajectoryDirection(connection_vector, cell.dimensions);
+                    }
+
+                    ctf_props.Kh += std::hypot(perm_thickness[0],
+                                               perm_thickness[1],
+                                               perm_thickness[2]);
+                }
+            }
+
+            if (! (std::isfinite(ctf_props.CF) && std::isfinite(ctf_props.Kh) &&
+                   (ctf_props.CF >= 0.0) && (ctf_props.Kh >= 0.0)))
+            {
+                // Degenerate cell geometry, e.g. a zero thickness cell.  A
+                // single such contribution would poison the combined CTF of
+                // every interval reaching this cell, so leave it out entirely.
+                OpmLog::warning(fmt::format(R"(Problem with COMPTRAJ keyword
+In {} line {}
+Branch {} of well {} yields a non-representable connection transmissibility factor ({}) or Kh ({}) in cell ({},{},{}). The connection will be ignored)",
+                                            location.filename, location.lineno,
+                                            branch, wname,
+                                            ctf_props.CF, ctf_props.Kh,
+                                            ijk[0] + 1, ijk[1] + 1, ijk[2] + 1));
+
+                continue;
             }
 
             // Todo: check what needs to be done for polymerMW module, see
             // loadCOMPDAT used by the PolymerMW module
-
-            const auto direction = ::Opm::Connection::Direction::Z;
-
-            ctf_props.re = -1;
 
             {
                 const auto K = permComponents(direction, cell_perm);
@@ -994,20 +1132,40 @@ CF and Kh items for well {} must both be specified or both defaulted/negative)",
     {
         using Kw = ParserKeywords::WELTRAJ;
 
+        const auto branch = record.getItem<Kw::BRANCH_NUMBER>().get<int>(0);
+
+        if (branch <= 0) {
+            throw OpmInputError {
+                fmt::format("Branch number {} for well {} must be a positive "
+                            "integer. Branch 1 is the main branch.", branch, wname),
+                location
+            };
+        }
+
+        const auto* ecl_grid = grid.get_grid();
+        if (ecl_grid == nullptr) {
+            throw OpmInputError {
+                fmt::format("Well {}: WELTRAJ cannot be processed without grid geometry. "
+                            "This can occur during schedule re-evaluation after an ACTIONX triggers.",
+                            wname),
+                location
+            };
+        }
+
         double x = record.getItem<Kw::X>().getSIDouble(0);
         double y = record.getItem<Kw::Y>().getSIDouble(0);
 
-        if (const auto& mapaxes = grid.get_grid()->getMapAxes();
+        if (const auto& mapaxes = ecl_grid->getMapAxes();
             mapaxes.has_value())
         {
             mapaxes->inv_transform(x, y);
         }
 
-        this->coord[0].push_back(x);
-        this->coord[1].push_back(y);
-        this->coord[2].push_back(record.getItem<Kw::TVD>().getSIDouble(0));
+        this->coord[branch][0].push_back(x);
+        this->coord[branch][1].push_back(y);
+        this->coord[branch][2].push_back(record.getItem<Kw::TVD>().getSIDouble(0));
 
-        this->md.push_back(record.getItem<Kw::MD>().getSIDouble(0));
+        this->md[branch].push_back(record.getItem<Kw::MD>().getSIDouble(0));
     }
 
     void WellConnections::applyDFactorCorrelation(const ScheduleGrid& grid,
@@ -1224,9 +1382,14 @@ CF and Kh items for well {} must both be specified or both defaulted/negative)",
         return this->headJ;
     }
 
-    const std::vector<double>& WellConnections::getMD() const
+    const std::map<int, std::vector<double>>& WellConnections::getMD() const
     {
         return this->md;
+    }
+
+    const std::map<int, std::array<std::vector<double>, 3>>& WellConnections::getCoord() const
+    {
+        return this->coord;
     }
 
     std::optional<int>

@@ -36,14 +36,16 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/W.hpp>
 
-#include <external/resinsight/LibGeometry/cvfBoundingBoxTree.h>
-
 #include "../HandlerContext.hpp"
 #include "WellTrajInfo.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <functional>
+#include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -57,28 +59,50 @@ namespace Opm
 namespace
 {
 
-    std::pair<std::vector<Compsegs::TrajectorySegment>, std::vector<std::pair<double, double>>>
-    get_segment_geometries(HandlerContext&                                            handlerContext,
-                           const std::vector<external::WellPathCellIntersectionInfo>& intersections,
-                           const external::cvf::ref<external::RigWellPath>&           wellPathGeometry)
+    // The depth of a well path at a measured depth, interpolated linearly
+    // between its points.  Outside the path, the depth of its nearest end.
+    double depthAlongWellPath(const std::vector<std::array<double, 3>>& points,
+                              const std::vector<double>&                mds,
+                              const double                              md)
     {
+        const auto next = std::ranges::lower_bound(mds, md);
+
+        if (next == mds.begin()) {
+            return points.front()[2];
+        }
+
+        if (next == mds.end()) {
+            return points.back()[2];
+        }
+
+        const auto i = static_cast<std::size_t>(std::distance(mds.begin(), next));
+        const double fraction = (md - mds[i - 1]) / (mds[i] - mds[i - 1]);
+
+        return (1.0 - fraction) * points[i - 1][2] + fraction * points[i][2];
+    }
+
+
+    std::pair<std::vector<Compsegs::TrajectorySegment>, std::vector<std::pair<double, double>>>
+    get_segment_geometries(const WellTrajInfo& wellTraj)
+    {
+        const auto& intersections = wellTraj.intersections;
+
         std::vector<Compsegs::TrajectorySegment> trajectory_segments{};
         std::vector<std::pair<double, double>> cell_md_and_tvd{};
 
         trajectory_segments.reserve(intersections.size());
         cell_md_and_tvd.reserve(intersections.size());
 
-        const auto& ecl_grid = handlerContext.grid.get_grid();
-
         for (const auto& intersection : intersections) {
             trajectory_segments.push_back({
                     intersection.startMD,
                     intersection.endMD,
-                    ecl_grid->getIJK(intersection.globCellIndex)
+                    intersection.ijk
                 });
 
             const double cell_md = 0.5 * (intersection.startMD + intersection.endMD);
-            const double cell_tvd = wellPathGeometry->interpolatedPointAlongWellPath(cell_md)[2];
+            const double cell_tvd = depthAlongWellPath(wellTraj.wellPathPoints,
+                                                       wellTraj.wellPathMDs, cell_md);
 
             cell_md_and_tvd.emplace_back(cell_md, cell_tvd);
         }
@@ -88,11 +112,10 @@ namespace
 
 
     void
-    process_segments(HandlerContext&                                            handlerContext,
-                     Well&                                                      well,
-                     const std::vector<external::WellPathCellIntersectionInfo>& intersections,
-                     const external::cvf::ref<external::RigWellPath>&           wellPathGeometry,
-                     const double                                               diameter)
+    process_segments(HandlerContext&     handlerContext,
+                     Well&               well,
+                     const WellTrajInfo& wellTraj,
+                     const double        diameter)
     {
         if (! well.isMultiSegment()) {
             return;
@@ -107,7 +130,7 @@ namespace
         }
 
         const auto& [trajectory_segments, cell_md_and_tvd] =
-            get_segment_geometries(handlerContext, intersections, wellPathGeometry);
+            get_segment_geometries(wellTraj);
 
         well.addWellSegmentsFromLengthsAndDepths
             (cell_md_and_tvd, diameter, handlerContext.keyword.location());
@@ -147,10 +170,7 @@ namespace
                     throw OpmInputError(msg, handlerContext.keyword.location());
                 }
 
-                // cellsearchTree is calculated only once and is used to
-                // calculate cell intersections of the specified perforations.
                 wellTraj.intersections.clear();
-                wellTraj.wellPathGeometry = new external::RigWellPath;
 
                 auto connections = std::make_shared<WellConnections>(well.getConnections());
                 connections->loadCOMPTRAJ(record, name, handlerContext.grid,
@@ -173,9 +193,7 @@ Well {} has no connections to the grid. The well will remain SHUT)", name);
                     OpmLog::warning(OpmInputError::format(msg, handlerContext.keyword.location()));
                 }
 
-                process_segments(handlerContext, well,
-                                 wellTraj.intersections,
-                                 wellTraj.wellPathGeometry,
+                process_segments(handlerContext, well, wellTraj,
                                  record.getItem<Kw::DIAMETER>().getSIDouble(0));
 
                 // COMPTRAJ generates connections, segments, and links.
@@ -212,13 +230,18 @@ Well {} has no connections to the grid. The well will remain SHUT)", name);
                 connections->loadWELTRAJ(record, name, handlerContext.grid,
                                          handlerContext.keyword.location());
 
-                if (const auto& md = connections->getMD(); md.size() > 1) {
+                for (const auto& [branch, md] : connections->getMD()) {
+                    if (md.size() < 2) {
+                        continue;
+                    }
+
                     const bool strictly_increasing = std::adjacent_find
                         (md.begin(), md.end(), std::greater_equal<>{}) == md.end();
 
                     if (!strictly_increasing) {
                         const auto msg = fmt::format("Well {} measured depth column "
-                                                     "is not strictly increasing", name);
+                                                     "for branch {} is not strictly increasing",
+                                                     name, branch);
 
                         throw OpmInputError(msg, handlerContext.keyword.location());
                     }
