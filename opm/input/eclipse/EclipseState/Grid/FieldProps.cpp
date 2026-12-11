@@ -2549,45 +2549,37 @@ void FieldProps::scanGridKeywords(const DeckView& keywords)
     block.ensureClosed();
 }
 
-// SIGMA fills the per-cell array SIGMAV, so every consumer reads one carrier.
-// SIGMA is one value for the whole grid: its keyword takes one item, so the
-// parser refuses a list.  Per-cell values are given with SIGMAV.  Where the
-// deck sets SIGMAV for some cells (by BOX, EQUALS, OPERATE or a plain array),
-// those cells keep their value and SIGMA fills the others.  A defaulted value
-// is 0, which leaves the cells it fills without coupling; a warning says so.
 namespace {
 
 /// Location of the last GRID-section keyword that sets DZMTRXV: the array
-/// itself, in or out of a BOX, or an operation on it.  Empty if none does.
+/// itself, in or out of a BOX, or an operation or region operation on it.
+/// Empty if none does.  When several keywords set DZMTRXV, this is the last
+/// of them, which need not be the one that wrote a given value.
 KeywordLocation lastKeywordSettingDzmtrxv(const GRIDSection& grid_section)
 {
+    // The item that names the array each operation sets.
+    static const std::unordered_map<std::string, std::string> targetItem {
+        {"EQUALS", "field"}, {"ADD", "field"}, {"MULTIPLY", "field"},
+        {"MINVALUE", "field"}, {"MAXVALUE", "field"}, {"COPY", "target"},
+        {"OPERATE", "TARGET_ARRAY"},
+        {"EQUALREG", "ARRAY"}, {"ADDREG", "ARRAY"}, {"MULTIREG", "ARRAY"},
+        {"COPYREG", "TARGET_ARRAY"}, {"OPERATER", "TARGET_ARRAY"},
+    };
+
     auto location = KeywordLocation{};
     for (const auto& keyword : grid_section) {
-        const auto& name = keyword.name();
-        if (name == "DZMTRXV") {
+        if (keyword.name() == "DZMTRXV") {
             location = keyword.location();
             continue;
         }
 
-        // The item that names the array an operation sets.
-        const char* target = nullptr;
-        if ((name == "EQUALS") || (name == "ADD") || (name == "MULTIPLY") ||
-            (name == "MINVALUE") || (name == "MAXVALUE"))
-        {
-            target = "field";
-        }
-        else if (name == "COPY") {
-            target = "target";
-        }
-        else if (name == "OPERATE") {
-            target = "TARGET_ARRAY";
-        }
-        else {
+        const auto item = targetItem.find(keyword.name());
+        if (item == targetItem.end()) {
             continue;
         }
 
         for (const auto& record : keyword) {
-            if (record.getItem(target).getTrimmedString(0) == "DZMTRXV") {
+            if (record.getItem(item->second).getTrimmedString(0) == "DZMTRXV") {
                 location = keyword.location();
                 break;
             }
@@ -2599,6 +2591,12 @@ KeywordLocation lastKeywordSettingDzmtrxv(const GRIDSection& grid_section)
 
 } // Anonymous namespace
 
+// SIGMA fills the per-cell array SIGMAV, so every consumer reads one carrier.
+// SIGMA is one value for the whole grid: its keyword takes one item, so the
+// parser refuses a list.  Per-cell values are given with SIGMAV.  Where the
+// deck sets SIGMAV for some cells (by BOX, EQUALS, OPERATE or a plain array),
+// those cells keep their value and SIGMA fills the others.  A defaulted value
+// is 0, which leaves the cells it fills without coupling; a warning says so.
 void FieldProps::applyDualPorosityScalars(const GRIDSection& grid_section)
 {
     if (!this->grid_ptr->dualPorosity()) {
@@ -2695,7 +2693,8 @@ void FieldProps::applyMatrixBlockHeight(const GRIDSection& grid_section)
         const auto active_index = static_cast<std::size_t>(std::distance(values.begin(), bad));
         const auto ijk = this->grid_ptr->getIJK(this->grid_ptr->getGlobalIndex(active_index));
         throw OpmInputError(fmt::format("The DZMTRXV value cannot be negative "
-                                        "(cell ({}, {}, {}) has {}).",
+                                        "(cell ({}, {}, {}) has {}).  The location "
+                                        "is that of the last keyword that sets DZMTRXV.",
                                         ijk[0] + 1, ijk[1] + 1, ijk[2] + 1, *bad),
                             lastKeywordSettingDzmtrxv(grid_section));
     }

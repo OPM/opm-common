@@ -4412,8 +4412,14 @@ BOOST_AUTO_TEST_CASE(DzmtrxAndDzmtrxvInputErrors) {
     refusedWith("DZMTRXV\n 4*1.0 -2.0 1.0 /\n", "Problem with keyword DZMTRXV");
     refusedWith("DZMTRX\n 5.0 /\n"
                 "EQUALS\n 'DZMTRXV' -3.0 1 1 1 1 1 1 /\n/\n", "Problem with keyword EQUALS");
-    refusedWith("DZMTRX\n 5.0 /\n"
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
                 "MULTIPLY\n 'DZMTRXV' -1.0 2 2 1 1 1 1 /\n/\n", "Problem with keyword MULTIPLY");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "MULTIPLY\n 'DZMTRXV' -1.0 2 2 1 1 1 1 /\n/\n", "cell (2, 1, 1) has -5");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "EQUALREG\n 'DZMTRXV' -3.0 1 M /\n/\n", "Problem with keyword EQUALREG");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "EQUALREG\n 'DZMTRXV' -3.0 1 M /\n/\n", "the last keyword that sets DZMTRXV");
 }
 
 BOOST_AUTO_TEST_CASE(DPGRIDCopiesDefaultedProperties) {
