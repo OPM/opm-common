@@ -24,15 +24,12 @@
 #include <external/resinsight/ReservoirDataModel/RigWellLogExtractor.h>
 #include <external/resinsight/ReservoirDataModel/RigWellPath.h>
 
-#include <optional>
-
 namespace Opm {
 
 struct WellTrajInfo
 {
     std::vector<external::WellPathCellIntersectionInfo> intersections;
     external::cvf::ref<external::cvf::BoundingBoxTree> cellSearchTree;
-    std::optional<double> lengthThreshold;
     external::cvf::ref<external::RigWellPath> wellPathGeometry;
 };
 
