@@ -638,6 +638,34 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             return decay<LhsEval>(fugCoeff * translation);
         }
 
+        /*!
+         * \brief The natural logarithm of fugacityCoefficient() for the oil
+         *        and gas phases, without the clamp of
+         *        CubicEOS::computeFugacityCoefficient().
+         *
+         * PTFlash compares the coefficients of two phases with it: a heavy
+         * component far below its critical temperature has a coefficient
+         * below the clamp.
+         */
+        template <class FluidState, class LhsEval = typename FluidState::ValueType, class ParamCacheEval = LhsEval>
+        static LhsEval logFugacityCoefficient(const FluidState& fluidState,
+                                              const ParameterCache<ParamCacheEval>& paramCache,
+                                              unsigned phaseIdx,
+                                              unsigned compIdx)
+        {
+            assert(isConsistent());
+            assert(phaseIdx < numPhases);
+            assert(!(waterEnabled && phaseIdx == static_cast<unsigned int>(waterPhaseIdx)));
+            assert(compIdx < numComponents);
+
+            const auto logFugCoeff =
+                CubicEOS::computeLogFugacityCoefficient(fluidState, paramCache, phaseIdx, compIdx);
+            const auto logTranslation =
+                -paramCache.eosRegion().volumeShift(compIdx) * paramCache.Bi(phaseIdx, compIdx);
+
+            return decay<LhsEval>(logFugCoeff + logTranslation);
+        }
+
         // TODO: the following interfaces are needed by function checkFluidSystem()
         //! \copydoc BaseFluidSystem::isCompressible
         static bool isCompressible([[maybe_unused]] unsigned phaseIdx)
