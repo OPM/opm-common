@@ -65,6 +65,8 @@
 #include <ctime>
 #include <exception>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -8838,6 +8840,65 @@ BOOST_AUTO_TEST_CASE(Restart_Only_Values_On_Request)
     BOOST_CHECK_EQUAL(sent.get("WOPR:PROD01"), full.get("WOPR:PROD01"));
 }
 
+BOOST_AUTO_TEST_CASE(Restart_Only_Values_Used_By_Earlier_Action)
+{
+    // SPR of segment 2 is otherwise only needed in restart files.  The first
+    // definition of ACT1 uses it, the later one, which replaces it, does not.
+    auto input = std::string{};
+    {
+        std::ifstream is("SOFR_TEST.DATA");
+        input.assign(std::istreambuf_iterator<char>{is}, std::istreambuf_iterator<char>{});
+    }
+    const auto pos = input.rfind("TSTEP");
+    BOOST_REQUIRE(pos != std::string::npos);
+    input.insert(pos, R"(
+ACTIONX
+  ACT1 10 /
+  SPR 'PROD01' 2 > 1.0 /
+/
+WELOPEN
+  'PROD01' 'OPEN' /
+/
+ENDACTIO
+
+TSTEP
+  1 /
+
+ACTIONX
+  ACT1 10 /
+  WOPR 'PROD01' > 1.0 /
+/
+WELOPEN
+  'PROD01' 'OPEN' /
+/
+ENDACTIO
+
+)");
+
+    const auto deck = Parser{}.parseString(input);
+    const auto es = EclipseState { deck };
+    const auto schedule = Schedule { deck, es, std::make_shared<Python>() };
+    auto smcfg = SummaryConfig { deck, schedule, es.fieldProps(), es.aquifer() };
+    const auto smry = out::Summary {
+        smcfg, es, es.getInputGrid(), schedule, "Ignore.This"
+    };
+
+    const auto wells = result_wells();
+    const auto wbp = data::WellBlockAveragePressures{};
+    const auto grp_nwrk = result_group_nwrk();
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &wells;
+    values.wbp = &wbp;
+    values.group_and_nwrk_solution = &grp_nwrk;
+
+    auto st = SummaryState { TimeService::now(), es.runspec().udqParams().undefinedValue() };
+    smry.eval(1, 1.0*day, values, st, /* restart_only_vectors = */ false);
+
+    BOOST_CHECK(st.has(genKeyPROD01("SPR", 2)));
+    BOOST_CHECK(!st.has(genKeyPROD01("SOFR", 2)));
+    BOOST_CHECK(smry.withoutRestartOnlyValues(st).has(genKeyPROD01("SPR", 2)));
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Restart_Segment
 
 // =====================================================================
@@ -8951,31 +9012,39 @@ BOOST_AUTO_TEST_CASE(SummaryState_withoutConnectionAndSegmentValues)
     st.update_segment_var("OP_1", "SOFR", 5, 3);
     st.update_segment_var("OP_1", "SOFR", 6, 5);
     st.update_segment_var("OP_1", "SUVAL", 5, 0.5);
+    st.update_conn_var("P:1", "COPR", 42, 8);
+    st.update_segment_var("P:1", "SOFR", 5, 9);
+    st.update_segment_var("P:1", "SOFR", 6, 10);
 
     const auto copy = st.withoutConnectionAndSegmentValues([](const std::string& key)
     {
         // "WOPRL:OP_1:1" is not a connection or segment value.
         return (key == "COPR:OP_1:42") || (key == "SOFR:OP_1:5")
-            || (key == "WOPRL:OP_1:1");
+            || (key == "WOPRL:OP_1:1") || (key == "SOFR:P:1:5");
     });
 
     BOOST_CHECK(!copy.has_conn_var("OP_1", "COPR", 42));
     BOOST_CHECK(!copy.has_segment_var("OP_1", "SOFR", 5));
     BOOST_CHECK(!copy.has("COPR:OP_1:42"));
     BOOST_CHECK(!copy.has("SOFR:OP_1:5"));
+    BOOST_CHECK(!copy.has_segment_var("P:1", "SOFR", 5));
+    BOOST_CHECK(!copy.has("SOFR:P:1:5"));
 
     BOOST_CHECK_EQUAL(copy.get_conn_var("OP_1", "COPR", 43), 4);
     BOOST_CHECK_EQUAL(copy.get("COPR:OP_1:43"), 4);
     BOOST_CHECK_EQUAL(copy.get_conn_var("OP_1", "COPT", 42), 2);
     BOOST_CHECK_EQUAL(copy.get_segment_var("OP_1", "SOFR", 6), 5);
     BOOST_CHECK_EQUAL(copy.get_segment_var("OP_1", "SUVAL", 5), 0.5);
+    BOOST_CHECK_EQUAL(copy.get_conn_var("P:1", "COPR", 42), 8);
+    BOOST_CHECK_EQUAL(copy.get_segment_var("P:1", "SOFR", 6), 10);
+    BOOST_CHECK_EQUAL(copy.get("SOFR:P:1:6"), 10);
     BOOST_CHECK_EQUAL(copy.get("FGPT"), 100);
     BOOST_CHECK_EQUAL(copy.get_well_var("OP_1", "WOPR"), 10);
     BOOST_CHECK_EQUAL(copy.get("WOPRL:OP_1:1"), 7);
     BOOST_CHECK_EQUAL(copy.get_group_var("G1", "GOPR"), 20);
     BOOST_CHECK_EQUAL(copy.get_region_var("FIPNUM", "ROIP", 3), 30);
     BOOST_CHECK_EQUAL(copy.get_elapsed(), st.get_elapsed());
-    BOOST_CHECK_EQUAL(copy.size(), st.size() - 2);
+    BOOST_CHECK_EQUAL(copy.size(), st.size() - 3);
 
     // Receivers append the copy.
     SummaryState other(TimeService::now());

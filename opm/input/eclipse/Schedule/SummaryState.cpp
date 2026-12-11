@@ -41,6 +41,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -931,20 +932,21 @@ namespace Opm
         for (const auto& [key, value] : this->values) {
             // Connection and segment values are also in 'values', with keys
             // "VAR:WELL:NUMBER"; rebuild their lookups from the kept ones.
-            const auto colon = key.find(':');
-            const auto colon2 = (colon == std::string::npos)
-                ? std::string::npos : key.find(':', colon + 1);
-            if ((colon2 != std::string::npos) && (key.find(':', colon2 + 1) == std::string::npos)) {
-                const auto var = std::string_view{key}.substr(0, colon);
+            // The well name may itself contain ':'.
+            const auto first = key.find(':');
+            const auto last = key.rfind(':');
+            if ((first != std::string::npos) && (last != first)) {
+                const auto var = std::string_view{key}.substr(0, first);
                 const bool is_conn = conn_vars.contains(var);
-                if (is_conn || seg_vars.contains(var)) {
+                std::size_t number = 0;
+                const auto* end = key.data() + key.size();
+                const auto [ptr, ec] = std::from_chars(key.data() + last + 1, end, number);
+                if ((is_conn || seg_vars.contains(var)) && (ec == std::errc{}) && (ptr == end)) {
                     if (drop(key)) {
                         continue;
                     }
-                    std::size_t number = 0;
-                    std::from_chars(key.data() + colon2 + 1, key.data() + key.size(), number);
                     auto& lookup = is_conn ? copy.conn_values : copy.segment_values;
-                    lookup[std::string{var}][key.substr(colon + 1, colon2 - colon - 1)][number] = value;
+                    lookup[std::string{var}][key.substr(first + 1, last - first - 1)][number] = value;
                 }
             }
             copy.values.emplace(key, value);

@@ -7048,8 +7048,12 @@ namespace {
             unique_udqs.second.required_summary(summary_keys);
         }
 
-        for (const auto& action : sched.back().actions.get()) {
-            action.required_summary(summary_keys);
+        // Every definition of an action, since a later ACTIONX with the
+        // same name replaces an earlier one in the last snapshot.
+        for (const auto& unique_actions : sched.unique<Opm::Action::Actions>()) {
+            for (const auto& action : unique_actions.second) {
+                action.required_summary(summary_keys);
+            }
         }
 
         // Individual month names--typically used in ACTIONX conditions
