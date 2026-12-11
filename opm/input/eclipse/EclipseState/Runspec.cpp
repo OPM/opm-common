@@ -366,27 +366,31 @@ bool operator==(const AquiferDimensions& lhs, const AquiferDimensions& rhs)
         && (lhs.maxAnalyticAquiferConnections() == rhs.maxAnalyticAquiferConnections());
 }
 
+bool EclHysterConfig::activeInDeck(const Opm::Deck& deck)
+{
+    if (!deck.hasKeyword("SATOPTS")) {
+        return false;
+    }
+
+    const auto& satoptsItem = deck["SATOPTS"].back().getRecord(0).getItem(0);
+    for (unsigned i = 0; i < satoptsItem.data_size(); ++i) {
+        std::string satoptsValue = satoptsItem.get<std::string>(0);
+        std::ranges::transform(satoptsValue, satoptsValue.begin(), ::toupper);
+
+        if (satoptsValue == "HYSTER") {
+            return true;
+        }
+    }
+
+    // Check for the (deprecated) HYST keyword.
+    return deck.hasKeyword("HYST");
+}
+
 EclHysterConfig::EclHysterConfig(const Opm::Deck& deck)
     {
-
-        if (!deck.hasKeyword("SATOPTS"))
-            return;
-
-        const auto& satoptsItem = deck["SATOPTS"].back().getRecord(0).getItem(0);
-        for (unsigned i = 0; i < satoptsItem.data_size(); ++i) {
-            std::string satoptsValue = satoptsItem.get< std::string >(0);
-            std::ranges::transform(satoptsValue, satoptsValue.begin(), ::toupper);
-
-            if (satoptsValue == "HYSTER")
-                activeHyst = true;
-        }
-
-        // check for the (deprecated) HYST keyword
-        if (deck.hasKeyword("HYST"))
-            activeHyst = true;
-
+        activeHyst = activeInDeck(deck);
         if (!activeHyst)
-	      return;
+            return;
 
         if (deck.hasKeyword("WAGHYSTR")) {
             if ( !(deck.hasKeyword<Opm::ParserKeywords::OIL>() &&

@@ -168,6 +168,50 @@ namespace {
             return this->open_->getRecord(0).getItem(0).get<std::string>(0);
         }
     };
+
+/// Warn if hysteresis is active, the model has cells outside saturation
+/// region 1 and IMBNUM is left at its default value.
+///
+/// IMBNUM defaults to 1 in every cell.  With hysteresis and more than one
+/// saturation region that default selects the imbibition curves of region
+/// 1 also for cells in other regions, which is rarely what the model
+/// intends.  The run is otherwise unaffected.
+///
+/// Must be called after the REGIONS section has been processed and before
+/// anything requests IMBNUM, since a request creates the array.
+void warnIfImbnumDefaulted(const Opm::Deck& deck,
+                           const std::unordered_map<std::string, Opm::Fieldprops::FieldData<int>>& int_data)
+{
+    if (!Opm::EclHysterConfig::activeInDeck(deck) ||
+        (int_data.find("IMBNUM") != int_data.end()))
+    {
+        return;
+    }
+
+    const auto satnumPos = int_data.find("SATNUM");
+    if (satnumPos == int_data.end()) {
+        return;
+    }
+
+    const auto numCells =
+        std::ranges::count_if(satnumPos->second.data,
+                              [](const int satnum) { return satnum != 1; });
+
+    if (numCells == 0) {
+        return;
+    }
+
+    Opm::OpmLog::warning(fmt::format("Hysteresis is active (SATOPTS HYSTER) but IMBNUM "
+                                     "is not defined in the REGIONS section.\n"
+                                     "IMBNUM defaults to 1 in every cell, so {} active "
+                                     "cell{} with SATNUM different from 1 will use the "
+                                     "imbibition curves of saturation region 1.\n"
+                                     "Define IMBNUM explicitly. To use the same "
+                                     "region for drainage and imbibition:\n"
+                                     "COPY\n  SATNUM IMBNUM /\n/",
+                                     numCells, numCells == 1 ? "" : "s"));
+}
+
 } // Anonymous namespace
 
 namespace Opm {
@@ -971,6 +1015,8 @@ FieldProps::FieldProps(const Deck& deck,
     if (DeckSection::hasREGIONS(deck)) {
         this->scanREGIONSSection(REGIONSSection(deck));
     }
+
+    warnIfImbnumDefaulted(deck, this->int_data);
 
     this->resetWorkArrays();
 
