@@ -102,6 +102,11 @@ public:
     bool has_segment_var(const std::string& well, const std::string& var, std::size_t segment) const;
     bool has_region_var(const std::string& regSet, const std::string& var, std::size_t region) const;
 
+    /// Whether a region level summary vector is held for any region in any
+    /// region set, i.e., whether the vector is evaluated in this run.  The
+    /// counterpart of has_well_var(var) and has_group_var(var).
+    bool has_region_var(const std::string& var) const;
+
     void update(const std::string& key, double value);
     void update_well_var(const std::string& well, const std::string& var, double value);
     void update_group_var(const std::string& group, const std::string& var, double value);
