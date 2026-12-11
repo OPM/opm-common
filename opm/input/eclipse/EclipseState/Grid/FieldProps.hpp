@@ -179,6 +179,13 @@ static const std::unordered_map<std::string, keyword_info<int>> int_keywords = {
                                                                                 {"OPERNUM", keyword_info<int>{}},
                                                                                 {"ROCKNUM", keyword_info<int>{}}};
 
+/*
+  The block-centred geometry arrays are read by EclipseGrid, both as data
+  keywords and from EQUALS records of the GRID section. FieldProps therefore
+  leaves EQUALS records naming them alone.
+*/
+static const std::set<std::string> geometry_keywords = {"DX", "DY", "DZ", "TOPS"};
+
 }
 
 namespace EDIT {
