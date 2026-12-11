@@ -485,7 +485,9 @@ namespace Opm
             combined.rw /= norm;
             combined.skin_factor /= norm;
 
-            // The D-factor is also divided by the number of contributions.
+            // Multiple intervals reaching one cell are parallel completion
+            // contributions; scale the cell-level non-Darcy term by their
+            // count so it is not applied once per interval.
             combined.d_factor /= norm * num_contributions;
 
             // Radii are taken as is. Effective permeability is set to that
