@@ -21,6 +21,7 @@
 
 #include <opm/io/eclipse/rst/aquifer.hpp>
 
+#include <opm/input/eclipse/EclipseState/Grid/CheckedGridIndex.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/FaceDir.hpp>
 
@@ -149,14 +150,15 @@ namespace Opm {
             const auto& aquanconKeyword = deck["AQUANCON"][iaq];
             OpmLog::info(OpmInputError::format("Initializing aquifer connections from {keyword} in {file} line {line}", aquanconKeyword.location()));
             int num_connections_to_inactive_cells = 0;
-            for (const auto& aquanconRecord : aquanconKeyword) {
+            for (std::size_t r = 0; r < aquanconKeyword.size(); ++r) {
+                const auto& aquanconRecord = aquanconKeyword.getRecord(r);
                 const int aquiferID = aquanconRecord.getItem<Kw::AQUIFER_ID>().get<int>(0);
-                const int i1 = aquanconRecord.getItem<Kw::I1>().get<int>(0) - 1;
-                const int i2 = aquanconRecord.getItem<Kw::I2>().get<int>(0) - 1;
-                const int j1 = aquanconRecord.getItem<Kw::J1>().get<int>(0) - 1;
-                const int j2 = aquanconRecord.getItem<Kw::J2>().get<int>(0) - 1;
-                const int k1 = aquanconRecord.getItem<Kw::K1>().get<int>(0) - 1;
-                const int k2 = aquanconRecord.getItem<Kw::K2>().get<int>(0) - 1;
+                const auto [i1, i2] = checkedGridIndexRange(aquanconRecord.getItem<Kw::I1>(), aquanconRecord.getItem<Kw::I2>(),
+                                                            grid.getNX(), 'I', r, aquanconKeyword.location());
+                const auto [j1, j2] = checkedGridIndexRange(aquanconRecord.getItem<Kw::J1>(), aquanconRecord.getItem<Kw::J2>(),
+                                                            grid.getNY(), 'J', r, aquanconKeyword.location());
+                const auto [k1, k2] = checkedGridIndexRange(aquanconRecord.getItem<Kw::K1>(), aquanconRecord.getItem<Kw::K2>(),
+                                                            grid.getNZ(), 'K', r, aquanconKeyword.location());
                 const double influx_mult = aquanconRecord.getItem<Kw::INFLUX_MULT>().getSIDouble(0);
                 const FaceDir::DirEnum faceDir
                     = FaceDir::FromString(aquanconRecord.getItem<Kw::FACE>().getTrimmedString(0));
@@ -166,9 +168,9 @@ namespace Opm {
                 const bool allow_aquifer_inside_reservoir = DeckItem::to_bool(str_inside_reservoir);
 
                 // Loop over the cartesian indices to convert to the global grid index
-                for (int k = k1; k <= k2; k++) {
-                    for (int j = j1; j <= j2; j++) {
-                        for (int i = i1; i <= i2; i++) {
+                for (auto k = k1; k <= k2; k++) {
+                    for (auto j = j1; j <= j2; j++) {
+                        for (auto i = i1; i <= i2; i++) {
                             if (actnum[grid.getGlobalIndex(i, j, k)]) { // the cell itself needs to be active
                                 if (allow_aquifer_inside_reservoir
                                     || !AquiferHelpers::neighborCellInsideReservoirAndActive(grid, i, j, k, faceDir, actnum)) {
