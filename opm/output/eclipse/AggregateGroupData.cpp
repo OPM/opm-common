@@ -1429,12 +1429,22 @@ void staticContrib(const Opm::Group&         group,
                                        sgprop, sGrp);
     }
 
-    // Only groups with GLIFTOPT data.  The GLIFTLIM limit has no place in
-    // the restart file.
-    if (const auto& glo = sched.glo();
-        glo.has_group(group.name()) && glo.group(group.name()).has_gliftopt_data())
-    {
-        assignGasLiftOptimisation(glo.group(group.name()), sgprop, sGrp);
+    if (const auto& glo = sched.glo(); glo.has_group(group.name())) {
+        const auto& glift = glo.group(group.name());
+
+        // Only groups with GLIFTOPT data.
+        if (glift.has_gliftopt_data()) {
+            assignGasLiftOptimisation(glift, sgprop, sGrp);
+        }
+
+        // The GLIFTLIM limit has no place in the restart file.
+        if (const auto& capacity = glift.max_lift_capacity(); capacity.has_value()) {
+            Opm::OpmLog::warning("Restart:GLIFTLIM:NotStored",
+                                 fmt::format("Maximum lift gas capacity {} in GLIFTLIM "
+                                             "for group {} will be lost in restart.",
+                                             sgprop(M::gas_surface_rate, *capacity),
+                                             group.name()));
+        }
     }
 
     if ((group.name() == "FIELD") && (group.getGroupType() == Opm::Group::GroupType::NONE)) {

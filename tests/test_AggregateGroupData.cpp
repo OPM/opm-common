@@ -38,6 +38,8 @@
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/OpmLog/StreamLog.hpp>
 #include <opm/common/utility/TimeService.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
@@ -46,6 +48,7 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <sstream>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -1069,8 +1072,22 @@ END
     const auto ih = Opm::RestartIO::Helpers::createInteHead(es, grid, sched, secs_elapsed,
                                                             rptStep, rptStep + 1, rptStep);
 
+    std::ostringstream warnings;
+    Opm::OpmLog::addBackend("GLIFTLIM_RESTART",
+                            std::make_shared<Opm::StreamLog>(warnings, Opm::Log::MessageType::Warning));
+
     auto agrpd = Opm::RestartIO::Helpers::AggregateGroupData(ih);
     agrpd.captureDeclaredGroupData(sched, es.tracer(), rptStep, st, ih);
+
+    Opm::OpmLog::removeBackend("GLIFTLIM_RESTART");
+
+    // The GLIFTLIM limits are reported as lost in restart, and only those.
+    {
+        const auto reported = warnings.str();
+        BOOST_CHECK(reported.find("for group PLAT-A will be lost") != std::string::npos);
+        BOOST_CHECK(reported.find("for group F1 will be lost") != std::string::npos);
+        BOOST_CHECK(reported.find("for group M5S") == std::string::npos);
+    }
 
     const auto& sgrp = agrpd.getSGroup();
     const auto& zgrp = agrpd.getZGroup();
