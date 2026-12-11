@@ -247,6 +247,101 @@ function clone_module {
   fi
   git log HEAD -1 || exit 1
   popd
+  if [[ "$2" == pull/*/merge ]]
+  then
+    check_merge_base $1 "$WORKSPACE/deps/$1" origin "$2"
+  fi
+}
+
+# $1 = Name of module
+# $2 = Pull request merge ref, pull/<number>/merge
+# Sets pr_target to the target branch of the pull request on GitHub, or
+# pr_target_failure to why it could not be looked up.
+function lookup_pr_target {
+  local number=${2#pull/}
+  local url="${OPM_GITHUB_API:-https://api.github.com/repos/OPM}/$1/pulls/${number%/merge}"
+  local auth=()
+  local response
+  local status
+  local tool
+  pr_target=
+  pr_target_failure=
+  for tool in curl python3
+  do
+    if ! command -v $tool > /dev/null
+    then
+      pr_target_failure="$tool is not installed in the build image"
+      return
+    fi
+  done
+  test -n "${GITHUB_TOKEN:-}" && auth=(-H "Authorization: Bearer $GITHUB_TOKEN")
+  if ! response=$(curl -sS --max-time 30 -w '\n%{http_code}' "${auth[@]}" "$url" 2>&1)
+  then
+    pr_target_failure="$(grep -m 1 '^curl:' <<< "$response") ($url)"
+    return
+  fi
+  status=$(tail -n 1 <<< "$response")
+  response=$(sed '$d' <<< "$response")
+  # A file:// URL, as used in tests, has no HTTP status
+  if [[ $status != 200 && $status != 000 ]]
+  then
+    pr_target_failure="GitHub answered $url with HTTP $status: $(python3 -c 'import json, sys; print(json.load(sys.stdin).get("message", ""))' <<< "$response" 2>/dev/null)"
+    test -z "${GITHUB_TOKEN:-}" && pr_target_failure+=" (asked without a GITHUB_TOKEN)"
+    return
+  fi
+  pr_target=$(python3 -c 'import json, sys; print(json.load(sys.stdin)["base"]["ref"])' <<< "$response" 2>/dev/null)
+  test -n "$pr_target" || pr_target_failure="the answer from $url has no target branch"
+}
+
+# $1 = Name of module
+# $2 = Directory of its checkout
+# $3 = Remote of the module in that checkout
+# $4 = The pull request merge ref checked out, pull/<number>/merge
+# Warns if the pull request is merged into an older head of its target branch
+# than the current one, which the other modules are cloned at, and notes the
+# module in merge-behind.txt for the pipeline to report if the build fails.
+function check_merge_base {
+  local target
+  local assumed=
+  local current
+  if [[ "$1" == "${OPM_JOB_REPOSITORY:-}" && -n "${OPM_TARGET_BRANCH:-}" ]]
+  then
+    target=$OPM_TARGET_BRANCH
+  else
+    lookup_pr_target $1 "$4"
+    target=${pr_target:-${OPM_TARGET_BRANCH:-master}}
+    if test -n "$pr_target_failure"
+    then
+      echo "Warning: could not look up the target branch of the $1 pull request: $pr_target_failure" >&2
+      assumed=1
+    fi
+  fi
+  current=$(git -C "$2" ls-remote "$3" "refs/heads/$target" | cut -f1)
+  if test -z "$current"
+  then
+    echo "Warning: could not find the head of $1 $target; not checking that the $1 pull request is merged into it" >&2
+    return
+  fi
+  # A merge from GitHub or Jenkins has the head of the target branch as a parent
+  git -C "$2" cat-file -p HEAD | sed -n 's/^parent //p' | grep -qx "$current" && return
+  # Jenkins does not merge a pull request which already contains it
+  if test "$(git -C "$2" rev-parse --is-shallow-repository)" = false
+  then
+    git -C "$2" fetch -q --no-tags "$3" "refs/heads/$target" &&
+      git -C "$2" merge-base --is-ancestor "$current" HEAD && return
+  fi
+  {
+    echo "Warning: the $1 pull request is merged into an older head of $target than the current one, $current."
+    echo "The other modules are cloned at their current heads, so the build may fail for reasons that have"
+    echo "nothing to do with the pull request. Triggering the build again does not help: push to the pull"
+    echo "request branch, or close and reopen the pull request, to have GitHub merge it into the current $target."
+    if test -n "$assumed"
+    then
+      echo "The target branch $target was assumed, as it could not be looked up. If the pull request targets"
+      echo "another branch, this warning may be wrong."
+    fi
+  } >&2
+  echo "$1 (${assumed:+assumed }$target)" >> "$WORKSPACE/merge-behind.txt"
 }
 
 # $1 = Name of module
@@ -315,12 +410,20 @@ function build_downstreams {
 
 # $1 = Name of main module
 function clone_repositories {
+  if [[ "$sha1" == pull/*/merge ]]
+  then
+    check_merge_base $1 "$WORKSPACE" origin "$sha1"
+  fi
+
   mkdir -p $WORKSPACE/deps
   for upstream in ${upstreams[*]}
   do
     if test "$upstream" != "opm-common"
     then
       clone_module ${upstream} ${upstreamRev[$upstream]}
+    elif [[ "${upstreamRev[$upstream]}" == pull/*/merge ]]
+    then
+      check_merge_base $upstream "$WORKSPACE/deps/$upstream" origin "${upstreamRev[$upstream]}"
     fi
   done
 
