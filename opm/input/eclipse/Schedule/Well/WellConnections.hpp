@@ -25,6 +25,7 @@
 #include <array>
 #include <cstddef>
 #include <functional>
+#include <map>
 #include <optional>
 #include <set>
 #include <string>
@@ -51,6 +52,21 @@ namespace Opm {
     {
     public:
         using const_iterator = std::vector<Connection>::const_iterator;
+
+        struct Trajectory {
+            std::array<std::vector<double>, 3> coordinates;
+            std::vector<double> measuredDepths;
+
+            bool operator==(const Trajectory&) const = default;
+
+            template <class Serializer>
+            void serializeOp(Serializer& serializer)
+            {
+                serializer(coordinates);
+                serializer(measuredDepths);
+            }
+        };
+        using Trajectories = std::map<int, Trajectory>;
 
         WellConnections() = default;
         WellConnections(const Connection::Order ordering, const int headI, const int headJ);
@@ -132,7 +148,8 @@ namespace Opm {
 
         int getHeadI() const;
         int getHeadJ() const;
-        const std::vector<double>& getMD() const;
+        /// Well trajectories, keyed by branch number.
+        const Trajectories& getTrajectories() const;
 
         /// Move every coarse-grid connection that lies inside a refinement box
         /// into the innermost LGR covering it: the parent cell's centre column
@@ -181,6 +198,9 @@ namespace Opm {
         ///  -# TRACK ordering (COMPORD keyword, default) orders connections
         ///     starting from the well heel using a path travelling salesman
         ///     algorithm with 2-opt ordering and directional penalties.
+        ///     Connections from a well trajectory (COMPTRAJ) instead follow
+        ///     that trajectory, branch by branch, each in increasing
+        ///     measured depth.
         ///
         ///  -# DEPTH ordering (COMPORD keyword) orders the connections
         ///     according to the block centre point depths.
@@ -243,8 +263,7 @@ namespace Opm {
             serializer(this->headI);
             serializer(this->headJ);
             serializer(this->m_connections);
-            serializer(this->coord);
-            serializer(this->md);
+            serializer(this->trajectories);
         }
 
     private:
@@ -253,8 +272,7 @@ namespace Opm {
         int headJ{0};
         std::vector<Connection> m_connections{};
 
-        std::array<std::vector<double>, 3> coord{};
-        std::vector<double> md{};
+        Trajectories trajectories{};
 
         void addConnection(const int i, const int j, const int k,
                            const std::size_t global_index,
