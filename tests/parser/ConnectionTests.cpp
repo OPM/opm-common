@@ -1695,6 +1695,33 @@ COMPTRAJ
     BOOST_CHECK_CLOSE(conn.Kh(), siKh(deck, 300.0), 1.0e-8);
 }
 
+BOOST_AUTO_TEST_CASE(Comptraj_Removed_Connection_Is_Absent_From_Output_Vector)
+{
+    const auto deck = comptrajDeck(weltraj_two_branches + R"(COMPTRAJ
+-- WELL BRANCH  TOP    BOT   REF NO STATE SAT   CF   DIAM   KH  SKIN
+  'W1'    1    2001   2009   2*     1*    1*    1*  0.25   1*  0 /
+  'W1'    2    2015   2215   2*     1*    1*    1*  0.25   1*  0 /
+/
+COMPTRAJ
+  'W1'    1    2001   2009   2*     1*    1*    1*  200    1*  0 /
+/
+)");
+    const auto es = Opm::EclipseState { deck };
+    const auto sched = comptrajSchedule(deck);
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+    const auto output_connections = connections.output(es.getInputGrid());
+
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{3});
+    BOOST_REQUIRE_EQUAL(output_connections.size(), connections.size());
+    BOOST_CHECK(!connections.hasGlobalIndex(12));
+    BOOST_CHECK_THROW(connections.getFromGlobalIndex(12), std::logic_error);
+
+    for (const auto connection_index : output_connections) {
+        BOOST_CHECK_LT(connection_index, connections.size());
+        BOOST_CHECK_NE(connections[connection_index].global_index(), std::size_t{12});
+    }
+}
+
 BOOST_AUTO_TEST_CASE(Comptraj_Two_Branches_Without_Shared_Cell)
 {
     // Branch 1 perforates the top layer only, branch 2 the two cells the
