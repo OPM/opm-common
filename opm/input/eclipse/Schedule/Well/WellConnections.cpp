@@ -429,12 +429,14 @@ namespace Opm {
         result.headI = 1;
         result.headJ = 2;
         result.m_connections = {Connection::serializationTestObject()};
-        result.coord.emplace(1, std::array<std::vector<double>, 3>{
-            std::vector<double>{100.0, 110.0, 120.0},
-            std::vector<double>{200.0, 205.0, 210.0},
-            std::vector<double>{300.0, 310.0, 320.0},
+        result.trajectories.emplace(1, Trajectory{
+            .coordinates = {
+                std::vector<double>{100.0, 110.0, 120.0},
+                std::vector<double>{200.0, 205.0, 210.0},
+                std::vector<double>{300.0, 310.0, 320.0},
+            },
+            .measuredDepths = {0.0, 10.0, 20.0},
         });
-        result.md.emplace(1, std::vector<double>{0.0, 10.0, 20.0});
 
         return result;
     }
@@ -900,7 +902,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             };
         }
 
-        if (! this->coord.contains(branch)) {
+        if (! this->trajectories.contains(branch)) {
             throw OpmInputError {
                 fmt::format("Well {} has no WELTRAJ trajectory for branch {}. "
                             "Every branch referenced by COMPTRAJ must first be "
@@ -916,7 +918,8 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
             .top = perf_top.getSIDouble(0),
             .bottom = perf_bot.getSIDouble(0),
         };
-        const auto& mds = this->md.at(branch);
+        const auto& trajectory = this->trajectories.at(branch);
+        const auto& mds = trajectory.measuredDepths;
 
         // Report the interval in the deck's units.  getSIDouble() converts
         // the items' values to SI in place, so get<double>() cannot be used.
@@ -941,8 +944,10 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         // When WELSPECS defaults the well head's I/J location, it is that
         // of the first active cell entered by the main branch's trajectory,
         // irrespective of the perforation intervals and record order.
-        if (((this->headI < 0) || (this->headJ < 0)) && this->coord.contains(1)) {
-            const auto head = firstActiveCell(this->coord.at(1), this->md.at(1), grid);
+        if (((this->headI < 0) || (this->headJ < 0)) && this->trajectories.contains(1)) {
+            const auto& mainBranch = this->trajectories.at(1);
+            const auto head = firstActiveCell(mainBranch.coordinates,
+                                              mainBranch.measuredDepths, grid);
 
             if (head.has_value()) {
                 if (this->headI < 0) { this->headI = (*head)[0]; }
@@ -1018,7 +1023,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
 
         // Calulate the x,y,z coordinates of the begin and end of a perforation
         const auto [points, measured_depths] =
-            trajectoryPointsForInterval(this->coord.at(branch), mds,
+            trajectoryPointsForInterval(trajectory.coordinates, mds,
                                         wname, branch, location,
                                         interval.top, interval.bottom);
 
@@ -1340,11 +1345,11 @@ The interval from {:g} to {:g} of branch {} of well {} no longer perforates cell
             mapaxes->inv_transform(x, y);
         }
 
-        this->coord[branch][0].push_back(x);
-        this->coord[branch][1].push_back(y);
-        this->coord[branch][2].push_back(record.getItem<Kw::TVD>().getSIDouble(0));
-
-        this->md[branch].push_back(record.getItem<Kw::MD>().getSIDouble(0));
+        auto& trajectory = this->trajectories[branch];
+        trajectory.coordinates[0].push_back(x);
+        trajectory.coordinates[1].push_back(y);
+        trajectory.coordinates[2].push_back(record.getItem<Kw::TVD>().getSIDouble(0));
+        trajectory.measuredDepths.push_back(record.getItem<Kw::MD>().getSIDouble(0));
     }
 
     void WellConnections::applyDFactorCorrelation(const ScheduleGrid& grid,
@@ -1561,14 +1566,9 @@ The interval from {:g} to {:g} of branch {} of well {} no longer perforates cell
         return this->headJ;
     }
 
-    const std::map<int, std::vector<double>>& WellConnections::getMD() const
+    const WellConnections::Trajectories& WellConnections::getTrajectories() const
     {
-        return this->md;
-    }
-
-    const std::map<int, std::array<std::vector<double>, 3>>& WellConnections::getCoord() const
-    {
-        return this->coord;
+        return this->trajectories;
     }
 
     std::optional<int>
@@ -1751,8 +1751,7 @@ namespace {
         return (this->m_ordering == rhs.m_ordering)
             && (this->headI == rhs.headI)
             && (this->headJ == rhs.headJ)
-            && (this->coord == rhs.coord)
-            && (this->md == rhs.md)
+            && (this->trajectories == rhs.trajectories)
             ;
     }
 }

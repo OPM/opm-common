@@ -21,6 +21,7 @@
 #define SEGMENTSET_HPP_HEADER_INCLUDED
 
 #include <opm/input/eclipse/Schedule/MSW/Segment.hpp>
+#include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <array>
 #include <cstddef>
@@ -39,7 +40,6 @@ namespace Opm {
     class SICD;
     class UnitSystem;
     class Valve;
-    class WellConnections;
 }
 
 namespace Opm {
@@ -79,8 +79,7 @@ namespace Opm {
         WellSegments(CompPressureDrop compDrop,
                      const std::vector<Segment>& segments);
         void loadWELSEGS(const DeckKeyword& welsegsKeyword,
-                         const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                         const std::map<int, std::vector<double>>& mds,
+                         const WellConnections::Trajectories& trajectories,
                          const UnitSystem& unit_system);
 
         void addWellSegmentsFromLengthsAndDepths(const std::string &wname,
@@ -177,20 +176,17 @@ namespace Opm {
 
     private:
         void processABS(const std::string& well_name,
-                        const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                        const std::map<int, std::vector<double>>& mds,
+                        const WellConnections::Trajectories& trajectories,
                         const UnitSystem& unit_system,
                         const KeywordLocation& location);
         void processINC(const std::string& well_name,
-                        const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                        const std::map<int, std::vector<double>>& mds,
+                        const WellConnections::Trajectories& trajectories,
                         double depth_top,
                         double length_top,
                         const UnitSystem& unit_system,
                         const KeywordLocation& location);
         void process(const std::string& well_name,
-                     const std::map<int, std::array<std::vector<double>, 3>>& coords,
-                     const std::map<int, std::vector<double>>& mds,
+                     const WellConnections::Trajectories& trajectories,
                      const UnitSystem& unit_system,
                      LengthDepth length_depth,
                      double depth_top,

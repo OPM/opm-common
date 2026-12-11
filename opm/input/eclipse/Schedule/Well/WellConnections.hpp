@@ -53,6 +53,21 @@ namespace Opm {
     public:
         using const_iterator = std::vector<Connection>::const_iterator;
 
+        struct Trajectory {
+            std::array<std::vector<double>, 3> coordinates;
+            std::vector<double> measuredDepths;
+
+            bool operator==(const Trajectory&) const = default;
+
+            template <class Serializer>
+            void serializeOp(Serializer& serializer)
+            {
+                serializer(coordinates);
+                serializer(measuredDepths);
+            }
+        };
+        using Trajectories = std::map<int, Trajectory>;
+
         WellConnections() = default;
         WellConnections(const Connection::Order ordering, const int headI, const int headJ);
         WellConnections(const Connection::Order ordering, const int headI, const int headJ,
@@ -133,11 +148,8 @@ namespace Opm {
 
         int getHeadI() const;
         int getHeadJ() const;
-        /// Well trajectory measured depths, keyed by branch number.
-        const std::map<int, std::vector<double>>& getMD() const;
-
-        /// Well trajectory X/Y/Z coordinates, keyed by branch number.
-        const std::map<int, std::array<std::vector<double>, 3>>& getCoord() const;
+        /// Well trajectories, keyed by branch number.
+        const Trajectories& getTrajectories() const;
 
         /// Move every coarse-grid connection that lies inside a refinement box
         /// into the innermost LGR covering it: the parent cell's centre column
@@ -251,8 +263,7 @@ namespace Opm {
             serializer(this->headI);
             serializer(this->headJ);
             serializer(this->m_connections);
-            serializer(this->coord);
-            serializer(this->md);
+            serializer(this->trajectories);
         }
 
     private:
@@ -261,8 +272,7 @@ namespace Opm {
         int headJ{0};
         std::vector<Connection> m_connections{};
 
-        std::map<int, std::array<std::vector<double>, 3>> coord{};
-        std::map<int, std::vector<double>> md{};
+        Trajectories trajectories{};
 
         void addConnection(const int i, const int j, const int k,
                            const std::size_t global_index,
