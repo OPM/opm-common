@@ -49,6 +49,7 @@ along with OPM.  If not, see <http://www.gnu.org/licenses/>.
 #include <map>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 #include <utility>
 #include <memory>
@@ -800,10 +801,10 @@ AQUNUM
 /
 AQUCON
 -- #    I1 I2  J1 J2   K1  K2    Face
-   4    1  1   16 18   19  20   'I-'    / connecting cells
-   5    2  2   16 18   19  20   'I-'    / connecting cells
-   6    3  3   16 18   19  20   'I-'    / connecting cells
-   7    4  4   16 18   19  20   'I-'    / connecting cells
+   4    1  1    3  5    9  10   'I-'    / connecting cells
+   5    2  2    3  5    9  10   'I-'    / connecting cells
+   6    3  3    3  5    9  10   'I-'    / connecting cells
+   7    4  4    3  5    9  10   'I-'    / connecting cells
 /
 REGIONS
 FIPNUM
@@ -1073,6 +1074,69 @@ BOOST_AUTO_TEST_CASE(NumericalAquiferTest)
     BOOST_CHECK_CLOSE(poro[0], 0.25, 1.e-10);
     BOOST_CHECK_CLOSE(poro[2], 0.24, 1.e-10);
     BOOST_CHECK_CLOSE(poro[3], 0.25, 1.e-10);
+}
+
+namespace {
+
+// 4 x 3 x 2 grid with numerical aquifer cell (4, 3, 2).
+Deck aquconDeck(const std::string& records)
+{
+    return Parser{}.parseString(R"(
+DIMENS
+ 4 3 2 /
+AQUDIMS
+ 1* 1* 1* 1* 1 2 /
+GRID
+DX
+ 24*100 /
+DY
+ 24*100 /
+DZ
+ 24*10 /
+BOX
+ 1 4 1 3 1 1 /
+TOPS
+ 12*2000 /
+ENDBOX
+PORO
+ 24*0.25 /
+PERMX
+ 24*100 /
+PERMY
+ 24*100 /
+PERMZ
+ 24*10 /
+AQUNUM
+ 1 4 3 2 1.0e6 1000 0.25 100 2000 /
+/
+AQUCON
+)" + records + "/\n");
+}
+
+auto aquconErrorEndsWith(const std::string& reason)
+{
+    return [reason](const OpmInputError& e)
+    {
+        const auto what = std::string_view { e.what() };
+        return what.starts_with("Problem with keyword AQUCON") && what.ends_with(reason);
+    };
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(NumericalAquiferConnectionOutsideGrid)
+{
+    BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 1 1 2 4 1 1 'I-' /\n") }, OpmInputError,
+                          aquconErrorEndsWith("Record 1: J2 = 4 is outside the grid, "
+                                              "which has 3 cells in the J direction"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 1 1 1 3 1 1 'I-' /\n"
+                                                    " 1 1 1 1 3 0 2 'I-' /\n") }, OpmInputError,
+                          aquconErrorEndsWith("Record 2: K1 = 0 is outside the grid, "
+                                              "which has 2 cells in the K direction"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 3 2 1 1 1 1 'I-' /\n") }, OpmInputError,
+                          aquconErrorEndsWith("Record 1: I1 = 3 exceeds I2 = 2"));
 }
 
 namespace {

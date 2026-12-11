@@ -472,10 +472,10 @@ AQUNUM
 /
 AQUCON
 -- #    I1 I2  J1 J2   K1  K2    Face
-   1    1  1   16 18   19  20   'I-'    /
-   1    2  2   16 18   19  20   'I-'    /
-   1    3  3   16 18   19  20   'I-'    /
-   2    4  4   16 18   19  20   'I-'    /
+   1    1  1    3  5    9  10   'I-'    /
+   1    2  2    3  5    9  10   'I-'    /
+   1    3  3    3  5    9  10   'I-'    /
+   2    4  4    3  5    9  10   'I-'    /
 /
 
 END
@@ -587,10 +587,10 @@ AQUNUM
 /
 AQUCON
 -- #    I1 I2  J1 J2   K1  K2    Face
-   4    1  1   16 18   19  20   'I-'    / connecting cells
-   5    2  2   16 18   19  20   'I-'    / connecting cells
-   6    3  3   16 18   19  20   'I-'    / connecting cells
-   7    4  4   16 18   19  20   'I-'    / connecting cells
+   4    1  1    3  5    9  10   'I-'    / connecting cells
+   5    2  2    3  5    9  10   'I-'    / connecting cells
+   6    3  3    3  5    9  10   'I-'    / connecting cells
+   7    4  4    3  5    9  10   'I-'    / connecting cells
 /
 
 SOLUTION

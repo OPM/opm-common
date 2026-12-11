@@ -29,10 +29,46 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 
 #include <fmt/format.h>
 
 namespace Opm {
+
+    namespace {
+
+        // Zero-based range of one direction of an AQUCON box.  Throws unless
+        // the deck's one-based lower..upper lies within the n grid cells.
+        std::pair<std::size_t, std::size_t>
+        boxRange(const DeckItem& lowerItem, const DeckItem& upperItem,
+                 const std::size_t n, const char direction,
+                 const std::size_t recordIndex, const KeywordLocation& location)
+        {
+            const int lower = lowerItem.get<int>(0);
+            const int upper = upperItem.get<int>(0);
+
+            for (const auto& [item, value] : { std::pair{&lowerItem, lower}, std::pair{&upperItem, upper} }) {
+                if ((value < 1) || (static_cast<std::size_t>(value) > n)) {
+                    throw OpmInputError {
+                        fmt::format("Record {}: {} = {} is outside the grid, which has {} cells "
+                                    "in the {} direction", recordIndex + 1, item->name(), value, n, direction),
+                        location
+                    };
+                }
+            }
+
+            if (lower > upper) {
+                throw OpmInputError {
+                    fmt::format("Record {}: {} = {} exceeds {} = {}", recordIndex + 1,
+                                lowerItem.name(), lower, upperItem.name(), upper),
+                    location
+                };
+            }
+
+            return { static_cast<std::size_t>(lower - 1), static_cast<std::size_t>(upper - 1) };
+        }
+
+    } // Anonymous namespace
 
     std::map<std::size_t, std::map<std::size_t, NumericalAquiferConnection>>
     NumericalAquiferConnection::generateConnections(const Deck &deck, const EclipseGrid &grid)
@@ -45,8 +81,9 @@ namespace Opm {
         const auto& aqucon_keywords = deck.getKeywordList<AQUCON>();
         for (const auto& keyword : aqucon_keywords) {
             OpmLog::info(OpmInputError::format("Initializing numerical aquifer connections from {keyword} in {file} line {line}", keyword->location()));
-            for (const auto& record : *keyword) {
-                const auto cons_from_record = NumericalAquiferConnection::connectionsFromSingleRecord(grid, record);
+            for (std::size_t r = 0; r < keyword->size(); ++r) {
+                const auto cons_from_record = NumericalAquiferConnection::connectionsFromSingleRecord(grid, keyword->getRecord(r),
+                                                                                                      r, keyword->location());
                 for (auto con : cons_from_record) {
                     const std::size_t aqu_id = con.aquifer_id;
                     const std::size_t global_index = con.global_index;
@@ -85,15 +122,16 @@ namespace Opm {
 
     std::vector<NumericalAquiferConnection>
     NumericalAquiferConnection::
-    connectionsFromSingleRecord(const EclipseGrid& grid, const DeckRecord& record) {
+    connectionsFromSingleRecord(const EclipseGrid& grid, const DeckRecord& record,
+                                const std::size_t recordIndex, const KeywordLocation& location) {
         std::vector<NumericalAquiferConnection> cons;
 
-        const std::size_t i1 = record.getItem<AQUCON::I1>().get<int>(0) - 1;
-        const std::size_t j1 = record.getItem<AQUCON::J1>().get<int>(0) - 1;
-        const std::size_t k1 = record.getItem<AQUCON::K1>().get<int>(0) - 1;
-        const std::size_t i2 = record.getItem<AQUCON::I2>().get<int>(0) - 1;
-        const std::size_t j2 = record.getItem<AQUCON::J2>().get<int>(0) - 1;
-        const std::size_t k2 = record.getItem<AQUCON::K2>().get<int>(0) - 1;
+        const auto [i1, i2] = boxRange(record.getItem<AQUCON::I1>(), record.getItem<AQUCON::I2>(),
+                                       grid.getNX(), 'I', recordIndex, location);
+        const auto [j1, j2] = boxRange(record.getItem<AQUCON::J1>(), record.getItem<AQUCON::J2>(),
+                                       grid.getNY(), 'J', recordIndex, location);
+        const auto [k1, k2] = boxRange(record.getItem<AQUCON::K1>(), record.getItem<AQUCON::K2>(),
+                                       grid.getNZ(), 'K', recordIndex, location);
 
         const bool allow_internal_cells = DeckItem::to_bool( record.getItem<AQUCON::ALLOW_INTERNAL_CELLS>().getTrimmedString(0) );
 
