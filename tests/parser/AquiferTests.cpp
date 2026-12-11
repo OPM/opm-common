@@ -1078,14 +1078,14 @@ BOOST_AUTO_TEST_CASE(NumericalAquiferTest)
 
 namespace {
 
-// 4 x 3 x 2 grid with numerical aquifer cell (4, 3, 2).
-Deck aquconDeck(const std::string& records)
+// 4 x 3 x 2 grid with the given aquifer keywords at the end of GRID.
+Deck aquiferDeck(const std::string& keywords)
 {
     return Parser{}.parseString(R"(
 DIMENS
  4 3 2 /
 AQUDIMS
- 1* 1* 1* 1* 1 2 /
+ 1* 1* 1* 1* 2 2 /
 GRID
 DX
  24*100 /
@@ -1106,19 +1106,21 @@ PERMY
  24*100 /
 PERMZ
  24*10 /
-AQUNUM
- 1 4 3 2 1.0e6 1000 0.25 100 2000 /
-/
-AQUCON
-)" + records + "/\n");
+)" + keywords);
 }
 
-auto aquconErrorEndsWith(const std::string& reason)
+// Numerical aquifer cell (4, 3, 2) with the given AQUCON records.
+Deck aquconDeck(const std::string& records)
 {
-    return [reason](const OpmInputError& e)
+    return aquiferDeck("AQUNUM\n 1 4 3 2 1.0e6 1000 0.25 100 2000 /\n/\nAQUCON\n" + records + "/\n");
+}
+
+auto inputErrorEndsWith(const std::string& keyword, const std::string& reason)
+{
+    return [keyword, reason](const OpmInputError& e)
     {
         const auto what = std::string_view { e.what() };
-        return what.starts_with("Problem with keyword AQUCON") && what.ends_with(reason);
+        return what.starts_with("Problem with keyword " + keyword) && what.ends_with(reason);
     };
 }
 
@@ -1127,16 +1129,32 @@ auto aquconErrorEndsWith(const std::string& reason)
 BOOST_AUTO_TEST_CASE(NumericalAquiferConnectionOutsideGrid)
 {
     BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 1 1 2 4 1 1 'I-' /\n") }, OpmInputError,
-                          aquconErrorEndsWith("Record 1: J2 = 4 is outside the grid, "
-                                              "which has 3 cells in the J direction"));
+                          inputErrorEndsWith("AQUCON", "Record 1: J2 = 4 is outside the grid, "
+                                                       "which has 3 cells in the J direction"));
 
     BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 1 1 1 3 1 1 'I-' /\n"
                                                     " 1 1 1 1 3 0 2 'I-' /\n") }, OpmInputError,
-                          aquconErrorEndsWith("Record 2: K1 = 0 is outside the grid, "
-                                              "which has 2 cells in the K direction"));
+                          inputErrorEndsWith("AQUCON", "Record 2: K1 = 0 is outside the grid, "
+                                                       "which has 2 cells in the K direction"));
 
     BOOST_CHECK_EXCEPTION(EclipseState { aquconDeck(" 1 3 2 1 1 1 1 'I-' /\n") }, OpmInputError,
-                          aquconErrorEndsWith("Record 1: I1 = 3 exceeds I2 = 2"));
+                          inputErrorEndsWith("AQUCON", "Record 1: I1 = 3 exceeds I2 = 2"));
+}
+
+BOOST_AUTO_TEST_CASE(NumericalAquiferCellOutsideGrid)
+{
+    BOOST_CHECK_EXCEPTION(EclipseState { aquiferDeck("AQUNUM\n"
+                                                     " 1 4 4 2 1.0e6 1000 0.25 100 2000 /\n"
+                                                     "/\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUNUM", "Record 1: J = 4 is outside the grid, "
+                                                       "which has 3 cells in the J direction"));
+
+    BOOST_CHECK_EXCEPTION(EclipseState { aquiferDeck("AQUNUM\n"
+                                                     " 1 4 3 2 1.0e6 1000 0.25 100 2000 /\n"
+                                                     " 1 3 3 0 1.0e6 1000 0.25 100 2000 /\n"
+                                                     "/\n") }, OpmInputError,
+                          inputErrorEndsWith("AQUNUM", "Record 2: K = 0 is outside the grid, "
+                                                       "which has 2 cells in the K direction"));
 }
 
 namespace {

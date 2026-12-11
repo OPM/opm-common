@@ -20,6 +20,7 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 
+#include <opm/input/eclipse/EclipseState/Grid/CheckedGridIndex.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
@@ -29,46 +30,10 @@
 
 #include <cstddef>
 #include <string>
-#include <utility>
 
 #include <fmt/format.h>
 
 namespace Opm {
-
-    namespace {
-
-        // Zero-based range of one direction of an AQUCON box.  Throws unless
-        // the deck's one-based lower..upper lies within the n grid cells.
-        std::pair<std::size_t, std::size_t>
-        boxRange(const DeckItem& lowerItem, const DeckItem& upperItem,
-                 const std::size_t n, const char direction,
-                 const std::size_t recordIndex, const KeywordLocation& location)
-        {
-            const int lower = lowerItem.get<int>(0);
-            const int upper = upperItem.get<int>(0);
-
-            for (const auto& [item, value] : { std::pair{&lowerItem, lower}, std::pair{&upperItem, upper} }) {
-                if ((value < 1) || (static_cast<std::size_t>(value) > n)) {
-                    throw OpmInputError {
-                        fmt::format("Record {}: {} = {} is outside the grid, which has {} cells "
-                                    "in the {} direction", recordIndex + 1, item->name(), value, n, direction),
-                        location
-                    };
-                }
-            }
-
-            if (lower > upper) {
-                throw OpmInputError {
-                    fmt::format("Record {}: {} = {} exceeds {} = {}", recordIndex + 1,
-                                lowerItem.name(), lower, upperItem.name(), upper),
-                    location
-                };
-            }
-
-            return { static_cast<std::size_t>(lower - 1), static_cast<std::size_t>(upper - 1) };
-        }
-
-    } // Anonymous namespace
 
     std::map<std::size_t, std::map<std::size_t, NumericalAquiferConnection>>
     NumericalAquiferConnection::generateConnections(const Deck &deck, const EclipseGrid &grid)
@@ -126,12 +91,12 @@ namespace Opm {
                                 const std::size_t recordIndex, const KeywordLocation& location) {
         std::vector<NumericalAquiferConnection> cons;
 
-        const auto [i1, i2] = boxRange(record.getItem<AQUCON::I1>(), record.getItem<AQUCON::I2>(),
-                                       grid.getNX(), 'I', recordIndex, location);
-        const auto [j1, j2] = boxRange(record.getItem<AQUCON::J1>(), record.getItem<AQUCON::J2>(),
-                                       grid.getNY(), 'J', recordIndex, location);
-        const auto [k1, k2] = boxRange(record.getItem<AQUCON::K1>(), record.getItem<AQUCON::K2>(),
-                                       grid.getNZ(), 'K', recordIndex, location);
+        const auto [i1, i2] = checkedGridIndexRange(record.getItem<AQUCON::I1>(), record.getItem<AQUCON::I2>(),
+                                                    grid.getNX(), 'I', recordIndex, location);
+        const auto [j1, j2] = checkedGridIndexRange(record.getItem<AQUCON::J1>(), record.getItem<AQUCON::J2>(),
+                                                    grid.getNY(), 'J', recordIndex, location);
+        const auto [k1, k2] = checkedGridIndexRange(record.getItem<AQUCON::K1>(), record.getItem<AQUCON::K2>(),
+                                                    grid.getNZ(), 'K', recordIndex, location);
 
         const bool allow_internal_cells = DeckItem::to_bool( record.getItem<AQUCON::ALLOW_INTERNAL_CELLS>().getTrimmedString(0) );
 
