@@ -835,6 +835,8 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         wellTraj.wellPathGeometry->setWellPathPoints(points);
         wellTraj.wellPathGeometry->setMeasuredDepths(measured_depths);
 
+        wellTraj.lengthThreshold = grid.get_trajectory_length_threshold();
+
         external::cvf::ref<external::RigEclipseWellLogExtractor> e {
             new external::RigEclipseWellLogExtractor {
                 wellTraj.wellPathGeometry.p(), *ecl_grid, wellTraj.cellSearchTree,
