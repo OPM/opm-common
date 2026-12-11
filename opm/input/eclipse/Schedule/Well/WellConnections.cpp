@@ -1110,12 +1110,14 @@ CF and Kh items for well {} must both be specified or both defaulted/negative)",
         throw std::runtime_error(" the connection is not found! \n ");
     }
 
-    Connection* WellConnections::maybeGetFromGlobalIndex(const std::size_t global_index)
+    Connection* WellConnections::maybeGetFromGlobalIndex(const std::size_t global_index,
+                                                         const int lgr_level)
     {
         auto conn_iter =
             std::ranges::find_if(*this,
-                                 [global_index] (const Connection& conn)
-                                 { return conn.global_index() == global_index; });
+                                 [global_index, lgr_level] (const Connection& conn)
+                                 { return (conn.global_index() == global_index)
+                                       && (conn.get_lgr_level() == lgr_level); });
 
         if (conn_iter == this->end()) {
             return nullptr;
@@ -1394,6 +1396,16 @@ namespace {
                                      conn.satTableId(), conn.depth(), props,
                                      conn.sort_value(), conn.getDefaultSatTabId(),
                                      gridNumberOf(pl.lgr));
+                if (conn.filterCakeActive()) {
+                    auto cake = conn.getFilterCake();
+                    if (cake.flow_area.has_value()) {
+                        *cake.flow_area *= pl.fracAlong;
+                    }
+                    refined.back().setFilterCake(cake);
+                }
+                if (conn.activeInjMult()) {
+                    refined.back().setInjMult(conn.injmult());
+                }
                 lgrNames.insert(pl.lgr);
                 changed = true;
             }
