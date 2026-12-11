@@ -248,6 +248,12 @@ applySwatinit(unsigned elemIdx,
             }
             keptSgu_[elemIdx] = !capSgu;
             modifiedSwl = true;
+            // At the new connate water the curve reaches its maximum, so a
+            // maximum at most pcow holds that water at pcow.
+            if (ppcwmaxModifySwlKeepsSwatinit_) {
+                maxPc = std::min(maxPc, pcow);
+                newSwatInit = false;
+            }
         }
     }
     // Max. cap. pressure adjusted from SWATINIT data

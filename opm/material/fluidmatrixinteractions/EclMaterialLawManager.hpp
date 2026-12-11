@@ -162,8 +162,8 @@ public:
         /// the capillary pressure curve.
         bool newSwatInit{false};
 
-        /// Whether PPCWMAX item 2 = YES applied, i.e., the maximum
-        /// capillary pressure was kept and the end points were moved.
+        /// Whether PPCWMAX item 2 = YES applied, i.e., the end points were
+        /// moved.
         bool modifiedSwl{false};
     };
 
@@ -183,9 +183,10 @@ public:
      * set to \p Sw.  The critical water saturation is set to \p Sw if
      * defaulted, and raised to it if input.  The maximum gas saturation is
      * capped at 1 - \p Sw, unless that is at or below the critical gas
-     * saturation.  With hysteresis, the imbibition end points and the
-     * hysteresis parameters derived from the drainage end points keep their
-     * initial values.
+     * saturation.  The maximum capillary pressure is kept, or lowered to
+     * \p pcow with setPpcwmaxModifySwlKeepsSwatinit().  With hysteresis,
+     * the imbibition end points and the hysteresis parameters derived from
+     * the drainage end points keep their initial values.
      */
     SwatinitResult
     applySwatinit(unsigned elemIdx,
@@ -234,6 +235,18 @@ public:
 
     bool swatinitScaleUpAtConnate() const
     { return swatinitScaleUpAtConnate_; }
+
+    /// Whether cells where PPCWMAX item 2 = YES applies keep their SWATINIT
+    /// water.  If enabled, the maximum capillary pressure of such a cell is
+    /// lowered to \p pcow of applySwatinit() where that is below the
+    /// maximum, and the initial water saturation needs no recalculation.
+    /// If disabled, the maximum is kept and the initial water saturation is
+    /// recalculated from the curve.  Disabled by default.
+    void setPpcwmaxModifySwlKeepsSwatinit(const bool enable)
+    { ppcwmaxModifySwlKeepsSwatinit_ = enable; }
+
+    bool ppcwmaxModifySwlKeepsSwatinit() const
+    { return ppcwmaxModifySwlKeepsSwatinit_; }
 
     bool enableEndPointScaling() const
     { return enableEndPointScaling_; }
@@ -648,6 +661,7 @@ private:
     std::vector<bool> keptSgu_;
 
     bool swatinitScaleUpAtConnate_{false};
+    bool ppcwmaxModifySwlKeepsSwatinit_{false};
 
     bool hasGas_{true};
     bool hasOil_{true};
