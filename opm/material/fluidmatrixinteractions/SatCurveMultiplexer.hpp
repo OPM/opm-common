@@ -31,6 +31,7 @@
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/utility/gpuDecorators.hpp>
+#include <opm/material/common/EvalOrValueType.hpp>
 
 #include <stdexcept>
 
@@ -169,7 +170,8 @@ public:
     /*!
      * \brief The capillary pressure-saturation curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& params, const FluidState& fluidState)
     {
         switch (params.approach()) {
@@ -238,7 +240,8 @@ public:
     /*!
      * \brief The saturation-capillary pressure curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& params, const FluidState& fluidstate)
     {
         switch (params.approach()) {
@@ -267,7 +270,8 @@ public:
      * \brief Calculate the non-wetting phase saturations depending on
      *        the phase pressures.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& params, const FluidState& fluidstate)
     {
         switch (params.approach()) {
@@ -307,7 +311,8 @@ public:
      * \brief The relative permeability for the wetting phase of
      *        the medium
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& params, const FluidState& fluidstate)
     {
         switch (params.approach()) {
@@ -388,7 +393,8 @@ public:
      * \brief The relative permeability for the non-wetting phase of
      *        the medium
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& params, const FluidState& fluidstate)
     {
         switch (params.approach()) {

@@ -29,6 +29,8 @@
 
 #include "SplineTwoPhaseMaterialParams.hpp"
 
+#include <opm/material/common/EvalOrValueType.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cassert>
@@ -94,7 +96,7 @@ public:
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
         values[Traits::wettingPhaseIdx] = 0.0; // reference phase
-        values[Traits::nonWettingPhaseIdx] = pcnw<FluidState, Evaluation>(params, fluidState);
+        values[Traits::nonWettingPhaseIdx] = pcnw<Evaluation>(params, fluidState);
     }
 
     /*!
@@ -113,14 +115,15 @@ public:
     {
         typedef typename std::remove_reference<decltype(values[0])>::type Evaluation;
 
-        values[Traits::wettingPhaseIdx] = krw<FluidState, Evaluation>(params, fluidState);
-        values[Traits::nonWettingPhaseIdx] = krn<FluidState, Evaluation>(params, fluidState);
+        values[Traits::wettingPhaseIdx] = krw<Evaluation>(params, fluidState);
+        values[Traits::nonWettingPhaseIdx] = krn<Evaluation>(params, fluidState);
     }
 
     /*!
      * \brief The capillary pressure-saturation curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sw =
@@ -165,7 +168,8 @@ public:
     /*!
      * \brief The saturation-capillary pressure curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& /*params*/, const FluidState& /*fluidState*/)
     { throw std::logic_error("Not implemented: Sw()"); }
 
@@ -177,9 +181,10 @@ public:
      * \brief Calculate the non-wetting phase saturations depending on
      *        the phase pressures.
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& params, const FluidState& fluidState)
-    { return 1 - Sw<FluidState, Evaluation>(params, fluidState); }
+    { return 1 - Sw<Evaluation>(params, fluidState); }
 
     template <class Evaluation>
     static Evaluation twoPhaseSatSn(const Params& params, const Evaluation& pC)
@@ -189,7 +194,8 @@ public:
      * \brief The relative permeability for the wetting phase of the
      *        porous medium
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sw =
@@ -228,7 +234,8 @@ public:
      * \brief The relative permeability for the non-wetting phase
      *        of the porous medium
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& params, const FluidState& fluidState)
     {
         const Evaluation& Sn =
