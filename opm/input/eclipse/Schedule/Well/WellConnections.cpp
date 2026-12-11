@@ -369,6 +369,12 @@ namespace Opm {
         result.headI = 1;
         result.headJ = 2;
         result.m_connections = {Connection::serializationTestObject()};
+        result.coord.emplace(1, std::array<std::vector<double>, 3>{
+            std::vector<double>{100.0, 110.0, 120.0},
+            std::vector<double>{200.0, 205.0, 210.0},
+            std::vector<double>{300.0, 310.0, 320.0},
+        });
+        result.md.emplace(1, std::vector<double>{0.0, 10.0, 20.0});
 
         return result;
     }
