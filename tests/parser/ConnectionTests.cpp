@@ -1823,6 +1823,26 @@ BOOST_AUTO_TEST_CASE(Comptraj_Perforation_Interval_Must_Lie_On_The_Branch)
     }
 }
 
+BOOST_AUTO_TEST_CASE(Comptraj_CF_And_Kh_Must_Be_Specified_Together)
+{
+    for (const auto* values : {"10.0 0.25 1*", "1* 0.25 100"}) {
+        const auto deck = comptrajDeck(weltraj_two_branches + fmt::format(R"(COMPTRAJ
+  'W1'    1    2000   2030   2*     1*    1*   {}  0 /
+/
+)", values));
+
+        const auto& location = deck["COMPTRAJ"].back().location();
+        const auto expected = fmt::format(
+            "Problem with keyword COMPTRAJ\nIn {} line {}\n"
+            "CF and Kh items for well W1 must both be specified or both defaulted/negative",
+            location.filename, location.lineno);
+
+        BOOST_CHECK_EXCEPTION(comptrajSchedule(deck), Opm::OpmInputError,
+            [&expected](const Opm::OpmInputError& error)
+            { return std::string{error.what()} == expected; });
+    }
+}
+
 BOOST_AUTO_TEST_CASE(Comptraj_Interval_Wholly_Within_One_Cell_Creates_Connection)
 {
     const auto schedule = R"(WELSPECS

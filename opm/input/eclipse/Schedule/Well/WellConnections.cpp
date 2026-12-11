@@ -916,12 +916,11 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         if ((ctf_kind == Connection::CTFKind::DeckValue) &&
             ! ((deck_CF > 0.0) && (deck_Kh > 0.0)))
         {
-            auto msg = fmt::format(R"(Problem with COMPTRAJ keyword
-In {} line {}
-CF and Kh items for well {} must both be specified or both defaulted/negative)",
-                                   location.filename, location.lineno, wname);
-
-            throw std::logic_error(msg);
+            throw OpmInputError {
+                fmt::format("CF and Kh items for well {} must both be specified "
+                            "or both defaulted/negative", wname),
+                location
+            };
         }
 
         // The grid that the trajectory is intersected with.
