@@ -2318,6 +2318,110 @@ END
                         R"(FLUXALL must report the summary vector at the foot of the chain)");
 }
 
+BOOST_AUTO_TEST_CASE(Summary_FLUXALL_Calendar) {
+    // An ACTIONX condition on the date names DAY, MNTH and YEAR, and a month
+    // by name, all of which come back as requirements. None is a parent
+    // quantity -- every run knows the date -- and a month name is no summary
+    // vector at all. Worse, a MNTH node in the configuration keeps the summary
+    // writer from setting up the evaluator the condition needs, and the run
+    // aborts with "Summary vector MNTH is unknown".
+    const auto deck = ::Opm::Parser{}.parseString(R"(RUNSPEC
+START
+  1 JAN 2015 /
+
+DIMENS
+  10 10 3 /
+
+OIL
+WATER
+GAS
+
+WELLDIMS
+  2 10 2 2 /
+
+ACTDIMS
+  4 40 20 20 /
+
+GRID
+
+DXV
+  10*100.0
+/
+
+DYV
+  10*100.0
+/
+
+DZV
+  5 3 2
+/
+
+DEPTHZ
+  121*2000.0
+/
+
+PORO
+  300*0.15
+/
+
+PERMX
+  300*100.0
+/
+
+COPY
+  PERMX PERMY /
+  PERMX PERMZ /
+/
+
+SUMMARY
+
+FLUXALL
+
+SCHEDULE
+
+WELSPECS
+  'PROD' 'G1' 1 1 1* 'OIL' /
+/
+
+COMPDAT
+  'PROD' 1 1 1 3 'OPEN' 1* 1* 0.5 /
+/
+
+ACTIONX
+  SHUT_PROD 1 /
+  DAY > 1 AND /
+  MNTH > DEC AND /
+  YEAR >= 2030 AND /
+  WOPR PROD < 30 /
+/
+
+WELOPEN
+  'PROD' 'SHUT' /
+/
+
+ENDACTIO
+
+TSTEP
+  31 28 31 /
+END
+)");
+
+    ErrorGuard errors;
+    const auto parseContext = ParseContext{};
+    const auto state = EclipseState (deck);
+    const auto schedule = Schedule (deck, state, parseContext, errors, std::make_shared<const Python>());
+    const auto smry = SummaryConfig(deck, schedule, state.fieldProps(), state.aquifer(), parseContext, errors);
+
+    for (const auto* kw : { "DAY", "MNTH", "MONTH", "YEAR", "DEC" }) {
+        BOOST_CHECK_MESSAGE(! smry.hasKeyword(kw),
+                            "FLUXALL must not configure the calendar quantity " << kw);
+    }
+
+    // The rest of the condition is a parent quantity like any other.
+    BOOST_CHECK_MESSAGE(smry.hasSummaryKey("WOPR:PROD"),
+                        R"(FLUXALL must configure "WOPR" for the well the condition names)");
+}
+
 BOOST_AUTO_TEST_CASE(Summary_FLUXALL_UserDefinedQuantities_NamedObjects) {
     // Well and group level UDQs expand over the objects they apply to, the
     // same as any other keyword. Block, connection and segment level ones

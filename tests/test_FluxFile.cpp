@@ -148,6 +148,13 @@ Opm::EclIO::FluxFile::Data sampleData()
     wells.groupParent = {0, 1, 0, 1};
     wells.groupEfficiency = {1.0, 1.0, 1.0, 0.95};
 
+    // Three triggers of two actions, one matching two wells and one none.
+    auto& actions = data.parentActions;
+    actions.names = {"PRMAIN1", "INJ_PI", "PRMAIN1"};
+    actions.times = {86400.0 * 3.5, 86400.0 * 10.0, 86400.0 * 28.0 + 0.25};
+    actions.wellCount = {0, 2, 0};
+    actions.wells = {"I1", "P1"};
+
     // Summary samples are deliberately independent of the report-step
     // sequence: three samples spanning two report steps.
     data.summarySamples = {
@@ -618,6 +625,37 @@ BOOST_AUTO_TEST_CASE(RejectsMisSizedRelPermAndCapPressure)
         data.reportSteps[0].capPressure.push_back(0.0);
         BOOST_CHECK_THROW(writeAll("BADPC.FLUX", false, data), std::invalid_argument);
     }
+}
+
+BOOST_AUTO_TEST_CASE(RejectsInconsistentParentActions)
+{
+    WorkArea work;
+
+    const auto rejected = [](auto modify)
+    {
+        auto data = sampleData();
+        modify(data.parentActions);
+        BOOST_CHECK_THROW(writeAll("BADACT.FLUX", false, data), std::runtime_error);
+        BOOST_CHECK(!std::filesystem::exists("BADACT.FLUX"));
+    };
+
+    rejected([](auto& actions) { actions.times.pop_back(); });
+    rejected([](auto& actions) { actions.wellCount.push_back(0); });
+    rejected([](auto& actions) { actions.wells.pop_back(); });
+    rejected([](auto& actions) { actions.wellCount = {-1, 2, 1}; });
+
+    // A negative count that the others make up for is caught on reading too.
+    auto data = sampleData();
+    data.parentActions = {};
+    Opm::EclIO::FluxFile::Writer writer("NEGACT.FLUX", false, data);
+    writer.close();
+    {
+        Opm::EclIO::EclOutput output("NEGACT.FLUX", false, std::ios::app);
+        output.write("FLXACTN", std::vector<std::string>{"A", "B"}, 32);
+        output.write("FLXACTT", std::vector<double>{1.0, 2.0});
+        output.write("FLXACTC", std::vector<int>{-1, 1});
+    }
+    BOOST_CHECK_THROW(Opm::EclIO::FluxFile::read("NEGACT.FLUX"), std::runtime_error);
 }
 
 BOOST_AUTO_TEST_CASE(ABlockCountIsCheckedBeforeItIsUsed)

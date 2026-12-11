@@ -22,6 +22,7 @@
 #include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/String.hpp>
+#include <opm/common/utility/TimeService.hpp>
 #include <opm/common/utility/shmatch.hpp>
 
 #include <opm/input/eclipse/EclipseState/Aquifer/AquiferConfig.hpp>
@@ -471,7 +472,28 @@ namespace {
         // An expression that refers to nothing summary-like contributes an
         // empty requirement; drop those rather than asking for a vector with
         // no name.
-        sorted.erase(std::remove(sorted.begin(), sorted.end(), std::string{}),
+        //
+        // The calendar is not a parent quantity either. An ACTIONX condition
+        // such as
+        //
+        //   MNTH > DEC AND /
+        //
+        // reports both MNTH and DEC as requirements, but every run tells the
+        // date for itself. Reporting them would also do harm: a month name is
+        // no summary vector at all, and a MNTH node put in place here keeps
+        // the summary writer from setting up the evaluator the ACTIONX needs,
+        // so the run aborts with "Summary vector MNTH is unknown".
+        const auto isCalendar = [](const std::string& keyword)
+        {
+            return (keyword == "DAY") || (keyword == "MNTH")
+                || (keyword == "MONTH") || (keyword == "YEAR")
+                || (keyword == "YEARS") || (keyword == "TIME")
+                || TimeService::valid_month(keyword);
+        };
+
+        sorted.erase(std::remove_if(sorted.begin(), sorted.end(),
+                                    [&isCalendar](const std::string& keyword)
+                                    { return keyword.empty() || isCalendar(keyword); }),
                      sorted.end());
 
         std::ranges::sort(sorted);
