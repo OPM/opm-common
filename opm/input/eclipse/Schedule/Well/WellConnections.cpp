@@ -75,6 +75,9 @@ namespace {
     std::pair<std::vector<std::array<double, 3>>, std::vector<double>>
     trajectoryPoints(const std::array<std::vector<double>, 3>& coords,
                      const std::vector<double>&                mds,
+                     const std::string&                        well,
+                     const int                                 branch,
+                     const Opm::KeywordLocation&               location,
                      std::optional<double>                     top_opt = std::nullopt,
                      std::optional<double>                     bot_opt = std::nullopt)
     {
@@ -82,10 +85,12 @@ namespace {
         const double bot = bot_opt.value_or(mds.back());
 
         if ((top < mds.front()) || (bot > mds.back()) || (bot < top)) {
-            throw std::logic_error {
-                fmt::format("Perforation interval {} to {} is not contained in the "
-                            "branch's trajectory, which covers measured depths "
-                            "{} to {}.", top, bot, mds.front(), mds.back())
+            throw Opm::OpmInputError {
+                fmt::format("Well {}: perforation interval {} to {} of branch {} "
+                            "is not contained in its trajectory, which covers "
+                            "measured depths {} to {}.",
+                            well, top, bot, branch, mds.front(), mds.back()),
+                location
             };
         }
 
@@ -876,6 +881,7 @@ The cell ({},{},{}) in well {} is not active and the connection will be ignored)
         // Calulate the x,y,z coordinates of the begin and end of a perforation
         const auto [points, measured_depths] =
             trajectoryPoints(this->coord.at(branch), this->md.at(branch),
+                             wname, branch, location,
                              perf_top.getSIDouble(0), perf_bot.getSIDouble(0));
 
         wellTraj.wellPathPoints = points;
