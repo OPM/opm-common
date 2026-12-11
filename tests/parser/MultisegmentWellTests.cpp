@@ -2921,6 +2921,8 @@ Default these items to avoid this warning.)", location.filename, location.lineno
 
 BOOST_AUTO_TEST_CASE(Welsegs_Depths_May_Be_Defaulted_For_A_Trajectory_Well)
 {
+    using Kw = Opm::ParserKeywords::WELSEGS;
+
     for (const auto* info_type : {"ABS", "INC"}) {
         BOOST_TEST_CONTEXT(info_type) {
             const auto schedule = fmt::format(R"(WELSPECS
@@ -2937,6 +2939,10 @@ WELSEGS
 )", info_type, std::string_view{info_type} == "ABS" ? 2030 : 20);
 
             const auto deck = mswTrajectoryDeck(schedule);
+            const auto& keyword = deck["WELSEGS"].back();
+            BOOST_CHECK(!keyword.getRecord(0).getItem<Kw::TOP_DEPTH>().hasValue(0));
+            BOOST_CHECK(!keyword.getRecord(1).getItem<Kw::DEPTH>().hasValue(0));
+
             const auto warnings = mswTrajectoryWarnings(deck);
             BOOST_CHECK_MESSAGE(warnings.find("WELSEGS") == std::string::npos, warnings);
 

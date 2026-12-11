@@ -12,8 +12,7 @@
       {
         "name": "TOP_DEPTH",
         "value_type": "DOUBLE",
-        "dimension": "Length",
-        "default": 0
+        "dimension": "Length"
       },
       {
         "name": "TOP_LENGTH",
@@ -97,8 +96,7 @@
       {
         "name": "DEPTH",
         "value_type": "DOUBLE",
-        "dimension": "Length",
-        "default": 0
+        "dimension": "Length"
       },
       {
         "name": "DIAMETER",
