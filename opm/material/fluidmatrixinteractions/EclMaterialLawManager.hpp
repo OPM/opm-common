@@ -204,6 +204,28 @@ public:
     ///   PPCW restart file array's entry for the corresponding cell.
     void applyRestartSwatInit(const unsigned elemIdx, const Scalar maxPc);
 
+    /// Restore end points moved by PPCWMAX item 2 = YES at simulation
+    /// restart, and update the cell's curves like applySwatinit().
+    ///
+    /// \param[in] elemIdx Active cell index
+    ///
+    /// \param[in] swl Connate water saturation.
+    ///
+    /// \param[in] swcr Critical water saturation.
+    ///
+    /// \param[in] sgu Maximum gas saturation.
+    void applyRestartMovedEndPoints(const unsigned elemIdx,
+                                    const Scalar swl,
+                                    const Scalar swcr,
+                                    const Scalar sgu);
+
+    /// Whether PPCWMAX item 2 = YES moved the end points of a cell, in
+    /// applySwatinit() or applyRestartMovedEndPoints().
+    ///
+    /// \param[in] elemIdx Active cell index
+    bool swatinitMovedEndPoints(const std::size_t elemIdx) const
+    { return this->movedEndPoints_[elemIdx]; }
+
     /// Whether PPCWMAX item 2 = YES moved the end points of a cell but kept
     /// its maximum gas saturation, as 1 - SWATINIT is at or below the
     /// critical gas saturation.
@@ -554,6 +576,8 @@ private:
     void updateConnateWater_(MaterialLawParams& materialParams,
                              const EclEpsScalingPointsInfo<Scalar>& info);
 
+    void applyMovedEndPoints_(unsigned elemIdx);
+
     // Snapshot of one set of material law parameters: the cell parameters,
     // or one direction of the directional ones.
     void captureHysteresisState_(
@@ -646,6 +670,8 @@ private:
     std::vector<bool> swcrFromDeck_;
     // Per cell: SGU kept by PPCWMAX item 2 = YES.
     std::vector<bool> keptSgu_;
+    // Per cell: end points moved by PPCWMAX item 2 = YES.
+    std::vector<bool> movedEndPoints_;
 
     bool swatinitScaleUpAtConnate_{false};
 
