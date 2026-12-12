@@ -201,6 +201,14 @@ bool is_work(const std::string& name)
     return std::regex_match(name, work_array_regex);
 }
 
+bool is_tracer_block(const std::string& name)
+{
+    // Same pattern as the TBLK keyword definition: TBLK(F|S).{1,3}
+    static const auto tracer_block_regex = std::regex { R"(TBLK[FS].{1,3})" };
+
+    return std::regex_match(name, tracer_block_regex);
+}
+
 template <>
 keyword_info<double>
 global_kw_info(const std::string& name, const bool allow_unsupported)
@@ -247,6 +255,10 @@ global_kw_info(const std::string& name, const bool allow_unsupported)
 
     if (is_work(name)) {
         return keyword_info<double>{}.init(0.0);
+    }
+
+    if (is_tracer_block(name)) {
+        return keyword_info<double>{};
     }
 
     if (allow_unsupported) {
@@ -1330,7 +1342,7 @@ bool FieldProps::supported<double>(const std::string& keyword)
         return true;
     }
 
-    return false;
+    return Fieldprops::keywords::is_tracer_block(keyword);
 }
 
 template <>
@@ -2877,9 +2889,80 @@ void FieldProps::scanSOLUTIONSection(const SOLUTIONSection& solution_section,
             continue;
         }
 
+        if (Fieldprops::keywords::is_tracer_block(name)) {
+            // TBLKFxxx/TBLKSxxx tracer initial concentrations.  Stored as
+            // regular double arrays so that they can also be assigned or
+            // modified by EQUALS, ADD, COPY, etc.
+            this->handle_double_keyword(Section::SOLUTION,
+                                        Fieldprops::keywords::keyword_info<double>{},
+                                        keyword, box);
+            continue;
+        }
+
         this->handle_keyword(Section::SOLUTION, keyword, box);
     }
     block.ensureClosed();
+
+    this->verifyTracerBlockArrays(solution_section);
+}
+
+void FieldProps::verifyTracerBlockArrays(const SOLUTIONSection& solution_section) const
+{
+    // Tracer concentration arrays assigned through array operations such
+    // as EQUALS must be defined in every active cell.  Partially defined
+    // arrays would otherwise silently be treated as missing.
+    auto lastReference = [&solution_section](const std::string& array_name)
+    {
+        auto location = std::optional<KeywordLocation>{};
+
+        for (const auto& keyword : solution_section) {
+            if (keyword.name() == array_name) {
+                location = keyword.location();
+                continue;
+            }
+
+            if (! Fieldprops::keywords::is_oper_keyword(keyword.name()) &&
+                (keyword.name() != ParserKeywords::COPY::keywordName) &&
+                (keyword.name() != ParserKeywords::OPERATE::keywordName))
+            {
+                continue;
+            }
+
+            const auto targets = std::ranges::any_of(keyword, [&array_name](const auto& record)
+            {
+                return Fieldprops::keywords::get_keyword_from_alias
+                    (record.getItem(0).getTrimmedString(0)) == array_name;
+            });
+
+            if (targets) {
+                location = keyword.location();
+            }
+        }
+
+        return location;
+    };
+
+    for (const auto& [name, field] : this->double_data) {
+        if (! Fieldprops::keywords::is_tracer_block(name) || field.valid()) {
+            continue;
+        }
+
+        const auto numUnInit = std::ranges::count_if
+            (field.value_status, [](const value::status& status)
+             { return ! value::has_value(status); });
+
+        const auto reason = fmt::format("Tracer concentration array {} is not "
+                                        "defined in {}/{} active cells. Specify "
+                                        "values for all cells using the {} keyword "
+                                        "or array operations such as EQUALS.",
+                                        name, numUnInit, field.value_status.size(), name);
+
+        if (const auto location = lastReference(name); location.has_value()) {
+            throw OpmInputError { reason, *location };
+        }
+
+        throw std::invalid_argument { reason };
+    }
 }
 
 void FieldProps::handle_schedule_keywords(const std::vector<DeckKeyword>& keywords)
