@@ -45,6 +45,7 @@
 #include <opm/common/Exceptions.hpp>
 #include <opm/common/OpmLog/OpmLog.hpp>
 
+#include <dune/common/exceptions.hh>
 #include <dune/common/fvector.hh>
 #include <dune/common/fmatrix.hh>
 #include <dune/common/classname.hh>
@@ -1323,6 +1324,79 @@ protected:
     }
 
     /*!
+     * \brief Solves \f$(\partial F / \partial \mathbf u) S = G\f$ for the
+     *        composition Jacobian returned by compositionJacobian_().
+     *
+     * The balance of component \f$i\f$ involves only \f$x_i\f$, \f$y_i\f$
+     * and \f$L\f$, with the coefficients \f$L\f$ and \f$1 - L\f$. The
+     * balances give every \f$x_i\f$, or every \f$y_i\f$ when \f$1 - L\f$
+     * is the larger coefficient, in terms of the other and \f$L\f$, which
+     * leaves the fugacity equations and the closure as \f$N + 1\f$
+     * equations.
+     */
+    template <int num_columns>
+    static Dune::FieldMatrix<Scalar, numFlashUnknowns, num_columns>
+    solveComposition_(const Dune::FieldMatrix<Scalar, numFlashUnknowns, numFlashUnknowns>& jacobian,
+                      const Dune::FieldMatrix<Scalar, numFlashUnknowns, num_columns>& rhs)
+    {
+        constexpr unsigned liquid_fraction_idx = numFlashUnknowns - 1;
+        const bool eliminate_liquid
+            = std::abs(jacobian[0][0]) >= std::abs(jacobian[0][numComponents]);
+        const unsigned eliminated_offset = eliminate_liquid ? 0 : numComponents;
+        const unsigned kept_offset = eliminate_liquid ? numComponents : 0;
+
+        // The remaining equations in the kept unknowns and L.
+        constexpr int reduced_size = numComponents + 1;
+        Dune::FieldMatrix<Scalar, reduced_size, reduced_size> reduced;
+        Dune::FieldMatrix<Scalar, reduced_size, num_columns> reduced_rhs;
+        for (unsigned row = 0; row < reduced_size; ++row) {
+            const auto& equation = jacobian[numComponents + row];
+            reduced[row][numComponents] = equation[liquid_fraction_idx];
+            reduced_rhs[row] = rhs[numComponents + row];
+            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+                const auto& balance = jacobian[comp_idx];
+                const unsigned eliminated = comp_idx + eliminated_offset;
+                const unsigned kept = comp_idx + kept_offset;
+                const Scalar weight = equation[eliminated] / balance[eliminated];
+                reduced[row][comp_idx] = equation[kept] - weight * balance[kept];
+                reduced[row][numComponents] -= weight * balance[liquid_fraction_idx];
+                reduced_rhs[row].axpy(-weight, rhs[comp_idx]);
+            }
+        }
+
+        if constexpr (reduced_size == 3) {
+            // DUNE's 3x3 inverse divides by the determinant without checking
+            // for singularity. The product of the row norms bounds the sum
+            // of the absolute terms in the determinant expansion.
+            const Scalar scale = reduced[0].one_norm() * reduced[1].one_norm()
+                * reduced[2].one_norm();
+            const Scalar det = reduced.determinant();
+            // Each term goes through two products and at most five additions.
+            const Scalar roundoff = 8 * std::numeric_limits<Scalar>::epsilon() * scale;
+            if (!std::isfinite(det) || std::abs(det) <= roundoff) {
+                DUNE_THROW(Dune::FMatrixError, "Singular PT flash sensitivity matrix");
+            }
+        }
+        reduced.invert();
+        reduced_rhs.leftmultiply(reduced);
+
+        Dune::FieldMatrix<Scalar, numFlashUnknowns, num_columns> solution;
+        solution[liquid_fraction_idx] = reduced_rhs[numComponents];
+        for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+            const auto& balance = jacobian[comp_idx];
+            const unsigned eliminated = comp_idx + eliminated_offset;
+            const unsigned kept = comp_idx + kept_offset;
+            solution[kept] = reduced_rhs[comp_idx];
+            auto& eliminated_row = solution[eliminated];
+            eliminated_row = rhs[comp_idx];
+            eliminated_row.axpy(-balance[kept], reduced_rhs[comp_idx]);
+            eliminated_row.axpy(-balance[liquid_fraction_idx], reduced_rhs[numComponents]);
+            eliminated_row /= balance[eliminated];
+        }
+        return solution;
+    }
+
+    /*!
      * \brief Gives the converged flash result the derivatives of the caller.
      *
      * The flash is solved on scalars; the compositions it returns are then
@@ -1445,19 +1519,14 @@ protected:
 
         // dF/du, from the Newton solve if it converged at exactly this state.
         using UnknownJacobian = Dune::FieldMatrix<Scalar, num_equations, numFlashUnknowns>;
-        UnknownJacobian unknown_jacobian
+        const UnknownJacobian unknown_jacobian
             = (newton_jacobian && newton_jacobian->state == jacobianState_(fluid_state_scalar))
             ? newton_jacobian->jacobian
             : compositionJacobian_(fluid_state_scalar);
 
-        // DUNE 2.6 cannot solve directly with a matrix right-hand side, so form
-        // the inverse explicitly before multiplying the state Jacobian.
-        // StateJacobian xx;
-        // unknown_jacobian.solve(xx, state_jacobian);
-        unknown_jacobian.invert();
-        state_jacobian.template leftmultiply<UnknownJacobian>(unknown_jacobian);
-        // state_jacobian now stores (dF/du)^-1 dF/ds; the minus sign is
-        // applied while transferring each sensitivity below.
+        // (dF/du)^-1 dF/ds; the minus sign is applied while transferring each
+        // sensitivity below.
+        const auto sensitivities = solveComposition_(unknown_jacobian, state_jacobian);
 
         // Apply du/ds = -(dF/du)^-1 dF/ds, then compose it with the
         // caller's derivatives of s.
@@ -1467,7 +1536,7 @@ protected:
         // input_temperature is not used for non-thermal case
         [[maybe_unused]] const auto& input_temperature = fluid_state.temperature(0);
         const auto with_derivatives = [&](const Scalar value, const unsigned unknown_idx) {
-            const auto& sensitivity = state_jacobian[unknown_idx];
+            const auto& sensitivity = sensitivities[unknown_idx];
             InputEval result = value;
             for (unsigned idx = 0; idx < InputEval::numVars; ++idx) {
                 double derivative = sensitivity[oil_pressure_idx] * oil_pressure.derivative(idx)
