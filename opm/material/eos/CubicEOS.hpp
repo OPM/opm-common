@@ -32,6 +32,7 @@
 
 #include <fmt/format.h>
 
+#include <array>
 #include <cmath>
 
 namespace Opm
@@ -85,81 +86,26 @@ public:
                                               unsigned phaseIdx,
                                               unsigned compIdx)
     {
-        // note that we normalize the component mole fractions, so
-        // that their sum is 100%. This increases numerical stability
-        // considerably if the fluid state is not physical.
+        const auto terms = phaseTerms_<LhsEval>(fs, params, phaseIdx);
+        return fugacityCoefficient_(terms, fs, params, phaseIdx, compIdx);
+    }
 
-        // extract variables
-        LhsEval Vm = params.molarVolume(phaseIdx);
-        LhsEval T = fs.temperature(phaseIdx);
-        LhsEval p = fs.pressure(phaseIdx); // molar volume in [bar]
-        LhsEval A = params.A(phaseIdx);
-        LhsEval B = params.B(phaseIdx);
-        LhsEval Bi = params.Bi(phaseIdx, compIdx);
-        LhsEval m1 = params.m1(phaseIdx);
-        LhsEval m2 = params.m2(phaseIdx);
-
-        // Calculate Bi / B
-        LhsEval Bi_B = Bi / B;
-
-        // Calculate the compressibility factor
-        LhsEval RT = R * T;
-        LhsEval Z = p * Vm / RT; // compressibility factor
-
-        // calculate sum(A_ij * x_j)
-        LhsEval A_s = 0.0;
-        for (unsigned compJIdx = 0; compJIdx < numComponents; ++compJIdx) {
-            A_s += params.aCache(phaseIdx, compIdx, compJIdx) * fs.moleFraction(phaseIdx, compJIdx);
+    /*!
+     * \brief The fugacity coefficients of all components in a phase.
+     *
+     * Each is the one computeFugacityCoefficient() gives. The terms that do
+     * not depend on the component are evaluated once for the phase.
+     */
+    template <class FluidState, class Params, class LhsEval = typename FluidState::ValueType>
+    static void computeFugacityCoefficients(const FluidState& fs,
+                                            const Params& params,
+                                            unsigned phaseIdx,
+                                            std::array<LhsEval, numComponents>& fugCoeffs)
+    {
+        const auto terms = phaseTerms_<LhsEval>(fs, params, phaseIdx);
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            fugCoeffs[compIdx] = fugacityCoefficient_(terms, fs, params, phaseIdx, compIdx);
         }
-
-        // calculate fugacity coefficient
-        LhsEval alpha;
-        LhsEval beta;
-        LhsEval gamma;
-        LhsEval ln_phi;
-        LhsEval fugCoeff;
-
-        alpha = -log(Z - B) + Bi_B * (Z - 1);
-        beta  = log((Z + m2 * B) / (Z + m1 * B)) * A / ((m1 - m2) * B);
-        gamma = (2 / A) * A_s - Bi_B;
-        ln_phi = alpha + (beta * gamma);
-
-        // At or below the covolume ln(Z - B) is not finite, and the clamps
-        // below would turn that into the bound for plain scalars but pass
-        // NaN on for AD values. Throw a NumericalProblem instead.
-        if (!(scalarValue(Z) > scalarValue(B)) || !std::isfinite(scalarValue(ln_phi))) {
-            OPM_THROW_NOLOG(
-                NumericalProblem,
-                fmt::format("CubicEOS::computeFugacityCoefficient: no finite fugacity "
-                            "coefficient for component {} in phase {} at p = {} and T = {} "
-                            "(Z = {}, B = {}, A = {}, ln(phi) = {})",
-                            compIdx,
-                            phaseIdx,
-                            scalarValue(p),
-                            scalarValue(T),
-                            scalarValue(Z),
-                            scalarValue(B),
-                            scalarValue(A),
-                            scalarValue(ln_phi)));
-        }
-
-        fugCoeff = exp(ln_phi);
-
-        ////////
-        // limit the fugacity coefficient to a reasonable range:
-        //
-        // on one side, we want the mole fraction to be at
-        // least 10^-3 if the fugacity is at the current pressure
-        //
-        fugCoeff = min(maxFugacityCoefficient, fugCoeff);
-        //
-        // on the other hand, if the mole fraction of the component is 100%, we want the
-        // fugacity to be at least 10^-3 Pa
-        //
-        fugCoeff = max(minFugacityCoefficient, fugCoeff);
-        ///////////
-
-        return fugCoeff;
     }
 
     /*!
@@ -249,6 +195,95 @@ public:
         }
         return Vm;
 
+    }
+
+private:
+    //! The terms of \f$\ln \phi_i\f$ that all components of a phase share.
+    template <class LhsEval>
+    struct PhaseTerms
+    {
+        LhsEval p;
+        LhsEval T;
+        LhsEval A;
+        LhsEval B;
+        LhsEval Z;
+        LhsEval ZMinusOne;
+        LhsEval logZMinusB;
+        LhsEval beta;
+        LhsEval twoOverA;
+    };
+
+    template <class LhsEval, class FluidState, class Params>
+    static PhaseTerms<LhsEval>
+    phaseTerms_(const FluidState& fs, const Params& params, unsigned phaseIdx)
+    {
+        PhaseTerms<LhsEval> terms;
+        const LhsEval Vm = params.molarVolume(phaseIdx);
+        terms.T = fs.temperature(phaseIdx);
+        terms.p = fs.pressure(phaseIdx);
+        terms.A = params.A(phaseIdx);
+        terms.B = params.B(phaseIdx);
+        const LhsEval m1 = params.m1(phaseIdx);
+        const LhsEval m2 = params.m2(phaseIdx);
+
+        const LhsEval RT = R * terms.T;
+        terms.Z = terms.p * Vm / RT; // compressibility factor
+        terms.ZMinusOne = terms.Z - 1;
+        terms.logZMinusB = log(terms.Z - terms.B);
+        terms.beta = log((terms.Z + m2 * terms.B) / (terms.Z + m1 * terms.B)) * terms.A
+            / ((m1 - m2) * terms.B);
+        terms.twoOverA = 2 / terms.A;
+        return terms;
+    }
+
+    template <class LhsEval, class FluidState, class Params>
+    static LhsEval fugacityCoefficient_(const PhaseTerms<LhsEval>& terms,
+                                        const FluidState& fs,
+                                        const Params& params,
+                                        unsigned phaseIdx,
+                                        unsigned compIdx)
+    {
+        const LhsEval Bi = params.Bi(phaseIdx, compIdx);
+        const LhsEval Bi_B = Bi / terms.B;
+
+        // calculate sum(A_ij * x_j)
+        LhsEval A_s = 0.0;
+        for (unsigned compJIdx = 0; compJIdx < numComponents; ++compJIdx) {
+            A_s += params.aCache(phaseIdx, compIdx, compJIdx) * fs.moleFraction(phaseIdx, compJIdx);
+        }
+
+        const LhsEval alpha = -terms.logZMinusB + Bi_B * terms.ZMinusOne;
+        const LhsEval gamma = terms.twoOverA * A_s - Bi_B;
+        const LhsEval ln_phi = alpha + (terms.beta * gamma);
+
+        // At or below the covolume ln(Z - B) is not finite, and the clamps
+        // below would turn that into the bound for plain scalars but pass
+        // NaN on for AD values. Throw a NumericalProblem instead.
+        if (!(scalarValue(terms.Z) > scalarValue(terms.B)) || !std::isfinite(scalarValue(ln_phi))) {
+            OPM_THROW_NOLOG(
+                NumericalProblem,
+                fmt::format("CubicEOS::computeFugacityCoefficient: no finite fugacity "
+                            "coefficient for component {} in phase {} at p = {} and T = {} "
+                            "(Z = {}, B = {}, A = {}, ln(phi) = {})",
+                            compIdx,
+                            phaseIdx,
+                            scalarValue(terms.p),
+                            scalarValue(terms.T),
+                            scalarValue(terms.Z),
+                            scalarValue(terms.B),
+                            scalarValue(terms.A),
+                            scalarValue(ln_phi)));
+        }
+
+        LhsEval fugCoeff = exp(ln_phi);
+
+        // Limit the fugacity coefficient to a reasonable range: a mole
+        // fraction of at least 1e-3 at the current pressure on one side, a
+        // fugacity of at least 1e-3 Pa for a pure component on the other.
+        fugCoeff = min(maxFugacityCoefficient, fugCoeff);
+        fugCoeff = max(minFugacityCoefficient, fugCoeff);
+
+        return fugCoeff;
     }
 
 };  // class CubicEOS

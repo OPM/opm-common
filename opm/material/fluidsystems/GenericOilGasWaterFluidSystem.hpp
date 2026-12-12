@@ -631,11 +631,30 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
 
             const auto fugCoeff =
                 CubicEOS::computeFugacityCoefficient(fluidState, paramCache, phaseIdx, compIdx);
-            const auto translation =
-                exp(-paramCache.eosRegion().volumeShift(compIdx)
-                    * paramCache.Bi(phaseIdx, compIdx));
+            return decay<LhsEval>(translate_(fugCoeff, paramCache, phaseIdx, compIdx));
+        }
 
-            return decay<LhsEval>(fugCoeff * translation);
+        /*!
+         * \brief The fugacity coefficients of all components in the oil or
+         *        gas phase, each as fugacityCoefficient() gives it.
+         */
+        template <class FluidState, class ParamCacheEval = typename FluidState::ValueType>
+        static void
+        fugacityCoefficients(const FluidState& fluidState,
+                             const ParameterCache<ParamCacheEval>& paramCache,
+                             unsigned phaseIdx,
+                             std::array<typename FluidState::ValueType, numComponents>& fugCoeffs)
+        {
+            assert(isConsistent());
+            assert(phaseIdx == static_cast<unsigned>(oilPhaseIdx)
+                   || phaseIdx == static_cast<unsigned>(gasPhaseIdx));
+
+            using LhsEval = typename FluidState::ValueType;
+            CubicEOS::computeFugacityCoefficients(fluidState, paramCache, phaseIdx, fugCoeffs);
+            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+                fugCoeffs[compIdx]
+                    = decay<LhsEval>(translate_(fugCoeffs[compIdx], paramCache, phaseIdx, compIdx));
+            }
         }
 
         // TODO: the following interfaces are needed by function checkFluidSystem()
@@ -743,6 +762,22 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
     private:
         static bool isConsistent() {
             return eos_regions_.front().components.size() == NumComp;
+        }
+
+        // The volume translation factor exp(-s_c B_c) of fugacityCoefficient(),
+        // which is one without a shift.
+        template <class Eval, class ParamCache>
+        static auto translate_(const Eval& fugCoeff,
+                               const ParamCache& paramCache,
+                               unsigned phaseIdx,
+                               unsigned compIdx)
+        {
+            using Result = decltype(fugCoeff * exp(paramCache.Bi(phaseIdx, compIdx)));
+            const Scalar shift = paramCache.eosRegion().volumeShift(compIdx);
+            if (shift == 0) {
+                return Result(fugCoeff);
+            }
+            return Result(fugCoeff * exp(-shift * paramCache.Bi(phaseIdx, compIdx)));
         }
 
         // Every reservoir EOS region; a fluid system set up without a deck has one.
