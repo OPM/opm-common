@@ -32,6 +32,7 @@
 namespace Opm {
 
 class Deck;
+class FieldPropsManager;
 class UnitSystem;
 
 class TracerConfig
@@ -131,7 +132,20 @@ public:
     };
 
     TracerConfig() = default;
-    TracerConfig(const UnitSystem& unit_system, const Deck& deck);
+    /// Construct tracer configuration from the TRACER keyword and the
+    /// associated initial concentration input.
+    ///
+    /// \param[in] unit_system Run's unit system.
+    ///
+    /// \param[in] deck Input deck.
+    ///
+    /// \param[in] field_props Field properties.  Source of the cell based
+    ///   initial concentration arrays TBLKFxxx and TBLKSxxx, which may be
+    ///   given either as explicit keywords or through array operations
+    ///   such as EQUALS in the SOLUTION section.
+    TracerConfig(const UnitSystem& unit_system,
+                 const Deck& deck,
+                 const FieldPropsManager& field_props);
 
     static TracerConfig serializationTestObject();
 

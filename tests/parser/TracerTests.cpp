@@ -69,10 +69,54 @@ OCE  GAS /
 TVDPFSEA
 1000   0.0
 5000   0.0 /
+
+SOLUTION
+
 TBLKFOCE
-1.0 2.0 3.0 /
+400*1.0 300*2.0 300*3.0 /
 )xxx");
 
+}
+
+Deck createEqualsDeck(const std::string& solution)
+{
+    return Parser{}.parseString(R"xxx(RUNSPEC
+DIMENS
+ 3 2 2 /
+TABDIMS
+3 /
+OIL
+GAS
+WATER
+DISGAS
+GRID
+DX
+12*100 /
+DY
+12*100 /
+DZ
+12*10 /
+TOPS
+6*2000 /
+PORO
+12*0.3 /
+PERMX
+12*100 /
+EQLDIMS
+ 3 1 1 /
+
+PROPS
+
+TRACERS
+--  oil  water  gas  env
+    1*   1      1    1*   /
+TRACER
+SEA  WAT  /
+OCE  GAS /
+/
+
+SOLUTION
+)xxx" + solution);
 }
 
 } // Anonymous namespace
@@ -96,8 +140,93 @@ BOOST_AUTO_TEST_CASE(TracerConfigTest)
     ++it;
     BOOST_CHECK_EQUAL(it->name, "OCE");
     BOOST_CHECK_EQUAL(it->phase, Phase::GAS);
-    BOOST_CHECK_EQUAL(it->free_concentration.value().size(), 3U);
+    BOOST_CHECK_EQUAL(it->free_concentration.value().size(), 1000U);
+    BOOST_CHECK_EQUAL(it->free_concentration.value().front(), 1.0);
+    BOOST_CHECK_EQUAL(it->free_concentration.value().back(), 3.0);
     BOOST_CHECK(!it->free_tvdp.has_value());
+}
+
+BOOST_AUTO_TEST_CASE(TracerEqualsInitTest)
+{
+    // TBLKF/TBLKS given with EQUALS instead of the explicit TBLK keywords
+    const auto deck = createEqualsDeck(R"xxx(
+EQUALS
+  'TBLKFSEA'  0.5   /
+  'TBLKFOCE'  0.1   1 3  1 2  1 1 /
+  'TBLKFOCE'  0.2   1 3  1 2  2 2 /
+  'TBLKSOCE'  0.0   1 3  1 2  1 2 /
+  'TBLKSOCE'  0.3   2 2  1 1  1 2 /
+/
+)xxx");
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+    BOOST_REQUIRE_EQUAL(tc.size(), 2U);
+
+    const auto& sea = tc["SEA"];
+    BOOST_REQUIRE(sea.free_concentration.has_value());
+    BOOST_CHECK(!sea.solution_concentration.has_value());
+    BOOST_CHECK(!sea.free_tvdp.has_value());
+    BOOST_REQUIRE_EQUAL(sea.free_concentration->size(), 12U);
+    for (const auto& c : *sea.free_concentration) {
+        BOOST_CHECK_EQUAL(c, 0.5);
+    }
+
+    const auto& oce = tc["OCE"];
+    BOOST_REQUIRE(oce.free_concentration.has_value());
+    BOOST_REQUIRE(oce.solution_concentration.has_value());
+    BOOST_REQUIRE_EQUAL(oce.free_concentration->size(), 12U);
+    BOOST_REQUIRE_EQUAL(oce.solution_concentration->size(), 12U);
+    for (std::size_t k = 0; k < 2; ++k) {
+        for (std::size_t ij = 0; ij < 6; ++ij) {
+            const auto cell = k*6 + ij;
+            BOOST_CHECK_EQUAL((*oce.free_concentration)[cell], (k == 0) ? 0.1 : 0.2);
+            BOOST_CHECK_EQUAL((*oce.solution_concentration)[cell], (ij == 1) ? 0.3 : 0.0);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(TracerEqualsModifiesTBLKTest)
+{
+    // EQUALS/ADD/MULTIPLY on top of an explicit TBLK keyword, with BOX
+    const auto deck = createEqualsDeck(R"xxx(
+TBLKFSEA
+  12*1.0 /
+BOX
+  1 1  1 2  1 2 /
+EQUALS
+  'TBLKFSEA'  4.0 /
+/
+ENDBOX
+ADD
+  'TBLKFSEA'  1.0   3 3  1 2  1 2 /
+/
+MULTIPLY
+  'TBLKFSEA'  10.0  1 3  1 2  2 2 /
+/
+)xxx");
+    const auto state = EclipseState{deck};
+    const auto& sea = state.tracer()["SEA"];
+    BOOST_REQUIRE(sea.free_concentration.has_value());
+
+    const auto& c = *sea.free_concentration;
+    BOOST_REQUIRE_EQUAL(c.size(), 12U);
+    // Layer 1: i=1 -> 4, i=2 -> 1, i=3 -> 2
+    BOOST_CHECK_EQUAL(c[0], 4.0); BOOST_CHECK_EQUAL(c[1], 1.0); BOOST_CHECK_EQUAL(c[2], 2.0);
+    BOOST_CHECK_EQUAL(c[3], 4.0); BOOST_CHECK_EQUAL(c[4], 1.0); BOOST_CHECK_EQUAL(c[5], 2.0);
+    // Layer 2: same, multiplied by 10
+    BOOST_CHECK_EQUAL(c[6], 40.0); BOOST_CHECK_EQUAL(c[7], 10.0); BOOST_CHECK_EQUAL(c[8], 20.0);
+    BOOST_CHECK_EQUAL(c[9], 40.0); BOOST_CHECK_EQUAL(c[10], 10.0); BOOST_CHECK_EQUAL(c[11], 20.0);
+}
+
+BOOST_AUTO_TEST_CASE(TracerEqualsPartialInitTest)
+{
+    // A TBLK array defined with EQUALS must cover all cells
+    const auto deck = createEqualsDeck(R"xxx(
+EQUALS
+  'TBLKFSEA'  0.5   1 3  1 2  1 1 /
+/
+)xxx");
+    BOOST_CHECK_THROW(EclipseState{deck}, std::exception);
 }
 
 namespace {
@@ -260,10 +389,10 @@ TVDPFSEA
 1000   0.0
 5000   0.0 /
 TBLKFOCE
-1.0 2.0 3.0 /
+10*0.0 /
 )xxx");
 
-    const auto tc = TracerConfig{deck.getDefaultUnitSystem(), deck};
+    const auto tc = EclipseState{deck}.tracer();
 
     BOOST_CHECK_MESSAGE(tc.supportsSolutionGasTracer(), "Solution gas tracer should be supported");
     BOOST_CHECK_MESSAGE(! tc.supportsVaporisedOilTracer(), "Vaporised oil tracer should not be supported");
@@ -309,10 +438,10 @@ TVDPFSEA
 1000   0.0
 5000   0.0 /
 TBLKFOCE
-1.0 2.0 3.0 /
+10*0.0 /
 )xxx");
 
-    const auto tc = TracerConfig{deck.getDefaultUnitSystem(), deck};
+    const auto tc = EclipseState{deck}.tracer();
 
     BOOST_CHECK_MESSAGE(! tc.supportsSolutionGasTracer(), "Solution gas tracer should not be supported");
     BOOST_CHECK_MESSAGE(tc.supportsVaporisedOilTracer(), "Vaporised oil tracer should be supported");

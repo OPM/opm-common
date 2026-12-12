@@ -318,6 +318,10 @@ template <typename T>
 keyword_info<T> global_kw_info(const std::string& name, bool allow_unsupported = false);
 
 bool is_oper_keyword(const std::string& name);
+
+/// Whether \p name is a tracer initial concentration array, i.e., TBLKFxxx
+/// (free tracer) or TBLKSxxx (tracer in solution) for a tracer named xxx.
+bool is_tracer_block(const std::string& name);
 } // end namespace keywords
 
 /// Set of cells targeted by a single array operation.
@@ -805,6 +809,7 @@ private:
     void scanPROPSSection(const PROPSSection& props_section);
     void scanREGIONSSection(const REGIONSSection& regions_section);
     void scanSOLUTIONSection(const SOLUTIONSection& solution_section, const std::size_t ncomps);
+    void verifyTracerBlockArrays(const SOLUTIONSection& solution_section) const;
     double getSIValue(const std::string& keyword, double raw_value) const;
     double getSIValue(ScalarOperation op, const std::string& keyword, double raw_value) const;
 
