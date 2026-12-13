@@ -93,6 +93,7 @@
 #include <fstream>
 #include <memory>
 #include <numeric>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -7616,7 +7617,15 @@ END
     std::ostringstream warnings;
     OpmLog::addBackend("GLIFTLIM_SKIPREST",
                        std::make_shared<StreamLog>(warnings, Log::MessageType::Warning));
-    const auto sd = ScheduleDeck { start, deck, restart };
+    auto sd = std::optional<ScheduleDeck>{};
+    try {
+        sd.emplace(start, deck, restart);
+    }
+    catch (...) {
+        // Avoid leaving a backend that references 'warnings'.
+        OpmLog::removeBackend("GLIFTLIM_SKIPREST");
+        throw;
+    }
     OpmLog::removeBackend("GLIFTLIM_SKIPREST");
 
     // The restart file does not hold the GLIFTLIM limits, so the skipped
@@ -7627,8 +7636,8 @@ END
 
     // ... and only that one: the keyword after the restart date is kept.
     BOOST_CHECK_EQUAL(reported.find("Keyword GLIFTLIM"), reported.rfind("Keyword GLIFTLIM"));
-    BOOST_CHECK(!sd[0].get("GLIFTLIM").has_value());
-    BOOST_CHECK(sd[restart.report_step].get("GLIFTLIM").has_value());
+    BOOST_CHECK(!(*sd)[0].get("GLIFTLIM").has_value());
+    BOOST_CHECK((*sd)[restart.report_step].get("GLIFTLIM").has_value());
 }
 
 BOOST_AUTO_TEST_CASE(WCONPROD_UDA) {

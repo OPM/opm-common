@@ -1077,7 +1077,14 @@ END
                             std::make_shared<Opm::StreamLog>(warnings, Opm::Log::MessageType::Warning));
 
     auto agrpd = Opm::RestartIO::Helpers::AggregateGroupData(ih);
-    agrpd.captureDeclaredGroupData(sched, es.tracer(), rptStep, st, ih);
+    try {
+        agrpd.captureDeclaredGroupData(sched, es.tracer(), rptStep, st, ih);
+    }
+    catch (...) {
+        // Avoid leaving a backend that references 'warnings'.
+        Opm::OpmLog::removeBackend("GLIFTLIM_RESTART");
+        throw;
+    }
 
     Opm::OpmLog::removeBackend("GLIFTLIM_RESTART");
 
