@@ -1221,12 +1221,12 @@ protected:
             phase_state.setEosRegionIndex(fluid_state_scalar.eosRegionIndex());
             phase_state.setPressure(phase_idx, fluid_state_scalar.pressure(phase_idx));
             phase_state.setTemperature(fluid_state_scalar.temperature(0));
+            std::array<PhaseEval, numComponents> composition;
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
-                phase_state.setMoleFraction(
-                    phase_idx,
-                    comp_idx,
-                    PhaseEval(fluid_state_scalar.moleFraction(phase_idx, comp_idx), comp_idx));
+                composition[comp_idx]
+                    = PhaseEval(fluid_state_scalar.moleFraction(phase_idx, comp_idx), comp_idx);
             }
+            phase_state.setMoleFractions(phase_idx, composition);
             fugacities[phase_idx] = phaseFugacities_(phase_state, phase_idx);
         }
 
@@ -1369,10 +1369,11 @@ protected:
             } else {
                 phase_state.setTemperature(fluid_state_scalar.temperature(0));
             }
+            std::array<Scalar, numComponents> composition;
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
-                phase_state.setMoleFraction(
-                    phase_idx, comp_idx, fluid_state_scalar.moleFraction(phase_idx, comp_idx));
+                composition[comp_idx] = fluid_state_scalar.moleFraction(phase_idx, comp_idx);
             }
+            phase_state.setMoleFractions(phase_idx, composition);
             fugacities[phase_idx] = phaseFugacities_(phase_state, phase_idx);
         }
 
@@ -1444,18 +1445,17 @@ protected:
         };
 
         // u is ordered as x, y, then L.
+        std::array<InputEval, numComponents> liquid_composition;
+        std::array<InputEval, numComponents> vapour_composition;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            fluid_state.setMoleFraction(
-                FluidSystem::oilPhaseIdx,
-                compIdx,
-                with_derivatives(fluid_state_scalar.moleFraction(FluidSystem::oilPhaseIdx, compIdx),
-                                 compIdx));
-            fluid_state.setMoleFraction(
-                FluidSystem::gasPhaseIdx,
-                compIdx,
-                with_derivatives(fluid_state_scalar.moleFraction(FluidSystem::gasPhaseIdx, compIdx),
-                                 compIdx + numComponents));
+            liquid_composition[compIdx] = with_derivatives(
+                fluid_state_scalar.moleFraction(FluidSystem::oilPhaseIdx, compIdx), compIdx);
+            vapour_composition[compIdx] = with_derivatives(
+                fluid_state_scalar.moleFraction(FluidSystem::gasPhaseIdx, compIdx),
+                compIdx + numComponents);
         }
+        setPhaseMoleFractions_(fluid_state, FluidSystem::oilPhaseIdx, liquid_composition);
+        setPhaseMoleFractions_(fluid_state, FluidSystem::gasPhaseIdx, vapour_composition);
         fluid_state.setLvalue(with_derivatives(fluid_state_scalar.L(), 2 * numComponents));
     } //end updateDerivativesTwoPhase
 
@@ -1472,12 +1472,32 @@ protected:
         InputEval liquid_fraction = fluid_state_scalar.L();
 
         // A single phase uses the overall composition under both phase labels.
+        std::array<InputEval, numComponents> composition;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            fluid_state.setMoleFraction(FluidSystem::oilPhaseIdx, compIdx, fluid_state.moleFraction(compIdx) );
-            fluid_state.setMoleFraction(FluidSystem::gasPhaseIdx, compIdx, fluid_state.moleFraction(compIdx) );
+            composition[compIdx] = fluid_state.moleFraction(compIdx);
         }
+        setPhaseMoleFractions_(fluid_state, FluidSystem::oilPhaseIdx, composition);
+        setPhaseMoleFractions_(fluid_state, FluidSystem::gasPhaseIdx, composition);
         fluid_state.setLvalue(liquid_fraction);
     } //end updateDerivativesSinglePhase
+
+    /*!
+     * \brief Sets the mole fractions of a phase in \p fluid_state, all at once
+     *        when the fluid state can.
+     */
+    template <class FluidState, class Composition>
+    static void setPhaseMoleFractions_(FluidState& fluid_state,
+                                       const unsigned phase_idx,
+                                       const Composition& composition)
+    {
+        if constexpr (requires { fluid_state.setMoleFractions(phase_idx, composition); }) {
+            fluid_state.setMoleFractions(phase_idx, composition);
+        } else {
+            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+                fluid_state.setMoleFraction(phase_idx, comp_idx, composition[comp_idx]);
+            }
+        }
+    }
 
     /*!
      * \brief Successive substitution for the two-phase compositions.
