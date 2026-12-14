@@ -120,8 +120,11 @@ struct PHFlashDerivatives {
      * \param[in,out] fluidState see the file documentation
      * \param hSpec specified molar mixture enthalpy [J/mol], with derivatives
      * \param cfg the enthalpy model and the temperature interval (as for PHFlash)
+     * \param twoPhaseMethod Two phase method to use
+     * \param ptTolerance pT tolerance
      * \param useSeed use the K values and L of the state as the start of the first isothermal flash
      * \param temperatureGuess if positive, the start of the Newton iteration on T (a previous solution) [K]
+     * \param verbosity Verbosity level
      * \return true on success
      */
     template <class FluidState>
@@ -254,6 +257,13 @@ struct PHFlashDerivatives {
      *        next solution (the update limiter of a Newton method), not the state.
      *
      * \param fluidState the pressure and the overall mole fractions (values are used); the K values and L if useSeed is set
+     * \param h0 Initial entalphy
+     * \param cfg the enthalpy model and the temperature interval (as for PHFlash)
+     * \param twoPhaseMethod Two phase method to use
+     * \param ptTolerance pT tolerance
+     * \param useSeed use the K values and L of the state as the start of the first isothermal flash
+     * \param temperatureGuess Initial temperature guess
+     * \param verbosity Verbosity level
      * \return nothing where solve() would return false
      */
     template <class FluidState>
