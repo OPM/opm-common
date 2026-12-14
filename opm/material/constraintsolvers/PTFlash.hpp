@@ -127,14 +127,6 @@ public:
         const auto [is_single_phase, newton_jacobian]
             = flashScalar_(scalar_state, twoPhaseMethod, flash_tolerance, verbosity);
 
-        // Transfer the converged values before reconstructing their derivatives.
-        for (int compIdx=0; compIdx<numComponents; ++compIdx){
-            const auto liquid_mole_fraction = scalar_state.moleFraction(oilPhaseIdx, compIdx);
-            fluid_state.setMoleFraction(oilPhaseIdx, compIdx, liquid_mole_fraction);
-            const auto vapour_mole_fraction = scalar_state.moleFraction(gasPhaseIdx, compIdx);
-            fluid_state.setMoleFraction(gasPhaseIdx, compIdx, vapour_mole_fraction);
-        }
-
         updateDerivatives_(scalar_state, fluid_state, is_single_phase, newton_jacobian);
 
         return is_single_phase;
