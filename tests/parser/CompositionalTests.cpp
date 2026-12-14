@@ -1777,7 +1777,8 @@ END
 
 // A minimal compositional deck with three components.  The unit system and the PROPS keywords
 // (the PARACHOR example of the manual, the specific heats) are supplied by the caller.
-Deck createPropsKeywordDeck(const std::string& unit_system, const std::string& props_keywords)
+Deck createPropsKeywordDeck(const std::string& unit_system, const std::string& props_keywords,
+                            const std::string& runspec_keywords = "")
 {
     return Parser{}.parseString(R"(
 RUNSPEC
@@ -1796,6 +1797,7 @@ GAS
 COMPS
 3 /
 
+)" + runspec_keywords + R"(
 PROPS
 
 CNAMES
@@ -1992,6 +1994,62 @@ END
         check_vectors_close(comp_config.heatOfVaporizationExponent(0), {0.38, 0.38, 0.38},
                             tolerance);
     }
+}
+
+// The specific-heat keywords that are inconsistent or not used are reported, not refused
+BOOST_AUTO_TEST_CASE(SpecificHeatWarningsTest)
+{
+    const auto reported = [](const std::string& props, const std::string& runspec_keywords) {
+        const Deck deck = createPropsKeywordDeck("METRIC", props, runspec_keywords);
+        const Runspec runspec{deck};
+        const WarningCapture warnings;
+        const CompositionalConfig comp_config{deck, runspec};
+        return warnings.str();
+    };
+    const auto mentions = [](const std::string& text, const std::string& what) {
+        return text.find(what) != std::string::npos;
+    };
+    const std::string a = "SPECHA\n 2.2 1.9 2.1 /\n";
+    const std::string g = "SPECHG\n 1.9 3.1 1.6 /\n";
+    const std::string v = "HEATVAP\n 510.0 350.0 360.0 /\n";
+    const std::string s = "HEATVAPS\n 520.0 360.0 370.0 /\n";
+
+    // without THERMAL or ENTHALPY the keywords are ignored, and the run says so
+    {
+        const auto text = reported(a + g, "");
+        BOOST_CHECK(mentions(text, "will be ignored"));
+        BOOST_CHECK(mentions(text, "SPECHA"));
+        BOOST_CHECK(mentions(text, "SPECHG"));
+        BOOST_CHECK(!mentions(text, "SPECHB"));
+    }
+    // TEMP does not make the run read them either
+    BOOST_CHECK(mentions(reported(a + g, "TEMP\n"), "will be ignored"));
+    // consistent decks of the runs with an energy equation: no warning
+    for (const auto* energy : {"THERMAL\n", "ENTHALPY\n"}) {
+        BOOST_TEST_CONTEXT(energy)
+        {
+            BOOST_CHECK(reported(a + g, energy).empty());
+            BOOST_CHECK(reported(a + v, energy).empty());
+            BOOST_CHECK(reported(g + v, energy).empty());
+            BOOST_CHECK(reported(a + g + s, energy).empty());
+            // SPECHG alone is the ideal-gas heat capacity of the pressure-enthalpy formulation
+            BOOST_CHECK(reported(g, energy).empty());
+            BOOST_CHECK(reported("", energy).empty());
+        }
+    }
+    // inconsistent decks of THERMAL runs
+    BOOST_CHECK(mentions(reported(a + g + v, "THERMAL\n"), "only two of them"));
+    BOOST_CHECK(mentions(reported(v, "THERMAL\n"), "without SPECHA or SPECHG"));
+    BOOST_CHECK(mentions(reported("SPECHB\n 0.1 0.1 0.1 /\n", "THERMAL\n"), "slope needs"));
+    BOOST_CHECK(mentions(reported("SPECHH\n 0.1 0.1 0.1 /\n", "THERMAL\n"), "slope needs"));
+    BOOST_CHECK(reported(a + "SPECHB\n 0.1 0.1 0.1 /\n", "THERMAL\n").empty());
+    BOOST_CHECK(reported(g + "SPECHH\n 0.1 0.1 0.1 /\n", "THERMAL\n").empty());
+    BOOST_CHECK(mentions(reported(a + v + s, "THERMAL\n"), "together with HEATVAP"));
+    BOOST_CHECK(mentions(reported(g + s, "THERMAL\n"), "without both SPECHA and SPECHG"));
+    // the pressure-enthalpy run leaves these to the simulator, which knows which it uses
+    BOOST_CHECK(reported(a + g + v, "ENTHALPY\n").empty());
+    BOOST_CHECK(reported(v, "ENTHALPY\n").empty());
+    BOOST_CHECK(reported(g + s, "ENTHALPY\n").empty());
 }
 
 BOOST_AUTO_TEST_CASE(FactliTest)

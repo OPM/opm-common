@@ -137,6 +137,84 @@ namespace {
         }
     }
 
+    // The keywords that are given where they are not used (no THERMAL or ENTHALPY), and the
+    // combinations of the specific-heat keywords that are not consistent in a THERMAL run.
+    // Warnings only. The pressure-enthalpy formulation (ENTHALPY) takes SPECHG (and SPECHH)
+    // alone as the heat capacity of the ideal gas, and the simulator checks what it needs.
+    void warningForSpecificHeatKeywords(const Opm::PROPSSection& section,
+                                        const bool thermal,
+                                        const bool enthalpy)
+    {
+        using namespace std::string_view_literals;
+        using Opm::ParserKeywords::HEATVAP;
+        using Opm::ParserKeywords::HEATVAPE;
+        using Opm::ParserKeywords::HEATVAPS;
+        using Opm::ParserKeywords::SPECHA;
+        using Opm::ParserKeywords::SPECHB;
+        using Opm::ParserKeywords::SPECHG;
+        using Opm::ParserKeywords::SPECHH;
+
+        const bool specha = section.hasKeyword<SPECHA>();
+        const bool spechg = section.hasKeyword<SPECHG>();
+        const bool heatvap = section.hasKeyword<HEATVAP>();
+        const bool heatvaps = section.hasKeyword<HEATVAPS>();
+
+        const std::array given {
+            std::pair {"SPECHA"sv, specha},
+            std::pair {"SPECHB"sv, section.hasKeyword<SPECHB>()},
+            std::pair {"SPECHG"sv, spechg},
+            std::pair {"SPECHH"sv, section.hasKeyword<SPECHH>()},
+            std::pair {"HEATVAP"sv, heatvap},
+            std::pair {"HEATVAPE"sv, section.hasKeyword<HEATVAPE>()},
+            std::pair {"HEATVAPS"sv, heatvaps},
+        };
+        std::string names;
+        for (const auto& [name, is_given] : given) {
+            if (is_given) {
+                fmt::format_to(std::back_inserter(names), " {}", name);
+            }
+        }
+        if (names.empty()) {
+            return;
+        }
+
+        // the specific heats belong to the runs with an energy equation (THERMAL or ENTHALPY)
+        if (!thermal && !enthalpy) {
+            Opm::OpmLog::warning(fmt::format("Neither THERMAL nor ENTHALPY is specified, the "
+                                             "following keywords for the specific heat of the "
+                                             "components in PROPS section will be ignored:\n{}",
+                                             names));
+            return;
+        }
+
+        if (!thermal) {
+            return;
+        }
+
+        // SPECHA, SPECHG and HEATVAP: two of them determine the third, one of SPECHA and SPECHG
+        // is needed with HEATVAP or with a slope (SPECHB, SPECHH), and HEATVAPS goes with both
+        // SPECHA and SPECHG
+        if (specha && spechg && heatvap) {
+            Opm::OpmLog::warning("SPECHA, SPECHG and HEATVAP are all specified, but only two of "
+                                 "them may be");
+        }
+        if (heatvap && !specha && !spechg) {
+            Opm::OpmLog::warning("HEATVAP is specified without SPECHA or SPECHG, one of them is "
+                                 "needed");
+        }
+        if ((section.hasKeyword<SPECHB>() || section.hasKeyword<SPECHH>()) && !specha && !spechg) {
+            Opm::OpmLog::warning("SPECHB or SPECHH is specified without SPECHA or SPECHG, the "
+                                 "slope needs the constant term");
+        }
+        if (heatvaps && heatvap) {
+            Opm::OpmLog::warning("HEATVAPS is specified together with HEATVAP, but it goes only "
+                                 "with SPECHA and SPECHG");
+        }
+        if (heatvaps && !(specha && spechg)) {
+            Opm::OpmLog::warning("HEATVAPS is specified without both SPECHA and SPECHG");
+        }
+    }
+
     std::string_view reservoirKeywordName(std::string_view surface_keyword_name)
     {
         static const std::unordered_map<std::string_view, std::string_view> mapping {
@@ -677,6 +755,9 @@ CompositionalConfig::CompositionalConfig(const Deck& deck, const Runspec& runspe
     processKeyword<ParserKeywords::HEATVAPS>(props_section, this->reservoir_props,
                                              &EOSProps::heat_of_vaporization_standard,
                                              this->num_comps);
+    warningForSpecificHeatKeywords(props_section,
+                                   deck.hasKeyword<ParserKeywords::THERMAL>(),
+                                   deck.hasKeyword<ParserKeywords::ENTHALPY>());
 
     const std::size_t bic_size = this->num_comps * (this->num_comps - 1) / 2;
     processKeyword<ParserKeywords::BIC>(props_section, this->reservoir_props,
