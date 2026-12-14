@@ -478,17 +478,17 @@ namespace {
         auto entities = std::vector<Opm::EclIO::SummaryNode> {};
 
         for (const auto& regionSet : regionSets) {
-            const auto suffix = (regionSet == "FIPNUM")
-                ? std::string{} : "_" + regionSet.substr(3, 3);
-
             for (const auto& region : regionCache.regionIDs(regionSet)) {
                 for (const auto& vector : vectors) {
                     if (requested.find({ vector.kw, regionSet, region }) != requested.end()) {
                         continue;
                     }
 
+                    // Plain keyword: the evaluator takes the region set from
+                    // fip_region, and a set name such as FIP-A would not form
+                    // a valid region keyword.
                     entities.push_back({
-                        vector.kw + suffix, Cat::Region, vector.type,
+                        vector.kw, Cat::Region, vector.type,
                         "", region, regionSet, {}
                     });
                 }
@@ -7264,8 +7264,18 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
         makeEvaluator(node);
     }
 
+    // Keyed by region set too, since the nodes use the plain keyword.
     for (const auto& node : requiredRegionVectors(regionSets, sumcfg, this->regCache_)) {
-        makeEvaluator(node);
+        auto descriptor = evaluatorFactory.create(node);
+        if (descriptor.evaluator == nullptr) {
+            throw std::logic_error {
+                fmt::format("Evaluation function for:{} not found", node.keyword)
+            };
+        }
+
+        this->extra_parameters
+            .emplace(fmt::format("{}:{}", node.fip_region.value(), node.unique_key()),
+                     std::move(descriptor.evaluator));
     }
 
     if (aqConfig.hasAnalyticalAquifer()) {

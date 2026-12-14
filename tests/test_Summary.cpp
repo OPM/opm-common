@@ -3227,6 +3227,48 @@ BOOST_AUTO_TEST_CASE(region_total_in_udq_counted_once)
     }
 }
 
+BOOST_AUTO_TEST_CASE(region_set_name_with_minus)
+{
+    WorkArea wa { "region_set_name_with_minus" };
+    wa.copyIn("summary_deck.DATA");
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        // FIP-A has the same regions as FIP_A.
+        const auto pos = deck.find("COPY\n");
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.insert(pos, "FIP-A\n  500*1\n  500*2\n/\n\n");
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    }
+
+    setup cfg { "region_set_name_with_minus" };
+
+    auto writer = out::Summary {
+        cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+    };
+
+    auto st = SummaryState {
+        TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+    };
+
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &cfg.wells;
+    values.wbp = &cfg.wbp;
+    values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+    writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+    writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+    const auto expect = st.get_region_var("FIP_A", "ROPT", 1);
+    BOOST_REQUIRE_GT(expect, 0.0);
+    BOOST_CHECK_CLOSE(st.get_region_var("FIP-A", "ROPT", 1), expect, 1.0e-8);
+}
+
 BOOST_AUTO_TEST_CASE(region_production_udef_regset)
 {
     setup cfg("region_vars_udef_regset");
