@@ -54,6 +54,16 @@ namespace {
 
         return ! is_numerical_aquifer_cells;
     }
+
+    // In a dual continuum grid, the fracture layers are numbered after the matrix
+    // layers, but both are at the same place.  So the last matrix layer and the
+    // first fracture layer are not neighbours.
+    bool sameContinuum(const Opm::EclipseGrid& grid, const int k1, const int k2)
+    {
+        const auto numMatrixLayers = static_cast<int>(grid.matrixLayerCount());
+
+        return (k1 < numMatrixLayers) == (k2 < numMatrixLayers);
+    }
 } // Anonymous namespace
 
 namespace Opm::AquiferHelpers {
@@ -76,10 +86,12 @@ namespace Opm::AquiferHelpers {
             return cellInsideReservoirAndActive(grid, i, j + 1, k, actnum, numerical_aquifer_cells);
 
         case FaceDir::ZMinus:
-            return cellInsideReservoirAndActive(grid, i, j, k - 1, actnum, numerical_aquifer_cells);
+            return sameContinuum(grid, k, k - 1)
+                && cellInsideReservoirAndActive(grid, i, j, k - 1, actnum, numerical_aquifer_cells);
 
         case FaceDir::ZPlus:
-            return cellInsideReservoirAndActive(grid, i, j, k + 1, actnum, numerical_aquifer_cells);
+            return sameContinuum(grid, k, k + 1)
+                && cellInsideReservoirAndActive(grid, i, j, k + 1, actnum, numerical_aquifer_cells);
 
         default:
             throw std::runtime_error("Unknown FaceDir enum " + std::to_string(faceDir));
