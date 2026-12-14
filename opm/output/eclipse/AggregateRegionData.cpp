@@ -44,7 +44,7 @@ namespace {
 
     using Columns = Opm::RestartIO::Helpers::AggregateRegionData::Columns;
 
-    // Item 16 of REGDIMS, by number of active phase columns.  One less than
+    // Item 16 of REGDIMS, by number of active phase columns.  Two less than
     // the number of columns in REGRPT.
     int regDimsItem16(const Columns& columns)
     {
@@ -61,7 +61,7 @@ namespace {
 
         const auto item16 = regDimsItem16(columns);
 
-        regDims[0] = item16 + 1;
+        regDims[0] = item16 + 2;
         regDims[1] = static_cast<int>(numRegions);
         regDims[2] = -17;
         regDims[3] = static_cast<int>(numRegionSets);
@@ -129,7 +129,7 @@ Opm::RestartIO::Helpers::AggregateRegionData::phaseColumns(const EclipseState& e
 Opm::RestartIO::Helpers::AggregateRegionData::
 AggregateRegionData(const EclipseState& es, const std::size_t maxRegRptSize)
     : columns_    { phaseColumns(es) }
-    , numColumns_ { static_cast<std::size_t>(regDimsItem16(columns_) + 1) }
+    , numColumns_ { static_cast<std::size_t>(regDimsItem16(columns_) + 2) }
     , regionSets_ { regionSetNames(es) }
 {
     this->numRegions_ = maximumRegionID(es, this->regionSets_);

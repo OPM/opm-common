@@ -100,7 +100,7 @@ namespace {
 
         BOOST_REQUIRE_EQUAL(dims.size(), std::size_t{40});
 
-        BOOST_CHECK_EQUAL(dims[0], expect10To16.back() + 1);
+        BOOST_CHECK_EQUAL(dims[0], expect10To16.back() + 2);
         BOOST_CHECK_EQUAL(dims[1], 3);
         BOOST_CHECK_EQUAL(dims[2], -17);
         BOOST_CHECK_EQUAL(dims[3], 3);
