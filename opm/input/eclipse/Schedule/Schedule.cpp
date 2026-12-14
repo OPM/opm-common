@@ -863,8 +863,18 @@ void Schedule::iterateScheduleSection(std::size_t load_start, std::size_t load_e
                 keyword_index++;
             }
 
-            this->updateICDScalingFactors();
-            check_compsegs_and_comptraj_consistency(welsegs_wells, compsegs_wells, comptraj_wells, this->getWells(report_step));
+            // A report step without keywords (DATES only) starts from a copy
+            // of the previous state and cannot change it, so the derived
+            // updates and checks below, done for the previous state, would
+            // find nothing new.  They are by far the dominant cost of the
+            // re-iteration of the rest of the schedule after every keyword
+            // insertion from a PYACTION.
+            const bool derived_work = (block.size() > 0) || (report_step == load_start);
+
+            if (derived_work) {
+                this->updateICDScalingFactors();
+                check_compsegs_and_comptraj_consistency(welsegs_wells, compsegs_wells, comptraj_wells, this->getWells(report_step));
+            }
 
             if (network_location.has_value()) {
                 const auto& state = this->snapshots[report_step];
@@ -887,10 +897,12 @@ void Schedule::iterateScheduleSection(std::size_t load_start, std::size_t load_e
                                                      parseContext, errors);
             }
 
-            this->orderConnections(connection_order_wells);
-            this->reportMswInconsistencies(msw_tracker, report_step, parseContext, errors);
-            this->applyGlobalWPIMULT(wpimult_global_factor);
-            this->end_report(report_step);
+            if (derived_work) {
+                this->orderConnections(connection_order_wells);
+                this->reportMswInconsistencies(msw_tracker, report_step, parseContext, errors);
+                this->applyGlobalWPIMULT(wpimult_global_factor);
+                this->end_report(report_step);
+            }
 
             if (this->must_write_rst_file(report_step)) {
                 this->restart_output.addRestartOutput(report_step);
