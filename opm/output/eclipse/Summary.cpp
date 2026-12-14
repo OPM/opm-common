@@ -71,6 +71,7 @@
 #include <opm/output/data/RegionVariableView.hpp>
 #include <opm/output/data/Wells.hpp>
 
+#include <opm/output/eclipse/AggregateRegionData.hpp>
 #include <opm/output/eclipse/Inplace.hpp>
 #include <opm/output/eclipse/RegionCache.hpp>
 #include <opm/output/eclipse/RegionVariableCollection.hpp>
@@ -452,13 +453,14 @@ namespace {
     // a second evaluation would count the cumulative quantities twice.
     std::vector<Opm::EclIO::SummaryNode>
     requiredRegionVectors(const std::set<std::string>&   regionSets,
+                          const bool                     dissolvedGas,
                           const ::Opm::SummaryConfig&    sumcfg,
                           const ::Opm::out::RegionCache& regionCache)
     {
         using Cat  = Opm::EclIO::SummaryNode::Category;
         using Type = Opm::EclIO::SummaryNode::Type;
 
-        const auto vectors = std::vector<ParamCTorArgs> {
+        auto vectors = std::vector<ParamCTorArgs> {
             { "ROPR", Type::Rate }, { "ROPT", Type::Total },
             { "RGPR", Type::Rate }, { "RGPT", Type::Total },
             { "RWPR", Type::Rate }, { "RWPT", Type::Total },
@@ -466,6 +468,11 @@ namespace {
             { "RWIR", Type::Rate }, { "RWIT", Type::Total },
             { "ROIR", Type::Rate }, { "ROIT", Type::Total },
         };
+
+        if (dissolvedGas) {
+            vectors.push_back({ "RGPRS", Type::Rate });
+            vectors.push_back({ "RGPTS", Type::Total });
+        }
 
         auto requested = std::set<std::tuple<std::string, std::string, int>>{};
         for (const auto& node : sumcfg) {
@@ -4035,12 +4042,14 @@ static const auto funs = std::unordered_map<std::string, ofun> {
     { "RWIR"  , region_rate< rt::wat, injector > },
     { "ROPR"  , region_rate< rt::oil, producer > },
     { "RGPR"  , region_rate< rt::gas, producer > },
+    { "RGPRS" , region_rate< rt::dissolved_gas, producer > },
     { "RWPR"  , region_rate< rt::wat, producer > },
     { "ROIT"  , mul( region_rate< rt::oil, injector >, duration ) },
     { "RGIT"  , mul( region_rate< rt::gas, injector >, duration ) },
     { "RWIT"  , mul( region_rate< rt::wat, injector >, duration ) },
     { "ROPT"  , mul( region_rate< rt::oil, producer >, duration ) },
     { "RGPT"  , mul( region_rate< rt::gas, producer >, duration ) },
+    { "RGPTS" , mul( region_rate< rt::dissolved_gas, producer >, duration ) },
     { "RWPT"  , mul( region_rate< rt::wat, producer >, duration ) },
     { "RHPV"  , rhpv },
     { "ROE"   , region_efficiency<Opm::Inplace::Phase::OIL> },
@@ -4638,7 +4647,7 @@ find_wells(const Opm::Schedule&           schedule,
 bool need_wells(const Opm::EclIO::SummaryNode& node)
 {
     static const std::regex region_keyword_regex {
-        "R[OGW][IP][RT](_[A-Z0-9_]{1,3})?"
+        "(R[OGW][IP][RT]|RGP[RT]S)(_{0,2}[A-Z0-9_]{1,3})?"
     };
     static const std::regex group_guiderate_regex { "G[OGWV][IP]GR" };
 
@@ -6598,6 +6607,7 @@ private:
                                             const TracerConfig&  trConfig,
                                             const Schedule&      sched,
                                             const std::set<std::string>& regionSets,
+                                            const bool           dissolvedGas,
                                             Evaluator::Factory&  evaluatorFactory);
 
     void configureUDQ(const EclipseState& es,
@@ -6672,7 +6682,10 @@ SummaryImplementation(SummaryConfig&      sumcfg,
     this->configureUDQ(es, sched, evaluatorFactory, sumcfg);
 
     this->configureRequiredRestartParameters(sumcfg, es.aquifer(), es.tracer(),
-                                             sched, regionSets, evaluatorFactory);
+                                             sched, regionSets,
+                                             RestartIO::Helpers::AggregateRegionData::
+                                             phaseColumns(es).dissolvedGas >= 0,
+                                             evaluatorFactory);
 
     if (const auto esmryFileName = EclIO::OutputStream::outputFilePath(this->rset_, "ESMRY");
         std::filesystem::exists(esmryFileName))
@@ -7235,6 +7248,7 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
                                    const TracerConfig&  trConfig,
                                    const Schedule&      sched,
                                    const std::set<std::string>& regionSets,
+                                   const bool           dissolvedGas,
                                    Evaluator::Factory&  evaluatorFactory)
 {
     auto makeEvaluator = [&sumcfg, &evaluatorFactory, this]
@@ -7268,7 +7282,7 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
     }
 
     // Keyed by region set too, since the nodes use the plain keyword.
-    for (const auto& node : requiredRegionVectors(regionSets, sumcfg, this->regCache_)) {
+    for (const auto& node : requiredRegionVectors(regionSets, dissolvedGas, sumcfg, this->regCache_)) {
         auto descriptor = evaluatorFactory.create(node);
         if (descriptor.evaluator == nullptr) {
             throw std::logic_error {

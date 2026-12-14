@@ -222,12 +222,14 @@ captureWellFlows(const std::size_t regionSet, const SummaryState& sumState)
         Vector { "ROIT", Table::InjectionTotal , this->columns_.oil   },
         Vector { "RWPT", Table::ProductionTotal, this->columns_.water },
         Vector { "RGPT", Table::ProductionTotal, this->columns_.gas   },
+        Vector { "RGPTS", Table::ProductionTotal, this->columns_.dissolvedGas },
         Vector { "ROPT", Table::ProductionTotal, this->columns_.oil   },
         Vector { "RWIR", Table::InjectionRate  , this->columns_.water },
         Vector { "RGIR", Table::InjectionRate  , this->columns_.gas   },
         Vector { "ROIR", Table::InjectionRate  , this->columns_.oil   },
         Vector { "RWPR", Table::ProductionRate , this->columns_.water },
         Vector { "RGPR", Table::ProductionRate , this->columns_.gas   },
+        Vector { "RGPRS", Table::ProductionRate, this->columns_.dissolvedGas },
         Vector { "ROPR", Table::ProductionRate , this->columns_.oil   },
     };
 

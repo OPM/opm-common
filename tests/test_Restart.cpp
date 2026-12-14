@@ -1253,6 +1253,7 @@ BOOST_AUTO_TEST_CASE(Restore_Region_Totals)
     sumState.update_region_var("FIPNUM", "ROPT", 1, 123.4);
     sumState.update_region_var("FIPNUM", "RGIT", 1, 567.8);
     sumState.update_region_var("FIPNUM", "ROIT", 1, 12.3);
+    sumState.update_region_var("FIPNUM", "RGPTS", 1, 45.6);
     sumState.update_region_var("FIPNUM", "ROPR", 1, 9.0);
 
     UDQState udq_state(98);
@@ -1287,6 +1288,7 @@ BOOST_AUTO_TEST_CASE(Restore_Region_Totals)
     BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "ROPT", 1), 123.4, 1.0e-10);
     BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "RGIT", 1), 567.8, 1.0e-10);
     BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "ROIT", 1), 12.3, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "RGPTS", 1), 45.6, 1.0e-10);
     BOOST_CHECK(rstSumState.region_ids("FIPNUM", "ROPR").empty());
     BOOST_CHECK(rstSumState.region_ids("FIPNUM", "RWPT").empty());
 

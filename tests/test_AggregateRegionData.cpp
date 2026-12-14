@@ -201,6 +201,8 @@ BOOST_AUTO_TEST_CASE(Well_Flows)
     st.update_region_var("FIPNUM", "ROPT", 3, 5.0);
     st.update_region_var("FIPNUM", "RWIT", 2, 7.0);
     st.update_region_var("FIPNUM", "RGPR", 2, 3.0);
+    st.update_region_var("FIPNUM", "RGPTS", 1, 6.0);
+    st.update_region_var("FIPNUM", "RGPRS", 2, 2.0);
     st.update_region_var("FIPNUM", "RGIR", 1, 4.0);
     st.update_region_var("FIPNUM", "ROIT", 2, 8.0);
     st.update_region_var("FIPNUM", "ROIR", 3, 1.5);
@@ -221,8 +223,12 @@ BOOST_AUTO_TEST_CASE(Well_Flows)
     BOOST_CHECK_CLOSE(x[data.index(0, Table::InjectionTotal , 2, 4)],  8.0, 1.0e-10);
     BOOST_CHECK_CLOSE(x[data.index(0, Table::InjectionRate  , 3, 4)],  1.5, 1.0e-10);
 
-    // Eight region values, and seven field values.
-    BOOST_CHECK_EQUAL(std::ranges::count_if(x, [](const double v) { return v != 0.0; }), 15);
+    // Dissolved gas.
+    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionTotal, 1, 3)],  6.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionRate , 2, 3)],  2.0, 1.0e-10);
+
+    // Ten region values, and nine field values.
+    BOOST_CHECK_EQUAL(std::ranges::count_if(x, [](const double v) { return v != 0.0; }), 19);
 }
 
 BOOST_AUTO_TEST_CASE(In_Place)

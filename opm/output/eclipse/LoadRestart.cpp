@@ -1741,6 +1741,7 @@ namespace {
             std::tuple { "ROIT", RegionData::InjectionTotal , columns.oil   },
             std::tuple { "RWPT", RegionData::ProductionTotal, columns.water },
             std::tuple { "RGPT", RegionData::ProductionTotal, columns.gas   },
+            std::tuple { "RGPTS", RegionData::ProductionTotal, columns.dissolvedGas },
             std::tuple { "ROPT", RegionData::ProductionTotal, columns.oil   },
         };
 

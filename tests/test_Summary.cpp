@@ -3228,6 +3228,81 @@ BOOST_AUTO_TEST_CASE(region_total_in_udq_counted_once)
     }
 }
 
+BOOST_AUTO_TEST_CASE(region_solution_gas_with_disgas)
+{
+    auto rgprs = [](const std::string& name, const std::string& regionSet = "FIPNUM")
+    {
+        setup cfg { name };
+
+        auto writer = out::Summary {
+            cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+        };
+
+        auto st = SummaryState {
+            TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+        };
+
+        auto values = out::Summary::DynamicSimulatorState{};
+        values.well_solution = &cfg.wells;
+        values.wbp = &cfg.wbp;
+        values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+        writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+        writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+        return st.region_ids(regionSet, "RGPRS").empty()
+            ? std::optional<double>{}
+            : std::optional<double>{st.get_region_var(regionSet, "RGPRS", 1)};
+    };
+
+    auto insertBefore = [](const std::string& anchor, const std::string& text)
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        const auto pos = deck.find(anchor);
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.insert(pos, text);
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    };
+
+    // Not evaluated without dissolved gas.
+    BOOST_CHECK(! rgprs("region_solution_gas_no_disgas").has_value());
+
+    WorkArea wa { "region_solution_gas_with_disgas" };
+    wa.copyIn("summary_deck.DATA");
+    insertBefore("WATER\n", "DISGAS\n");
+
+    // Producing connections W_1:1,1,1 and W_2:2,1,1 in region 1.
+    {
+        const auto value = rgprs("region_solution_gas_with_disgas");
+        BOOST_REQUIRE(value.has_value());
+        BOOST_CHECK_CLOSE(*value, 100.4 + 200.4, 1.0e-5);
+    }
+
+    // W_1's efficiency factor applies as in RGPR.
+    insertBefore("COMPLUMP\n", "WEFAC\n  'W_1' 0.5 /\n/\n\n");
+    {
+        const auto value = rgprs("region_solution_gas_with_disgas");
+        BOOST_REQUIRE(value.has_value());
+        BOOST_CHECK_CLOSE(*value, 0.5*100.4 + 200.4, 1.0e-5);
+    }
+
+    // Also when SUMMARY names the vector of a region set with a three
+    // character name, which has no '_' before the name.  FIPABC is a copy
+    // of FIPNUM.
+    insertBefore("ROPT\n", "RGPRSABC\n  1 /\n");
+    {
+        const auto value = rgprs("region_solution_gas_with_disgas", "FIPABC");
+        BOOST_REQUIRE(value.has_value());
+        BOOST_CHECK_CLOSE(*value, 0.5*100.4 + 200.4, 1.0e-5);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(region_set_name_with_minus)
 {
     WorkArea wa { "region_set_name_with_minus" };
