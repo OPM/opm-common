@@ -170,7 +170,12 @@ Opm::RestartIO::Helpers::AggregateRegionData::regionSetNames(const EclipseState&
 
     // FIPNUM always exists, even if not mentioned in the input.
     std::erase(names, "FIPNUM");
+
+    // Names are cut to six characters, so FIPUNIT and FIPUNIX are both
+    // FIPUNI.
     std::ranges::sort(names);
+    names.erase(std::ranges::unique(names).begin(), names.end());
+
     names.insert(names.begin(), "FIPNUM");
 
     return names;

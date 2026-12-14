@@ -47,7 +47,8 @@ namespace {
     // Three cells.  Region sets FIPNUM (regions 1, 2, 3) and FIPCOL (regions
     // 1, 1, 2).  Three declared region sets unless otherwise specified.
     Opm::EclipseState makeState(const std::string& phases,
-                                const std::string& regdims = "3 3")
+                                const std::string& regdims = "3 3",
+                                const std::string& regions = "")
     {
         return Opm::EclipseState { Opm::Parser{}.parseString(R"(RUNSPEC
 DIMENS
@@ -79,7 +80,7 @@ FIPNUM
   1 2 3 /
 FIPCOL
   1 1 2 /
-)") };
+)" + regions) };
     }
 
     Opm::SummaryState makeSummaryState()
@@ -160,6 +161,21 @@ BOOST_AUTO_TEST_CASE(Region_Set_Names)
     BOOST_CHECK_EQUAL(names[0].c_str(), "FIPNUM  ");
     BOOST_CHECK_EQUAL(names[1].c_str(), "FIPCOL  ");
     BOOST_CHECK_EQUAL(names[2].c_str(), "        ");
+}
+
+BOOST_AUTO_TEST_CASE(Region_Set_Names_Same_Prefix)
+{
+    const auto es = makeState("OIL\nWATER", "3 4", R"(FIPUNIT
+  1 1 2 /
+FIPUNIX
+  1 2 2 /
+)");
+
+    const auto names = AggregateRegionData::regionSetNames(es);
+    BOOST_REQUIRE_EQUAL(names.size(), std::size_t{3});
+    BOOST_CHECK_EQUAL(names[0], "FIPNUM");
+    BOOST_CHECK_EQUAL(names[1], "FIPCOL");
+    BOOST_CHECK_EQUAL(names[2], "FIPUNI");
 }
 
 BOOST_AUTO_TEST_CASE(More_Regions_Than_Declared)
