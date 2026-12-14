@@ -134,6 +134,23 @@ public:
     }
 
     /*!
+     * \brief Set the mole fractions of all components in a phase []
+     *        and update the average molar mass [kg/mol] once
+     */
+    template <class Container>
+    void setMoleFractions(unsigned phaseIdx, const Container& values)
+    {
+        sumMoleFractions_[phaseIdx] = 0.0;
+        averageMolarMass_[phaseIdx] = 0.0;
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            Valgrind::CheckDefined(values[compIdx]);
+            moleFraction_[phaseIdx][compIdx] = values[compIdx];
+            sumMoleFractions_[phaseIdx] += moleFraction_[phaseIdx][compIdx];
+            averageMolarMass_[phaseIdx] += moleFraction_[phaseIdx][compIdx]*FluidSystem::molarMass(compIdx);
+        }
+    }
+
+    /*!
      * \brief Set the total mole fraction of a component
      */
     void setMoleFraction(unsigned compIdx, const ValueType& value)
