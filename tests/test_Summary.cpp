@@ -70,6 +70,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -3159,6 +3161,70 @@ BOOST_AUTO_TEST_CASE(region_production)
                       ecl_sum_get_general_var( resp , 2 , "CGPT:W_1:1,1,1") +
                       ecl_sum_get_general_var( resp , 2 , "CGPT:W_2:2,1,1") +
                       ecl_sum_get_general_var( resp , 2 , "CGPT:W_3:3,1,1"), 1e-5);
+}
+
+BOOST_AUTO_TEST_CASE(region_total_in_udq_counted_once)
+{
+    auto ropt = [](setup& cfg)
+    {
+        auto writer = out::Summary {
+            cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+        };
+
+        auto st = SummaryState {
+            TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+        };
+
+        auto values = out::Summary::DynamicSimulatorState{};
+        values.well_solution = &cfg.wells;
+        values.wbp = &cfg.wbp;
+        values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+        writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+        writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+        return st.get_region_var("FIPNUM", "ROPT", 1);
+    };
+
+    // In its own scope: setup's work area changes the working directory.
+    auto expect = 0.0;
+    {
+        setup inSummary { "region_total_in_summary" };
+        expect = ropt(inSummary);
+    }
+    BOOST_REQUIRE_GT(expect, 0.0);
+
+    WorkArea wa { "region_total_in_udq" };
+    wa.copyIn("summary_deck.DATA");
+
+    const auto replace = [](const std::string& from, const std::string& to)
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        const auto pos = deck.find(from);
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.replace(pos, from.size(), to);
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    };
+
+    // ROPT in SUMMARY, and as ROPT_NUM in a UDQ.
+    replace("UDQ\n", "UDQ\n  DEFINE FUROPT ROPT_NUM 1 /\n");
+    {
+        setup inBoth { "region_total_in_udq" };
+        BOOST_CHECK_CLOSE(ropt(inBoth), expect, 1.0e-8);
+    }
+
+    // ROPT not in SUMMARY, but used as ROPT_NUM in a UDQ.
+    replace("\nROPT\n/\n", "\n");
+    {
+        setup inUdq { "region_total_in_udq" };
+        BOOST_CHECK_CLOSE(ropt(inUdq), expect, 1.0e-8);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(region_production_udef_regset)

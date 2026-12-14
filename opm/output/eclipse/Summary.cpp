@@ -6663,10 +6663,13 @@ SummaryImplementation(SummaryConfig&      sumcfg,
 
     this->regCache_.buildCache(regionSets, es.globalFieldProps(), grid, sched);
 
+    // Before the restart vectors: configureUDQ() adds the UDQ and ACTIONX
+    // vectors to sumcfg, which the restart vectors skip.  A region total
+    // evaluated twice, e.g. as ROPT and ROPT_NUM, would be counted twice.
+    this->configureUDQ(es, sched, evaluatorFactory, sumcfg);
+
     this->configureRequiredRestartParameters(sumcfg, es.aquifer(), es.tracer(),
                                              sched, regionSets, evaluatorFactory);
-
-    this->configureUDQ(es, sched, evaluatorFactory, sumcfg);
 
     if (const auto esmryFileName = EclIO::OutputStream::outputFilePath(this->rset_, "ESMRY");
         std::filesystem::exists(esmryFileName))
@@ -7158,6 +7161,17 @@ configureUDQ(const EclipseState& es,
         return std::ranges::find(this->valueKeys_, key) != this->valueKeys_.end();
     };
 
+    // Region vectors that name the same quantity, such as ROPT and ROPT_NUM,
+    // update the same value in the summary state.  Evaluate it once.
+    using RegionVector = std::tuple<std::string, std::string, int>;
+    auto regionVectors = std::set<RegionVector>{};
+    for (const auto& node : summary_config) {
+        if (node.category() == SummaryConfigNode::Category::Region) {
+            regionVectors.emplace(EclIO::SummaryNode::normalise_region_keyword(node.keyword()),
+                                  node.fip_region(), node.number());
+        }
+    }
+
     for (const auto& node : requisite_udq_and_action_summary_nodes(es, sched, summary_config)) {
         // Time related vectors are special cased in the valueKeys_ vector
         // and must be checked explicitly.
@@ -7183,6 +7197,13 @@ configureUDQ(const EclipseState& es,
         {
             this->extra_parameters.emplace(pos->first, std::move(pos->second));
             this->restart_only_parameters_.erase(pos);
+            continue;
+        }
+
+        if ((node.category == EclIO::SummaryNode::Category::Region) &&
+            ! regionVectors.emplace(EclIO::SummaryNode::normalise_region_keyword(node.keyword),
+                                    node.fip_region.value_or("FIPNUM"), node.number).second)
+        {
             continue;
         }
 
