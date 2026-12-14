@@ -79,12 +79,20 @@ public:
         int numActive{0};
     };
 
+    /// Default limit on the number of REGRPT values.  The size grows with
+    /// the square of the number of regions.
+    static constexpr std::size_t defaultMaxRegRptSize = 10'000'000;
+
     /// Constructor.
     ///
     /// Sizes the arrays and forms REGDIMS and FIPFAMNA.
     ///
     /// \param[in] es Run's static description.
-    explicit AggregateRegionData(const EclipseState& es);
+    ///
+    /// \param[in] maxRegRptSize Largest number of REGRPT values.  Above it,
+    /// REGRPT is left empty and is not filled.
+    explicit AggregateRegionData(const EclipseState& es,
+                                 std::size_t maxRegRptSize = defaultMaxRegRptSize);
 
     /// Fill REGRPT.
     ///
@@ -132,6 +140,12 @@ public:
 
     const std::vector<double>& getRegRpt() const { return this->regRpt_; }
 
+    /// Number of REGRPT values the run needs, whether allocated or not.
+    std::size_t requiredRegRptSize() const { return this->requiredRegRptSize_; }
+
+    /// Whether REGRPT exceeds the size limit and is left empty.
+    bool regRptTooLarge() const { return this->regRpt_.size() != this->requiredRegRptSize_; }
+
 private:
     Columns columns_{};
     std::size_t numColumns_{};
@@ -144,6 +158,7 @@ private:
     std::vector<int> regDims_{};
     std::vector<EclIO::PaddedOutputString<8>> fipFamNa_{};
     std::vector<double> regRpt_{};
+    std::size_t requiredRegRptSize_{};
 
     std::size_t numTables() const { return this->numRegions_ + 18; }
 

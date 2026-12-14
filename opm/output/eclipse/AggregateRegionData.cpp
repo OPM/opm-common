@@ -127,21 +127,12 @@ Opm::RestartIO::Helpers::AggregateRegionData::phaseColumns(const EclipseState& e
 }
 
 Opm::RestartIO::Helpers::AggregateRegionData::
-AggregateRegionData(const EclipseState& es)
+AggregateRegionData(const EclipseState& es, const std::size_t maxRegRptSize)
     : columns_    { phaseColumns(es) }
     , numColumns_ { static_cast<std::size_t>(regDimsItem16(columns_) + 1) }
     , regionSets_ { regionSetNames(es) }
 {
     this->numRegions_ = maximumRegionID(es, this->regionSets_);
-
-    for (const auto& regionSet : this->regionSets_) {
-        auto ids = es.globalFieldProps().get_int(regionSet);
-        std::erase_if(ids, [](const int id) { return id < 1; });
-        std::ranges::sort(ids);
-        ids.erase(std::ranges::unique(ids).begin(), ids.end());
-
-        this->regionIDs_.push_back(std::move(ids));
-    }
 
     const auto numRegionSets = std::max(es.runspec().regdims().getNMFIPR(),
                                         this->regionSets_.size());
@@ -151,7 +142,28 @@ AggregateRegionData(const EclipseState& es)
     this->fipFamNa_.resize(numRegionSets);
     std::ranges::copy(this->regionSets_, this->fipFamNa_.begin());
 
-    this->regRpt_.assign(this->index(numRegionSets, 0, 0, 0), 0.0);
+    this->requiredRegRptSize_ = this->index(numRegionSets, 0, 0, 0);
+    if (this->requiredRegRptSize_ > maxRegRptSize) {
+        return;
+    }
+
+    this->regRpt_.assign(this->requiredRegRptSize_, 0.0);
+
+    for (const auto& regionSet : this->regionSets_) {
+        auto present = std::vector<bool>(this->numRegions_ + 1, false);
+        for (const auto id : es.globalFieldProps().get_int(regionSet)) {
+            if (id > 0) {
+                present[id] = true;
+            }
+        }
+
+        auto& ids = this->regionIDs_.emplace_back();
+        for (auto id = std::size_t{1}; id < present.size(); ++id) {
+            if (present[id]) {
+                ids.push_back(static_cast<int>(id));
+            }
+        }
+    }
 }
 
 void Opm::RestartIO::Helpers::AggregateRegionData::
@@ -160,6 +172,10 @@ captureDynamicRegionData(const SummaryState& sumState,
                          const Inplace&      inplace,
                          const UnitSystem&   usys)
 {
+    if (this->regRptTooLarge()) {
+        return;
+    }
+
     std::ranges::fill(this->regRpt_, 0.0);
 
     for (auto regionSet = 0*this->regionSets_.size();

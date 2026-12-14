@@ -308,4 +308,22 @@ BOOST_AUTO_TEST_CASE(Net_Outflow_Own_Regions)
     BOOST_CHECK_CLOSE(x[data.index(1, Table::NetOutflowTotal, 2, 2)],  4.0, 1.0e-10);
 }
 
+BOOST_AUTO_TEST_CASE(Size_Limit)
+{
+    const auto es = makeState("OIL\nWATER");
+    const auto size = AggregateRegionData { es }.getRegRpt().size();
+
+    auto data = AggregateRegionData { es, size - 1 };
+    BOOST_CHECK(data.regRptTooLarge());
+    BOOST_CHECK(data.getRegRpt().empty());
+    BOOST_CHECK_EQUAL(data.requiredRegRptSize(), size);
+
+    auto st = makeSummaryState();
+    st.update_region_var("FIPNUM", "ROPT", 1, 10.0);
+    data.captureDynamicRegionData(st, {}, {}, Opm::UnitSystem::newMETRIC());
+    BOOST_CHECK(data.getRegRpt().empty());
+
+    BOOST_CHECK(! AggregateRegionData(es, size).regRptTooLarge());
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Dynamic_Values

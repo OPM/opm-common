@@ -868,19 +868,26 @@ namespace {
         }
     }
 
-    void writeRegionData(const RestartValue&           value,
+    bool writeRegionData(const RestartValue&           value,
                          const EclipseState&           es,
                          const Schedule&               schedule,
                          const SummaryState&           sum_state,
                          EclIO::OutputStream::Restart& rstFile)
     {
+        // EclipseIO warns once per run when REGRPT is too large.
         auto regionData = Helpers::AggregateRegionData { es };
+        if (regionData.regRptTooLarge()) {
+            return false;
+        }
+
         regionData.captureDynamicRegionData(sum_state, value.initial_inplace,
                                             value.inplace, schedule.getUnits());
 
         rstFile.write("REGDIMS" , regionData.getRegDims());
         rstFile.write("FIPFAMNA", regionData.getFipFamNa());
         rstFile.write("REGRPT"  , regionData.getRegRpt());
+
+        return true;
     }
 
     template <typename WriteDorF, typename WriteInt, typename WriteDouble>
@@ -952,11 +959,9 @@ namespace {
         writeRegularSolutionVectors(value, writeDorF, writeInt);
 
         // Like the other data needed for a full restart, region data is only
-        // output when NORST=0.
-        const auto hasRegionData = !is_lgr_grid && (norst_value == 0);
-        if (hasRegionData) {
+        // output when NORST=0, and only if REGRPT is within its size limit.
+        const auto hasRegionData = !is_lgr_grid && (norst_value == 0) &&
             writeRegionData(value, es, schedule, sum_state, rstFile);
-        }
 
         writeFluidInPlace(value, es, write_double_arg,
                           /* writeRegionSetNames = */ !hasRegionData, rstFile);

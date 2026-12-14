@@ -43,6 +43,7 @@
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
 
 #include <opm/output/eclipse/AggregateAquiferData.hpp>
+#include <opm/output/eclipse/AggregateRegionData.hpp>
 #include <opm/output/eclipse/RestartIO.hpp>
 #include <opm/output/eclipse/RestartValue.hpp>
 #include <opm/output/eclipse/Summary.hpp>
@@ -72,6 +73,8 @@
 #include <stdexcept>
 #include <utility>    // move
 #include <vector>
+
+#include <fmt/format.h>
 
 namespace {
 
@@ -724,6 +727,17 @@ Opm::EclipseIO::Impl::Impl(const EclipseState&  eclipseState,
         this->aquiferData_
             .emplace(RestartIO::inferAquiferDimensions(this->es_),
                      aqConfig, this->grid_);
+    }
+
+    // A limit of zero computes the size without allocating REGRPT.
+    using RegionData = RestartIO::Helpers::AggregateRegionData;
+    if (const auto size = RegionData { eclipseState, 0 }.requiredRegRptSize();
+        this->output_enabled_ && (size > RegionData::defaultMaxRegRptSize))
+    {
+        OpmLog::warning(fmt::format("Region data (REGRPT) not written to restart files: "
+                                    "{} values exceed the limit of {}. "
+                                    "Region totals are not restored on restart.",
+                                    size, RegionData::defaultMaxRegRptSize));
     }
 }
 
