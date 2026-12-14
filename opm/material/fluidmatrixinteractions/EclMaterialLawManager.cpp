@@ -74,7 +74,12 @@ initFromState(const EclipseState& eclState)
 
         const auto& ppcwmaxTables = tables.getPpcwmax();
         this->enablePpcwmax_ = !ppcwmaxTables.empty();
-        this->ppcwmaxModifySwlKeepsSwatinit_ = runspec.compositionalMode();
+        // With PPCWMAX item 2 = YES, compositional runs keep the SWATINIT
+        // water and lower the maximum capillary pressure, while black-oil runs
+        // keep the maximum and recalculate the water.  The compositional
+        // behaviour is kept for now and may be removed later, so that both run
+        // types behave the same.
+        this->ppcwmaxModifySwlKeepsSwatinit_ = runspec.compositional();
 
         if (this->enablePpcwmax_) {
             maxAllowPc_.clear();

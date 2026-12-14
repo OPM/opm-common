@@ -1411,10 +1411,11 @@ namespace {
 // cells 5-6.  Cell 7 uses item 2 = NO and cell 8 stays below the limit.
 // Cell 9 exceeds it with SWATINIT 0.92, which leaves less gas than SGCR.
 // The directional variant selects the cell's own tables in KRNUMX/Y/Z, and
-// the compositional one adds a single component.
+// the compositional one adds a single component, optionally with CO2STORE.
 std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
                                          const bool directional = false,
-                                         const bool compositional = false)
+                                         const bool compositional = false,
+                                         const bool co2store = false)
 {
     const std::string swfn =
         "0.01  0.00  4.00\n"
@@ -1456,6 +1457,7 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
     }
     + (directional ? "SATOPTS\n   DIRECT /\n" : "")
     + (compositional ? "COMPS\n   1 /\n" : "")
+    + (co2store ? "CO2STORE\n" : "")
     + "GRID\n"
       "DX\n"
       "   9*100 /\n"
@@ -1617,10 +1619,11 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxKeepsSwatinitInCompositionalRuns, S
     const Scalar bar = 1.0e5;
     const Scalar tol = 1.0e-3; // percent
 
-    // Black-oil runs recalculate the water instead.
-    {
-        const Opm::EclipseState blackOil(
-            Opm::Parser{}.parseString(swatinitPpcwmaxEndPointsDeck("")));
+    // Black-oil runs recalculate the water instead, and so do CO2STORE runs,
+    // which give COMPS too.
+    for (const auto& deck : {swatinitPpcwmaxEndPointsDeck(""),
+                             swatinitPpcwmaxEndPointsDeck("", false, true, true)}) {
+        const Opm::EclipseState blackOil(Opm::Parser{}.parseString(deck));
         typename F::MaterialLawManager manager;
         manager.initFromState(blackOil);
         BOOST_CHECK(!manager.ppcwmaxModifySwlKeepsSwatinit());

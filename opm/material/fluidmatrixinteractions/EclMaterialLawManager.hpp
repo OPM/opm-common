@@ -238,7 +238,8 @@ public:
     { return swatinitScaleUpAtConnate_; }
 
     /// Whether cells where PPCWMAX item 2 = YES applies keep their SWATINIT
-    /// water, as in compositional runs (COMPS).  If so, the maximum
+    /// water, as in compositional runs (COMPS without CO2STORE or
+    /// H2STORE).  If so, the maximum
     /// capillary pressure of such a cell is lowered to \p pcow of
     /// applySwatinit() where that is below the maximum, and the initial
     /// water saturation needs no recalculation.  Otherwise the maximum is
