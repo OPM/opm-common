@@ -285,4 +285,27 @@ BOOST_AUTO_TEST_CASE(Inter_Region_Flows)
     BOOST_CHECK_EQUAL(x[data.index(0, Table::NetOutflowTotal, 3, 2)],  0.0);
 }
 
+BOOST_AUTO_TEST_CASE(Net_Outflow_Own_Regions)
+{
+    // Five regions declared, three in FIPNUM, two in FIPCOL.
+    auto data = AggregateRegionData { makeState("OIL\nWATER", "5 3") };
+
+    auto st = makeSummaryState();
+    st.update_region_var("FIPNUM", "ROFT", Opm::EclIO::combineSummaryNumbers(1, 2), 5.0);
+    st.update_region_var("FIPNUM", "ROFT", Opm::EclIO::combineSummaryNumbers(1, 3), 1.0);
+    st.update_region_var("FIPNUM", "ROFT", Opm::EclIO::combineSummaryNumbers(2, 3), 0.0);
+    st.update_region_var("FIPCOL", "ROFT", Opm::EclIO::combineSummaryNumbers(2, 1), 4.0);
+
+    data.captureDynamicRegionData(st, {}, {}, Opm::UnitSystem::newMETRIC());
+
+    const auto& x = data.getRegRpt();
+
+    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 1, 2)],  6.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 2, 2)], -5.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 3, 2)], -1.0, 1.0e-10);
+
+    BOOST_CHECK_CLOSE(x[data.index(1, Table::NetOutflowTotal, 1, 2)], -4.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(x[data.index(1, Table::NetOutflowTotal, 2, 2)],  4.0, 1.0e-10);
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Dynamic_Values

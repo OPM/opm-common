@@ -138,6 +138,9 @@ private:
     std::size_t numRegions_{};
     std::vector<std::string> regionSets_{};
 
+    /// Region IDs that occur in each region set, sorted.
+    std::vector<std::vector<int>> regionIDs_{};
+
     std::vector<int> regDims_{};
     std::vector<EclIO::PaddedOutputString<8>> fipFamNa_{};
     std::vector<double> regRpt_{};

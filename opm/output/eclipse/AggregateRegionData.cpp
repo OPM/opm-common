@@ -134,6 +134,15 @@ AggregateRegionData(const EclipseState& es)
 {
     this->numRegions_ = maximumRegionID(es, this->regionSets_);
 
+    for (const auto& regionSet : this->regionSets_) {
+        auto ids = es.globalFieldProps().get_int(regionSet);
+        std::erase_if(ids, [](const int id) { return id < 1; });
+        std::ranges::sort(ids);
+        ids.erase(std::ranges::unique(ids).begin(), ids.end());
+
+        this->regionIDs_.push_back(std::move(ids));
+    }
+
     const auto numRegionSets = std::max(es.runspec().regdims().getNMFIPR(),
                                         this->regionSets_.size());
 
@@ -284,7 +293,10 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
             flows.insert_or_assign(std::minmax({r1, r2}), (r1 < r2) ? flow : -flow);
         }
 
-        auto numPairs = std::vector<int>(numRegions + 1, 0);
+        const auto& ids = this->regionIDs_[regionSet];
+        const auto exists = [&ids](const int r) { return std::ranges::binary_search(ids, r); };
+
+        auto numPairs = std::vector<std::size_t>(numRegions + 1, 0);
         auto outflow  = std::vector<double>(numRegions + 1, 0.0);
 
         for (const auto& [regions, flow] : flows) {
@@ -294,13 +306,16 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
             this->regRpt_[this->index(regionSet, table + r2 - 1, r1, column)] =  flow;
             this->regRpt_[this->index(regionSet, table + r1 - 1, r2, column)] = -flow;
 
-            outflow[r1] += flow;    ++numPairs[r1];
-            outflow[r2] -= flow;    ++numPairs[r2];
+            if (exists(r1) && exists(r2)) {
+                outflow[r1] += flow;    ++numPairs[r1];
+                outflow[r2] -= flow;    ++numPairs[r2];
+            }
         }
 
-        // The net outflow of a region is known only if all its pairs are.
-        for (auto r = 1; r <= numRegions; ++r) {
-            if (numPairs[r] == numRegions - 1) {
+        // The net outflow of a region is known only if its flows to all
+        // other regions of the set are.
+        for (const auto r : ids) {
+            if ((r <= numRegions) && (numPairs[r] + 1 == ids.size())) {
                 this->regRpt_[this->index(regionSet, Table::NetOutflowTotal, r, column)] = outflow[r];
             }
         }

@@ -5256,8 +5256,11 @@ namespace Evaluator {
                 return;
             }
 
+            // No flow between regions that share no connection.  Stored
+            // anyway: the restart file's net outflow needs every pair.
             auto flow = flows->second.getInterRegFlows(this->r1_, this->r2_);
             if (! flow.has_value()) {
+                updateValue(this->node_, 0.0, st);
                 return;
             }
 

@@ -46,6 +46,7 @@
 #include <opm/io/eclipse/ERsm.hpp>
 #include <opm/io/eclipse/ESmry.hpp>
 #include <opm/io/eclipse/EclFile.hpp>
+#include <opm/io/eclipse/EclUtil.hpp>
 
 #include <opm/common/utility/TimeService.hpp>
 
@@ -3578,6 +3579,53 @@ BOOST_AUTO_TEST_CASE(inter_region_flows)
     BOOST_CHECK_CLOSE(ecl_sum_get_general_var(resp, 0, "RGFR:9-10"), 86400.0f * 3.1415926f, 1.0e-6f);
     BOOST_CHECK_CLOSE(ecl_sum_get_general_var(resp, 1, "RGFR:9-10"), 86400.0f * 3.1415926f, 1.0e-6f);
     BOOST_CHECK_CLOSE(ecl_sum_get_general_var(resp, 2, "RGFR:9-10"), 86400.0f * 3.1415926f, 1.0e-6f);
+}
+
+BOOST_AUTO_TEST_CASE(inter_region_flow_unconnected_pair)
+{
+    WorkArea wa { "inter_region_flow_unconnected_pair" };
+    wa.copyIn("summary_deck.DATA");
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        // Regions 1 and 3 share no connection in interRegionFlows().
+        const auto keyword = std::string { "ROFT\n" };
+        const auto pos = deck.find(keyword + " 1 11 /\n");
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.insert(pos + keyword.size(), " 1  3 /\n");
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    }
+
+    setup cfg { "inter_region_flow_unconnected_pair" };
+
+    auto writer = out::Summary {
+        cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+    };
+
+    auto st = SummaryState {
+        TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+    };
+
+    const auto iregFlows = interRegionFlows();
+
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &cfg.wells;
+    values.wbp = &cfg.wbp;
+    values.group_and_nwrk_solution = &cfg.grp_nwrk;
+    values.interreg_flows = &iregFlows;
+
+    writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+    writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+    // Stored as zero: the restart file's net outflow needs every pair.
+    const auto pair = EclIO::combineSummaryNumbers(1, 3);
+    BOOST_REQUIRE(st.has_region_var("FIPNUM", "ROFT", pair));
+    BOOST_CHECK_EQUAL(st.get_region_var("FIPNUM", "ROFT", pair), 0.0);
 }
 
 BOOST_AUTO_TEST_CASE(inter_region_flows_user_def_regset)
