@@ -684,6 +684,18 @@ public:
     Scalar curvatureCapPrs() const
     { return curvatureCapPrs_;}
 
+    /*!
+     * \brief Whether there is a capillary pressure scanning curve from the
+     *        reversal point (pcSwMdc) to the trapped saturation (Sncrt).
+     *
+     * If the cell has only held a trace of the non-wetting phase, this interval
+     * is so narrow that the capillary pressure in practice jumps from the
+     * drainage to the imbibition curve, and the nonlinear solver may not
+     * converge. If nothing is trapped, the interval is empty.
+     */
+    bool hasPcScanningCurve() const
+    { return 1.0 - Sncrt() - pcSwMdc() > minPcScanningWidth_; }
+
     bool gasOilHysteresisWAG() const
     { return (config().enableWagHysteresis() && gasOilSystem_ && wagConfig().wagGasFlag()) ; }
 
@@ -1258,6 +1270,10 @@ private:
 
     // Regularisation of saturation differences used as denominators.
     static constexpr Scalar saturationEpsilon_ = 1.0e-12;
+
+    // Narrowest saturation interval on which a capillary pressure scanning curve is
+    // followed. A cell with a narrower one stays on the drainage curve.
+    static constexpr Scalar minPcScanningWidth_ = 1.0e-4;
 };
 
 } // namespace Opm

@@ -188,8 +188,8 @@ public:
             }
         }
 
-        // Initial drainage process
-        if (Sw <= params.pcSwMdc())
+        // Initial drainage process, or no scanning curve to return on
+        if (Sw <= params.pcSwMdc() || !params.hasPcScanningCurve())
             return EffectiveLaw::template twoPhaseSatPcnw<Evaluation, Args...>(params.drainageParams(), Sw);
 
         // Reversal
