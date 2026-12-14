@@ -1430,7 +1430,21 @@ void staticContrib(const Opm::Group&         group,
     }
 
     if (const auto& glo = sched.glo(); glo.has_group(group.name())) {
-        assignGasLiftOptimisation(glo.group(group.name()), sgprop, sGrp);
+        const auto& glift = glo.group(group.name());
+
+        // Only groups with GLIFTOPT data.
+        if (glift.has_gliftopt_data()) {
+            assignGasLiftOptimisation(glift, sgprop, sGrp);
+        }
+
+        // The GLIFTLIM limit has no place in the restart file.
+        if (const auto& capacity = glift.max_lift_capacity(); capacity.has_value()) {
+            Opm::OpmLog::warning("Restart:GLIFTLIM:NotStored",
+                                 fmt::format("Maximum lift gas capacity {} in GLIFTLIM "
+                                             "for group {} will be lost in restart.",
+                                             sgprop(M::gas_surface_rate, *capacity),
+                                             group.name()));
+        }
     }
 
     if ((group.name() == "FIELD") && (group.getGroupType() == Opm::Group::GroupType::NONE)) {

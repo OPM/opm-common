@@ -38,6 +38,8 @@
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/OpmLog/StreamLog.hpp>
 #include <opm/common/utility/TimeService.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
@@ -46,6 +48,7 @@
 #include <cstddef>
 #include <exception>
 #include <memory>
+#include <sstream>
 #include <span>
 #include <stdexcept>
 #include <string_view>
@@ -1038,6 +1041,12 @@ GLIFTOPT
  'C1' 1.0E-8 1.0E-8 /
 /
 
+-- GLIFTLIM data is not written to the restart file
+GLIFTLIM
+ 'PLAT-A' 1000 /
+ 'F1' 50000 /
+/
+
 GCONPROD
  'PLAT-A' ORAT 10000 /
 /
@@ -1063,8 +1072,29 @@ END
     const auto ih = Opm::RestartIO::Helpers::createInteHead(es, grid, sched, secs_elapsed,
                                                             rptStep, rptStep + 1, rptStep);
 
+    std::ostringstream warnings;
+    Opm::OpmLog::addBackend("GLIFTLIM_RESTART",
+                            std::make_shared<Opm::StreamLog>(warnings, Opm::Log::MessageType::Warning));
+
     auto agrpd = Opm::RestartIO::Helpers::AggregateGroupData(ih);
-    agrpd.captureDeclaredGroupData(sched, es.tracer(), rptStep, st, ih);
+    try {
+        agrpd.captureDeclaredGroupData(sched, es.tracer(), rptStep, st, ih);
+    }
+    catch (...) {
+        // Avoid leaving a backend that references 'warnings'.
+        Opm::OpmLog::removeBackend("GLIFTLIM_RESTART");
+        throw;
+    }
+
+    Opm::OpmLog::removeBackend("GLIFTLIM_RESTART");
+
+    // The GLIFTLIM limits are reported as lost in restart, and only those.
+    {
+        const auto reported = warnings.str();
+        BOOST_CHECK(reported.find("for group PLAT-A will be lost") != std::string::npos);
+        BOOST_CHECK(reported.find("for group F1 will be lost") != std::string::npos);
+        BOOST_CHECK(reported.find("for group M5S") == std::string::npos);
+    }
 
     const auto& sgrp = agrpd.getSGroup();
     const auto& zgrp = agrpd.getZGroup();
@@ -1136,6 +1166,15 @@ END
 
         BOOST_CHECK_CLOSE(sgrpValue(groupID, Ix::GLOMaxSupply), 1.0e-8f, 1.0e-5f); // >= threshold -> preserve
         BOOST_CHECK_CLOSE(sgrpValue(groupID, Ix::GLOMaxRate)  , 1.0e-8f, 1.0e-5f); // >= threshold -> preserve
+    }
+
+    // F1: GLIFTLIM only, so no gas lift optimisation data in the restart file
+    {
+        const auto groupID = 5;
+        requireGroup(groupID, "F1      "s);
+
+        BOOST_CHECK_EQUAL(sgrpValue(groupID, Ix::GLOMaxSupply), 0.0f);
+        BOOST_CHECK_EQUAL(sgrpValue(groupID, Ix::GLOMaxRate)  , 0.0f);
     }
 }
 
