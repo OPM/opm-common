@@ -4376,6 +4376,70 @@ BOOST_AUTO_TEST_CASE(SigmaValueWithoutDualPorosityIsAccepted) {
     BOOST_CHECK(!es.fieldProps().has_double("SIGMAV"));
 }
 
+BOOST_AUTO_TEST_CASE(DzmtrxFillsTheCellsDzmtrxvLeavesUnset) {
+    // The whole-grid block height DZMTRX fills DZMTRXV, and a cell that the
+    // deck sets through DZMTRXV keeps its value.
+    const Opm::EclipseState es{ sigmaArrayDeck("DZMTRX\n 5.0 /\n"
+                                               "EQUALS\n"
+                                               " 'DZMTRXV' 8.0 3 3 1 1 1 1 /\n"
+                                               "/\n") };
+
+    const auto& dzmtrxv = es.fieldProps().get_double("DZMTRXV");
+    BOOST_REQUIRE_EQUAL(dzmtrxv.size(), 6U);
+    BOOST_CHECK_CLOSE(dzmtrxv[0], 5.0, 1e-10);     // from DZMTRX
+    BOOST_CHECK_CLOSE(dzmtrxv[1], 5.0, 1e-10);     // from DZMTRX
+    BOOST_CHECK_CLOSE(dzmtrxv[2], 8.0, 1e-10);     // set by EQUALS
+    BOOST_CHECK_CLOSE(dzmtrxv[3], 5.0, 1e-10);     // fracture cell, from DZMTRX
+}
+
+BOOST_AUTO_TEST_CASE(DzmtrxAndDzmtrxvInputErrors) {
+    // DZMTRX takes one value; neither a DZMTRX nor a DZMTRXV value may be
+    // negative, and a negative DZMTRXV value names its cell as (I, J, K) and
+    // the keyword that set it.
+    const auto refusedWith = [](const std::string& gridKeywords, const std::string& text)
+    {
+        BOOST_CHECK_EXCEPTION(Opm::EclipseState{ sigmaArrayDeck(gridKeywords) },
+                              Opm::OpmInputError,
+                              [&text](const Opm::OpmInputError& e)
+                              {
+                                  return std::string{ e.what() }.find(text) != std::string::npos;
+                              });
+    };
+
+    refusedWith("DZMTRX\n 2*5.0 /\n", "DZMTRX takes one value for the whole grid, not 2");
+    refusedWith("DZMTRX\n -1.0 /\n", "The DZMTRX value cannot be negative");
+    refusedWith("DZMTRXV\n 4*1.0 -2.0 1.0 /\n", "cell (2, 1, 2) has -2");
+    refusedWith("DZMTRXV\n 4*1.0 -2.0 1.0 /\n", "Problem with keyword DZMTRXV");
+    refusedWith("DZMTRX\n 5.0 /\n"
+                "EQUALS\n 'DZMTRXV' -3.0 1 1 1 1 1 1 /\n/\n", "Problem with keyword EQUALS");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "MULTIPLY\n 'DZMTRXV' -1.0 2 2 1 1 1 1 /\n/\n", "Problem with keyword MULTIPLY");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "MULTIPLY\n 'DZMTRXV' -1.0 2 2 1 1 1 1 /\n/\n", "cell (2, 1, 1) has -5");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "EQUALREG\n 'DZMTRXV' -3.0 1 M /\n/\n", "Problem with keyword EQUALREG");
+    refusedWith("DZMTRXV\n 6*5.0 /\n"
+                "EQUALREG\n 'DZMTRXV' -3.0 1 M /\n/\n", "the last keyword that sets DZMTRXV");
+}
+
+BOOST_AUTO_TEST_CASE(DzmtrxvOnTheMatrixHalfOnly) {
+    // A block height given for the matrix cells only gives a complete DZMTRXV:
+    // the cells the deck does not set have height 0.
+    const Opm::EclipseState es{ sigmaArrayDeck("EQUALS\n"
+                                               " 'DZMTRXV' 8.0 1 3 1 1 1 1 /\n"
+                                               "/\n") };
+
+    BOOST_REQUIRE(es.fieldProps().has_double("DZMTRXV"));
+    const auto& dzmtrxv = es.fieldProps().get_double("DZMTRXV");
+    BOOST_REQUIRE_EQUAL(dzmtrxv.size(), 6U);
+    for (std::size_t cell = 0; cell < 3; ++cell) {
+        BOOST_CHECK_CLOSE(dzmtrxv[cell], 8.0, 1e-10);     // matrix, set by EQUALS
+    }
+    for (std::size_t cell = 3; cell < 6; ++cell) {
+        BOOST_CHECK_EQUAL(dzmtrxv[cell], 0.0);            // fracture, not set
+    }
+}
+
 BOOST_AUTO_TEST_CASE(DPGRIDCopiesDefaultedProperties) {
     // Properties given for the matrix half only follow onto the fracture
     // twins; explicitly-supplied fracture values are kept.
