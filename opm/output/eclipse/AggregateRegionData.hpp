@@ -104,6 +104,9 @@ public:
     /// the user defined region sets in alphabetical order.
     static std::vector<std::string> regionSetNames(const EclipseState& es);
 
+    /// Item indices of the run's active phases.
+    static Columns phaseColumns(const EclipseState& es);
+
     const Columns& columns() const { return this->columns_; }
 
     /// Linear index into REGRPT.

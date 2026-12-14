@@ -41,6 +41,7 @@
 #include <opm/output/eclipse/VectorItems/msw.hpp>
 #include <opm/output/eclipse/VectorItems/well.hpp>
 
+#include <opm/output/eclipse/AggregateRegionData.hpp>
 #include <opm/output/eclipse/RestartValue.hpp>
 
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
@@ -60,6 +61,7 @@
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <exception>
@@ -1698,6 +1700,75 @@ namespace {
         }
     }
 
+    // Region totals of the well flows.  Indexed with the restart file's own
+    // dimensions, which may differ from those of the restarted run.
+    void restoreRegionTotals(const Opm::EclipseState&           es,
+                             const Opm::EclIO::RestartFileView& rst_view,
+                             Opm::SummaryState&                 smry)
+    {
+        if (! rst_view.hasKeyword<double>("REGRPT") ||
+            ! rst_view.hasKeyword<int>("REGDIMS") ||
+            ! rst_view.hasKeyword<std::string>("FIPFAMNA"))
+        {
+            return;
+        }
+
+        using RegionData = Opm::RestartIO::Helpers::AggregateRegionData;
+
+        const auto& regDims    = rst_view.getKeyword<int>("REGDIMS");
+        const auto& regionSets = rst_view.getKeyword<std::string>("FIPFAMNA");
+        const auto& regRpt     = rst_view.getKeyword<double>("REGRPT");
+
+        if ((regDims.size() < 2) || (regDims[0] <= 0) || (regDims[1] <= 0)) {
+            return;
+        }
+
+        const auto numColumns = static_cast<std::size_t>(regDims[0]);
+        const auto numRegions = static_cast<std::size_t>(regDims[1]);
+        const auto numTables  = RegionData::InterRegionTotal + numRegions;
+
+        // Skip a file whose REGRPT does not hold the blocks that REGDIMS
+        // and FIPFAMNA describe.  Divided, so that a damaged REGDIMS cannot
+        // overflow the product.
+        if (regRpt.size() / numColumns / (numRegions + 1) / numTables < regionSets.size()) {
+            return;
+        }
+
+        const auto columns = RegionData::phaseColumns(es);
+        const auto vectors = std::array {
+            std::tuple { "RWIT", RegionData::InjectionTotal , columns.water },
+            std::tuple { "RGIT", RegionData::InjectionTotal , columns.gas   },
+            std::tuple { "ROIT", RegionData::InjectionTotal , columns.oil   },
+            std::tuple { "RWPT", RegionData::ProductionTotal, columns.water },
+            std::tuple { "RGPT", RegionData::ProductionTotal, columns.gas   },
+            std::tuple { "ROPT", RegionData::ProductionTotal, columns.oil   },
+        };
+
+        for (auto regionSet = 0*regionSets.size(); regionSet < regionSets.size(); ++regionSet) {
+            const auto& name = regionSets[regionSet];
+            const auto  end  = name.find_last_not_of(' ');
+            if (end == std::string::npos) {
+                continue;
+            }
+
+            for (const auto& [keyword, table, column] : vectors) {
+                if ((column < 0) || (static_cast<std::size_t>(column) >= numColumns)) {
+                    continue;
+                }
+
+                for (auto region = std::size_t{1}; region <= numRegions; ++region) {
+                    const auto ix = column + numColumns *
+                        (region + (numRegions + 1)*(table + numTables*regionSet));
+
+                    if (regRpt[ix] != 0.0) {
+                        smry.update_region_var(name.substr(0, end + 1), keyword,
+                                               region, regRpt[ix]);
+                    }
+                }
+            }
+        }
+    }
+
     void restore_cumulative(::Opm::SummaryState&                         smry,
                             const ::Opm::Schedule&                       schedule,
                             const Opm::TracerConfig&                     tracer_config,
@@ -1809,6 +1880,8 @@ namespace Opm::RestartIO  {
         if (rst_view->hasKeyword<std::string>("ZUDN")) {
             restoreUDQValues(schedule, rst_view, summary_state);
         }
+
+        restoreRegionTotals(es, *rst_view, summary_state);
 
         restore_cumulative(summary_state, schedule, es.tracer(), std::move(rst_view));
 

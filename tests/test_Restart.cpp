@@ -1236,6 +1236,65 @@ void init_st(SummaryState& st)
 
 } // Anonymous namespace
 
+BOOST_AUTO_TEST_CASE(Restore_Region_Totals)
+{
+    WorkArea wa{"test_Restart"};
+    wa.copyIn("BASE_SIM.DATA");
+    Setup setup("BASE_SIM.DATA");
+
+    const auto restart_value = RestartValue {
+        mkSolution(setup.grid.getNumActive()),
+        mkWells(),
+        mkGroups(),
+        {}
+    };
+
+    auto sumState = sim_state(setup.schedule);
+    sumState.update_region_var("FIPNUM", "ROPT", 1, 123.4);
+    sumState.update_region_var("FIPNUM", "RGIT", 1, 567.8);
+    sumState.update_region_var("FIPNUM", "ROIT", 1, 12.3);
+    sumState.update_region_var("FIPNUM", "ROPR", 1, 9.0);
+
+    UDQState udq_state(98);
+    namespace OS = ::Opm::EclIO::OutputStream;
+
+    const auto rset   = OS::ResultSet{ wa.currentWorkingDirectory(), "FILE" };
+    const auto seqnum = 1;
+    {
+        Action::State action_state;
+        WellTestState wtest_state;
+        auto aquiferData = std::optional<Opm::RestartIO::Helpers::AggregateAquiferData>{std::nullopt};
+        auto rstFile = OS::Restart {
+            rset, seqnum, OS::Formatted{ false }, OS::Unified{ true }
+        };
+
+        RestartIO::save(rstFile, seqnum, 100, restart_value,
+                        setup.es, setup.grid, setup.schedule,
+                        action_state, wtest_state, sumState, udq_state, aquiferData);
+    }
+
+    Action::State action_state;
+    SummaryState rstSumState(TimeService::now(), 0.0);
+    RestartIO::load(OS::outputFileName(rset, "UNRST"), seqnum, action_state, rstSumState,
+                    /* solution_keys = */ {
+                        RestartKey("SWAT", UnitSystem::measure::identity),
+                    },
+                    setup.es, setup.grid, setup.schedule,
+                    /* extra_keys = */ {});
+
+    // Totals are restored, rates are not, and nothing is invented for
+    // vectors that were zero.
+    BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "ROPT", 1), 123.4, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "RGIT", 1), 567.8, 1.0e-10);
+    BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "ROIT", 1), 12.3, 1.0e-10);
+    BOOST_CHECK(rstSumState.region_ids("FIPNUM", "ROPR").empty());
+    BOOST_CHECK(rstSumState.region_ids("FIPNUM", "RWPT").empty());
+
+    // The restored totals accumulate on.
+    rstSumState.update_region_var("FIPNUM", "ROPT", 1, 10.0);
+    BOOST_CHECK_CLOSE(rstSumState.get_region_var("FIPNUM", "ROPT", 1), 133.4, 1.0e-10);
+}
+
 BOOST_AUTO_TEST_CASE(UDQ_RESTART)
 {
     const std::vector<RestartKey> keys {

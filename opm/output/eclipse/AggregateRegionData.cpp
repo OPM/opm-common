@@ -44,32 +44,6 @@ namespace {
 
     using Columns = Opm::RestartIO::Helpers::AggregateRegionData::Columns;
 
-    // Known for oil, oil/water, and three-phase runs.  Other combinations of
-    // active phases follow the same rule: the same order, and no items for
-    // the missing ones.
-    Columns makeColumns(const Opm::EclipseState& es)
-    {
-        const auto& phases = es.runspec().phases();
-        const auto& simCfg = es.getSimulationConfig();
-
-        const auto oil = phases.active(Opm::Phase::OIL);
-        const auto gas = phases.active(Opm::Phase::GAS);
-
-        auto columns = Columns{};
-
-        // Note: Column zero is not a phase.
-        auto next = [&columns](const bool active)
-        { return active ? ++columns.numActive : -1; };
-
-        columns.water        = next(phases.active(Opm::Phase::WATER));
-        columns.gas          = next(gas);
-        columns.dissolvedGas = next(oil && gas && simCfg.hasDISGAS());
-        columns.vaporizedOil = next(oil && gas && simCfg.hasVAPOIL());
-        columns.oil          = next(oil);
-
-        return columns;
-    }
-
     // Item 16 of REGDIMS, by number of active phase columns.  One less than
     // the number of columns in REGRPT.
     int regDimsItem16(const Columns& columns)
@@ -125,9 +99,36 @@ namespace {
 
 } // Anonymous namespace
 
+// Known for oil, oil/water, and three-phase runs.  Other combinations of
+// active phases follow the same rule: the same order, and no items for
+// the missing ones.
+Opm::RestartIO::Helpers::AggregateRegionData::Columns
+Opm::RestartIO::Helpers::AggregateRegionData::phaseColumns(const EclipseState& es)
+{
+    const auto& phases = es.runspec().phases();
+    const auto& simCfg = es.getSimulationConfig();
+
+    const auto oil = phases.active(Phase::OIL);
+    const auto gas = phases.active(Phase::GAS);
+
+    auto columns = Columns{};
+
+    // Note: Column zero is not a phase.
+    auto next = [&columns](const bool active)
+    { return active ? ++columns.numActive : -1; };
+
+    columns.water        = next(phases.active(Phase::WATER));
+    columns.gas          = next(gas);
+    columns.dissolvedGas = next(oil && gas && simCfg.hasDISGAS());
+    columns.vaporizedOil = next(oil && gas && simCfg.hasVAPOIL());
+    columns.oil          = next(oil);
+
+    return columns;
+}
+
 Opm::RestartIO::Helpers::AggregateRegionData::
 AggregateRegionData(const EclipseState& es)
-    : columns_    { makeColumns(es) }
+    : columns_    { phaseColumns(es) }
     , numColumns_ { static_cast<std::size_t>(regDimsItem16(columns_) + 1) }
     , regionSets_ { regionSetNames(es) }
 {
