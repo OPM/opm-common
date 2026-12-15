@@ -798,7 +798,7 @@ EDIT
 
 namespace {
 
-// A 2x2x3 grid with DZ = 10; the line after DZ is line 11.
+// A 2x2x3 grid with DZ = 10; the input appended to it starts on line 11.
 Opm::Deck topsDeck(const std::string& tops)
 {
     return Opm::Parser{}.parseString("RUNSPEC\nDIMENS\n 2 2 3 /\n"
@@ -893,6 +893,30 @@ BOOST_AUTO_TEST_CASE(TOPS_DPGRIDMatrixLayers) {
 
     BOOST_CHECK_NO_THROW(Opm::EclipseGrid{ deck("DPGRID\n") });
     BOOST_CHECK_THROW(Opm::EclipseGrid{ deck("") }, Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(TOPS_RadialWholeGridOrTopLayerBox) {
+    // Radial grids read TOPS as Cartesian grids do; the lower layers follow from DZ.
+    const auto radial = [](const std::string& tops) {
+        return Opm::EclipseGrid{ Opm::Parser{}.parseString(
+            "RUNSPEC\nDIMENS\n 2 2 3 /\nRADIAL\nGRID\nINRAD\n 1 /\nDRV\n 2*1 /\n"
+            "DTHETAV\n 2*180 /\nDZV\n 3*10 /\n" + tops) };
+    };
+
+    const auto full = radial("TOPS\n 4*100 4*110 4*120 /\n");
+    BOOST_CHECK_CLOSE(cellTop(full, 1, 1, 2), 120.0, 1e-10);
+
+    for (const std::string tops : { "BOX\n 1 2 1 2 1 1 /\nTOPS\n 4*100 /\nENDBOX\n",
+                                    "TOPS\n 4*100 4*500 4*900 /\n",
+                                    "BOX\n 1 2 1 2 1 1 /\nTOPS\n 4*100 /\n"
+                                    "BOX\n 1 2 1 2 2 3 /\nTOPS\n 8*500 /\nENDBOX\n" })
+    {
+        const auto grid = radial(tops);
+        BOOST_CHECK(grid.getZCORN() == full.getZCORN());
+        BOOST_CHECK(grid.getCOORD() == full.getCOORD());
+    }
+
+    BOOST_CHECK_THROW(radial("TOPS\n 4*100 /\n"), Opm::OpmInputError);
 }
 
 BOOST_AUTO_TEST_CASE(CornerPointSizeMismatchCOORD) {
