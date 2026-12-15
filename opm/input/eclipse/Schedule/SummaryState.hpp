@@ -24,6 +24,7 @@
 #include <opm/io/eclipse/SummaryNode.hpp>
 
 #include <cstddef>
+#include <functional>
 #include <iosfwd>
 #include <optional>
 #include <set>
@@ -136,6 +137,16 @@ public:
     const std::vector<std::string>& groups() const;
     std::vector<std::string> groups(const std::string& var) const;
     void append(const SummaryState& buffer);
+
+    /// A copy without the connection and segment values that \p drop
+    /// selects.  Other values are always kept.
+    ///
+    /// \param[in] drop Predicate on the key ("VAR:WELL:NUMBER") of a
+    /// connection or segment value; true leaves the value out of the copy.
+    ///
+    /// \return Copy of this summary state without the selected values.
+    SummaryState withoutConnectionAndSegmentValues(const std::function<bool(const std::string& key)>& drop) const;
+
     const_iterator begin() const;
     const_iterator end() const;
     std::size_t num_wells() const;

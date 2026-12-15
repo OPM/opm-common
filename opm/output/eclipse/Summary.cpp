@@ -6459,7 +6459,13 @@ public:
     void eval(const int                    sim_step,
               const double                 secs_elapsed,
               const DynamicSimulatorState& values,
-              SummaryState&                st) const;
+              SummaryState&                st,
+              const bool                   restart_only_vectors) const;
+
+    bool isRestartOnlyValue(const std::string& key) const
+    {
+        return this->restart_only_parameters_.contains(key);
+    }
 
     void internal_store(const SummaryState& st,
                         const int           report_step,
@@ -6498,6 +6504,9 @@ private:
 
     SummaryOutputParameters                  outputParameters_{};
     std::unordered_map<std::string, EvalPtr> extra_parameters{};
+    // Connection and segment rates, ratios and pressures needed only in
+    // restart files (not totals, which accumulate every step).
+    std::unordered_map<std::string, EvalPtr> restart_only_parameters_{};
     std::vector<std::string> valueKeys_{};
     std::vector<std::string> valueUnits_{};
     std::vector<MiniStep>    unwritten_{};
@@ -6685,7 +6694,8 @@ Opm::out::Summary::SummaryImplementation::
 eval(const int                    sim_step,
      const double                 secs_elapsed,
      const DynamicSimulatorState& values,
-     Opm::SummaryState&           st) const
+     Opm::SummaryState&           st,
+     const bool                   restart_only_vectors) const
 {
     validateElapsedTime(secs_elapsed, this->es_, st);
 
@@ -6754,6 +6764,12 @@ eval(const int                    sim_step,
 
     for (const auto& paramPair : this->extra_parameters) {
         paramPair.second->update(sim_step, duration, input, simRes, st);
+    }
+
+    if (restart_only_vectors) {
+        for (const auto& paramPair : this->restart_only_parameters_) {
+            paramPair.second->update(sim_step, duration, input, simRes, st);
+        }
     }
 
     st.update_elapsed(duration);
@@ -7032,8 +7048,12 @@ namespace {
             unique_udqs.second.required_summary(summary_keys);
         }
 
-        for (const auto& action : sched.back().actions.get()) {
-            action.required_summary(summary_keys);
+        // Every definition of an action, since a later ACTIONX with the
+        // same name replaces an earlier one in the last snapshot.
+        for (const auto& unique_actions : sched.unique<Opm::Action::Actions>()) {
+            for (const auto& action : unique_actions.second) {
+                action.required_summary(summary_keys);
+            }
         }
 
         // Individual month names--typically used in ACTIONX conditions
@@ -7091,6 +7111,16 @@ configureUDQ(const EclipseState& es,
             continue;
         }
 
+        // A restart-only vector that a UDQ or an action needs is evaluated
+        // at every step.
+        if (auto pos = this->restart_only_parameters_.find(node.unique_key());
+            pos != this->restart_only_parameters_.end())
+        {
+            this->extra_parameters.emplace(pos->first, std::move(pos->second));
+            this->restart_only_parameters_.erase(pos);
+            continue;
+        }
+
         auto descr = evaluatorFactory.create(node);
 
         if (descr.evaluator == nullptr) {
@@ -7130,7 +7160,12 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
                 fmt::format("Evaluation function for:{} not found", node.keyword)
             };
 
-        this->extra_parameters
+        using Cat = Opm::EclIO::SummaryNode::Category;
+        const bool restart_only =
+            ((node.category == Cat::Connection) || (node.category == Cat::Segment))
+            && (node.type != Opm::EclIO::SummaryNode::Type::Total);
+
+        (restart_only ? this->restart_only_parameters_ : this->extra_parameters)
             .emplace(node.unique_key(), std::move(descriptor.evaluator));
     };
 
@@ -7254,6 +7289,15 @@ void Summary::eval(const int                    report_step,
                    const DynamicSimulatorState& values,
                    SummaryState&                st) const
 {
+    this->eval(report_step, secs_elapsed, values, st, /* restart_only_vectors = */ true);
+}
+
+void Summary::eval(const int                    report_step,
+                   const double                 secs_elapsed,
+                   const DynamicSimulatorState& values,
+                   SummaryState&                st,
+                   const bool                   restart_only_vectors) const
+{
     // Report_step is the one-based schedule index of the containing report.
     // Report_step = 0 for the initial condition, before simulation starts.
     // We typically don't get report_step = 0 here.
@@ -7263,7 +7307,15 @@ void Summary::eval(const int                    report_step,
     // wells, groups, connections &c in the Schedule object.
     const auto sim_step = std::max(0, report_step - 1);
 
-    this->pImpl_->eval(sim_step, secs_elapsed, values, st);
+    this->pImpl_->eval(sim_step, secs_elapsed, values, st, restart_only_vectors);
+}
+
+SummaryState Summary::withoutRestartOnlyValues(const SummaryState& st) const
+{
+    return st.withoutConnectionAndSegmentValues([this](const std::string& key)
+    {
+        return this->pImpl_->isRestartOnlyValue(key);
+    });
 }
 
 Summary::~Summary() = default;

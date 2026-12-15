@@ -328,6 +328,44 @@ public:
               const DynamicSimulatorState& values,
               SummaryState&                summary_state) const;
 
+    /// Calculate summary vector values, optionally without the connection
+    /// and segment rates, ratios and pressures that only restart files
+    /// use (cumulative totals are always calculated).
+    ///
+    /// \param[in] report_step One-based schedule report step index for which
+    /// to calculate summary values.  Report_step=0 represents time zero.
+    ///
+    /// \param[in] secs_elapsed Elapsed physical time in seconds since start
+    /// of simulation.
+    ///
+    /// \param[in] values Dynamic state values from simulator.
+    ///
+    /// \param[in,out] summary_state Summary vector values.  On exit, holds
+    /// updated values for all vectors that are not user-defined quantities,
+    /// except the restart-only values if \p restart_only_vectors is false.
+    /// UDQs are calculated in UDQConfig::eval() which should be called
+    /// shortly after calling Summary::eval().
+    ///
+    /// \param[in] restart_only_vectors Whether to calculate the values that
+    /// only restart file output needs.  Must be true at every time step
+    /// whose summary state goes into a restart file.
+    void eval(const int                    report_step,
+              const double                 secs_elapsed,
+              const DynamicSimulatorState& values,
+              SummaryState&                summary_state,
+              const bool                   restart_only_vectors) const;
+
+    /// A copy of a summary state without the values that only restart
+    /// files use, e.g., for processes that do not write restart files.
+    /// Values in the SUMMARY section or used by a UDQ or an action are
+    /// kept.
+    ///
+    /// \param[in] st Summary state to copy.
+    ///
+    /// \return Copy of \p st without the connection and segment values
+    /// that only restart file output needs.
+    SummaryState withoutRestartOnlyValues(const SummaryState& st) const;
+
     /// Write all current summary vector buffers to output files.
     ///
     /// \param[in] is_final_summary Whether or not this is the final summary
