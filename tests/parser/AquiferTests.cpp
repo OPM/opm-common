@@ -541,6 +541,88 @@ BOOST_AUTO_TEST_CASE(AquanconTest_ALLOW_AQUIFER_INSIDE_OR_NOT)
 
 namespace {
 
+// Number of aquifer connections in one layer of a 3 x 1 x 4 grid.  With DUALPORO
+// or DUALPERM, layers 1 and 2 are the matrix and layers 3 and 4 the fractures.
+std::size_t numConnections(const std::string& porosityModel, const int layer, const std::string& face,
+                           const std::string& actnum = "12*1")
+{
+    const auto deck = Parser{}.parseString(fmt::format(R"(RUNSPEC
+DIMENS
+ 3 1 4 /
+{0}
+AQUDIMS
+ 1* 1* 1* 1* 1 3 /
+GRID
+DXV
+ 3*100 /
+DYV
+ 100 /
+DZV
+ 4*10 /
+TOPS
+ 3*1000 3*1010 3*1000 3*1010 /
+ACTNUM
+ {3} /
+PORO
+ 12*0.1 /
+PERMX
+ 12*100 /
+SIGMA
+ 0.1 /
+SOLUTION
+AQUANCON
+ 1 1 3 1 1 {1} {1} '{2}' /
+/
+)", porosityModel, layer, face, actnum));
+
+    const auto aqucon = Aquancon { EclipseState { deck }.getInputGrid(), deck };
+    if (! aqucon.hasAquiferConnections(1)) {
+        return 0;
+    }
+
+    return aqucon.getConnections(1).size();
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(AquanconTest_DualContinuum)
+{
+    // An aquifer connects to the top and to the bottom of both continua, because the
+    // last matrix layer and the first fracture layer are not neighbours.
+    for (const auto* porosityModel : { "DUALPORO", "DUALPERM" }) {
+        BOOST_TEST_CONTEXT(porosityModel) {
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 1, "K-"), 3U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 2, "K+"), 3U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 3, "K-"), 3U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 4, "K+"), 3U);
+
+            // Inside each continuum the layers are neighbours.
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 1, "K+"), 0U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 2, "K-"), 0U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 3, "K+"), 0U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 4, "K-"), 0U);
+
+            // With cells (1,1,2) and (3,1,3) inactive, the two active cells in each of
+            // layers 2 and 3 connect, whether the cell in the other layer is active or not.
+            const auto* actnum = "3*1  0 1 1  1 1 0  3*1";
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 2, "K+", actnum), 2U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 3, "K-", actnum), 2U);
+
+            // Inside each continuum, only the cell next to the inactive one connects.
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 1, "K+", actnum), 1U);
+            BOOST_CHECK_EQUAL(numConnections(porosityModel, 4, "K-", actnum), 1U);
+        }
+    }
+
+    // With a single continuum, layers 2 and 3 are neighbours.
+    BOOST_CHECK_EQUAL(numConnections("", 1, "K-"), 3U);
+    BOOST_CHECK_EQUAL(numConnections("", 2, "K+"), 0U);
+    BOOST_CHECK_EQUAL(numConnections("", 3, "K-"), 0U);
+    BOOST_CHECK_EQUAL(numConnections("", 4, "K+"), 3U);
+}
+
+namespace {
+
 Deck createAquifetpDeck()
 {
     return Parser{}.parseString(R"(RUNSPEC
