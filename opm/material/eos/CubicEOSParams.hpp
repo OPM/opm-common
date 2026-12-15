@@ -36,24 +36,28 @@
 #include <opm/material/eos/RKParams.hpp>
 #include <opm/material/eos/SRKParams.hpp>
 
+#include <array>
 #include <cmath>
+#include <type_traits>
 
 #include <fmt/format.h>
 
 namespace Opm
 {
 
-template <class Scalar, class FluidSystem, unsigned phaseIdx>
+template <class ValueType, class FluidSystem, unsigned phaseIdx>
 class CubicEOSParams
 {
     enum { numComponents = FluidSystem::numComponents };
 
-    static constexpr Scalar R = Constants<Scalar>::R;
+    using ComponentScalar = typename FluidSystem::Scalar;
+
+    static constexpr ValueType R = Constants<ValueType>::R;
 
     using EOSType = CompositionalConfig::EOSType;
-    using PR = Opm::PRParams<Scalar, FluidSystem>;
-    using RK = Opm::RKParams<Scalar, FluidSystem>;
-    using SRK = Opm::SRKParams<Scalar, FluidSystem>;
+    using PR = Opm::PRParams<ValueType, FluidSystem>;
+    using RK = Opm::RKParams<ValueType, FluidSystem>;
+    using SRK = Opm::SRKParams<ValueType, FluidSystem>;
 
 public:
 
@@ -81,44 +85,20 @@ public:
         eosRegionIdx_ = eosRegionIdx;
     }
 
-    void updatePure(Scalar temperature, Scalar pressure)
+    void updatePure(ValueType temperature, ValueType pressure)
     {
         Valgrind::CheckDefined(temperature);
         Valgrind::CheckDefined(pressure);
 
-        const auto& eosRegion = FluidSystem::eosRegion(eosRegionIdx_);
-        // calculate Ai and Bi
-        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            Scalar pr = pressure / eosRegion.criticalPressure(compIdx);
-            Scalar Tr = temperature / eosRegion.criticalTemperature(compIdx);
-            Scalar OmegaA = OmegaA_(temperature, eosRegion, compIdx);
-            Scalar OmegaB = OmegaB_();
-            // OMEGAA and OMEGAB replace the constants of the equation per component.
-            // Fluid systems without support for them keep the constants.
-            if (const auto omegaA = eosRegion.omegaA(compIdx)) {
-                OmegaA *= *omegaA / constantOmegaA_();
+        // Ai and Bi are the pressure times factors of the temperature and the
+        // component properties, so without derivatives in either the factors have none.
+        if constexpr (std::is_floating_point_v<ComponentScalar>) {
+            if (!hasDerivatives(temperature)) {
+                updatePure_(scalarValue(temperature), pressure);
+                return;
             }
-            if (const auto omegaB = eosRegion.omegaB(compIdx)) {
-                OmegaB = *omegaB;
-            }
-
-            Scalar newA = OmegaA * pr / (Tr * Tr);
-            Scalar newB = OmegaB * pr / Tr;
-            if (!std::isfinite(scalarValue(newA)) || !std::isfinite(scalarValue(newB))) {
-                OPM_THROW(NumericalProblem,
-                          "CubicEOSParams::updatePure: non-finite pure-component EoS "
-                          "parameter (check the temperature/pressure input)");
-            }
-
-            setAi(newA, compIdx);
-            setBi(newB, compIdx);
-            Valgrind::CheckDefined(Ai(compIdx));
-            Valgrind::CheckDefined(Bi(compIdx));
         }
-
-        // Update Aij
-        updateACache_();
-
+        updatePure_(temperature, pressure);
     }
 
     template <class FluidState>
@@ -156,8 +136,8 @@ public:
         }
 
         // assign A and B
-        setA(decay<Scalar>(newA));
-        setB(decay<Scalar>(newB));
+        setA(decay<ValueType>(newA));
+        setB(decay<ValueType>(newB));
         Valgrind::CheckDefined(A());
         Valgrind::CheckDefined(B());
     }
@@ -169,52 +149,52 @@ public:
         updateMix(fs);
     }
 
-    Scalar aCache(unsigned compIIdx, unsigned compJIdx ) const
+    ValueType aCache(unsigned compIIdx, unsigned compJIdx ) const
     {
         return aCache_[compIIdx][compJIdx];
     }
 
-    void setAi(Scalar value, unsigned compIdx)
+    void setAi(ValueType value, unsigned compIdx)
     {
         Ai_[compIdx] = value;
     }
 
-    void setBi(Scalar value, unsigned compIdx)
+    void setBi(ValueType value, unsigned compIdx)
     {
         Bi_[compIdx] = value;
     }
 
-    Scalar Ai(unsigned compIdx) const
+    ValueType Ai(unsigned compIdx) const
     {
         return Ai_[compIdx];
     }
 
-    Scalar Bi(unsigned compIdx) const
+    ValueType Bi(unsigned compIdx) const
     {
         return Bi_[compIdx];
     }
 
-    void setA(Scalar value)
+    void setA(ValueType value)
     {
         A_ = value;
     }
 
-    void setB(Scalar value)
+    void setB(ValueType value)
     {
         B_ = value;
     }
 
-    Scalar A() const
+    ValueType A() const
     {
         return A_;
     }
 
-    Scalar B() const
+    ValueType B() const
     {
         return B_;
     }
 
-    Scalar m1() const
+    ValueType m1() const
     {
         switch (EosType_) {
             case EOSType::PRCORR:
@@ -229,7 +209,7 @@ public:
         }
     }
 
-    Scalar m2() const
+    ValueType m2() const
     {
         switch (EosType_) {
             case EOSType::PRCORR:
@@ -245,25 +225,61 @@ public:
     }
 
 protected:
-    std::array<Scalar, numComponents> Ai_;
-    std::array<Scalar, numComponents> Bi_;
-    Scalar A_;
-    Scalar B_;
-    std::array<std::array<Scalar, numComponents>, numComponents> aCache_;
+    std::array<ValueType, numComponents> Ai_;
+    std::array<ValueType, numComponents> Bi_;
+    ValueType A_;
+    ValueType B_;
+    std::array<std::array<ValueType, numComponents>, numComponents> aCache_;
 
     EOSType EosType_;
     unsigned eosRegionIdx_{0};
 
 private:
-    void updateACache_()
+    //! \brief Ai, Bi and the cache of \f$\sqrt{A_i A_j}(1 - k_{ij})\f$, with the temperature
+    //!        factors in the arithmetic of \p temperature.
+    template <class TemperatureEval>
+    void updatePure_(const TemperatureEval& temperature, const ValueType& pressure)
     {
         const auto& eosRegion = FluidSystem::eosRegion(eosRegionIdx_);
-        for (unsigned compIIdx = 0; compIIdx < numComponents; ++ compIIdx) {
-            for (unsigned compJIdx = 0; compJIdx < numComponents; ++ compJIdx) {
-                // interaction coefficient as given in SPE5
-                Scalar Psi = eosRegion.interactionCoefficient(compIIdx, compJIdx);
+        std::array<TemperatureEval, numComponents> sqrtAFactor;
+        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
+            const TemperatureEval Tr = temperature / eosRegion.criticalTemperature(compIdx);
+            TemperatureEval OmegaA = OmegaA_(temperature, eosRegion, compIdx);
+            ComponentScalar OmegaB = scalarValue(OmegaB_());
+            // OMEGAA and OMEGAB replace the constants of the equation per component.
+            // Fluid systems without support for them keep the constants.
+            if (const auto omegaA = eosRegion.omegaA(compIdx)) {
+                OmegaA *= *omegaA / constantOmegaA_();
+            }
+            if (const auto omegaB = eosRegion.omegaB(compIdx)) {
+                OmegaB = *omegaB;
+            }
 
-                aCache_[compIIdx][compJIdx] = sqrt(Ai(compIIdx) * Ai(compJIdx)) * (1 - Psi);
+            const auto criticalPressure = eosRegion.criticalPressure(compIdx);
+            const ValueType pr = pressure / criticalPressure;
+            const ValueType newA = OmegaA * pr / (Tr * Tr);
+            const ValueType newB = OmegaB * pr / Tr;
+            if (!std::isfinite(scalarValue(newA)) || !std::isfinite(scalarValue(newB))) {
+                OPM_THROW(NumericalProblem,
+                          "CubicEOSParams::updatePure: non-finite pure-component EoS "
+                          "parameter (check the temperature/pressure input)");
+            }
+
+            setAi(newA, compIdx);
+            setBi(newB, compIdx);
+            Valgrind::CheckDefined(Ai(compIdx));
+            Valgrind::CheckDefined(Bi(compIdx));
+            // separate roots keep a small OMEGAA from underflowing in single precision
+            sqrtAFactor[compIdx] = sqrt(OmegaA) / (Tr * sqrt(criticalPressure));
+        }
+
+        // sqrt(Ai Aj) = |p| sqrt(ai aj) for Ai = p ai
+        const ValueType absPressure = abs(pressure);
+        for (unsigned compIIdx = 0; compIIdx < numComponents; ++compIIdx) {
+            for (unsigned compJIdx = 0; compJIdx < numComponents; ++compJIdx) {
+                const ComponentScalar Psi = eosRegion.interactionCoefficient(compIIdx, compJIdx);
+                aCache_[compIIdx][compJIdx]
+                    = absPressure * (sqrtAFactor[compIIdx] * sqrtAFactor[compJIdx] * (1 - Psi));
             }
         }
     }
@@ -286,24 +302,27 @@ private:
         }
     }
 
-    Scalar OmegaA_(Scalar temperature, const typename FluidSystem::EosRegion& eosRegion,
-                   unsigned compIdx)
+    template <class Eval>
+    Eval OmegaA_(const Eval& temperature, const typename FluidSystem::EosRegion& eosRegion,
+                 unsigned compIdx) const
     {
         switch (EosType_) {
             case EOSType::PRCORR:
-                return PR::calcOmegaA(temperature, eosRegion, compIdx, /*modified=*/true);
+                return PRParams<Eval, FluidSystem>::calcOmegaA(temperature, eosRegion, compIdx,
+                                                               /*modified=*/true);
             case EOSType::PR:
-                return PR::calcOmegaA(temperature, eosRegion, compIdx, /*modified=*/false);
+                return PRParams<Eval, FluidSystem>::calcOmegaA(temperature, eosRegion, compIdx,
+                                                               /*modified=*/false);
             case EOSType::RK:
-                return RK::calcOmegaA(temperature, eosRegion, compIdx);
+                return RKParams<Eval, FluidSystem>::calcOmegaA(temperature, eosRegion, compIdx);
             case EOSType::SRK:
-                return SRK::calcOmegaA(temperature, eosRegion, compIdx);
+                return SRKParams<Eval, FluidSystem>::calcOmegaA(temperature, eosRegion, compIdx);
             default:
                 throw std::runtime_error("EOS type not implemented!");
         }
     }
 
-    Scalar OmegaB_()
+    ValueType OmegaB_()
     {
         switch (EosType_) {
             case EOSType::PRCORR:
@@ -319,7 +338,7 @@ private:
     }
 
     //! \brief The \f$\Omega_a\f$ that OmegaA_() includes, before temperature scaling.
-    Scalar constantOmegaA_() const
+    ComponentScalar constantOmegaA_() const
     {
         switch (EosType_) {
         case EOSType::PRCORR:
