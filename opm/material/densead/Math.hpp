@@ -649,6 +649,20 @@ public:
 
         return false;
     }
+
+    OPM_HOST_DEVICE static bool hasDerivatives(const Evaluation& arg)
+    {
+        if (InnerToolbox::hasDerivatives(arg.value()))
+            return true;
+
+        // a nested derivative is non-zero if its value or any of its own derivatives is
+        for (int i = 0; i < arg.size(); ++i)
+            if (InnerToolbox::scalarValue(arg.derivative(i)) != 0.0
+                || InnerToolbox::hasDerivatives(arg.derivative(i)))
+                return true;
+
+        return false;
+    }
 };
 
 }

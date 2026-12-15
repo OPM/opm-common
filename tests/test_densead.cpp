@@ -92,6 +92,10 @@ struct TestEnvBase
                 throw std::logic_error("oops: clearDerivatives");
         }
 
+        if (Opm::hasDerivatives(c) || Opm::hasDerivatives(cEval) || Opm::hasDerivatives(yxEval)
+            || !Opm::hasDerivatives(yEval))
+            throw std::logic_error("oops: hasDerivatives");
+
         // test the non-inplace operators
         {
             Eval a = xEval + yEval;
@@ -675,6 +679,24 @@ struct StaticTestEnv : public TestEnvBase<Opm::DenseAd::Evaluation<Scalar, numDe
     { return Opm::variable<Eval, Scalar>(v, varIdx); }
 };
 
+void testNestedHasDerivatives()
+{
+    using Inner = Opm::DenseAd::Evaluation<double, 2>;
+    using Outer = Opm::DenseAd::Evaluation<Inner, 2>;
+
+    Outer x = Outer::createConstant(Inner(1.0));
+    if (Opm::hasDerivatives(x))
+        throw std::logic_error("oops: hasDerivatives of a nested constant");
+
+    Outer y = Outer::createConstant(Inner::createVariable(1.0, 1));
+    if (!Opm::hasDerivatives(y))
+        throw std::logic_error("oops: hasDerivatives of a nested value");
+
+    x.setDerivative(1, Inner::createVariable(0.0, 0));
+    if (!Opm::hasDerivatives(x))
+        throw std::logic_error("oops: hasDerivatives of a nested derivative");
+}
+
 int main()
 {
     std::cout << "Testing statically sized evaluations\n";
@@ -698,6 +720,9 @@ int main()
     DynamicTestEnv<float, 0>(5).testAll();
     DynamicTestEnv<float, 4>(8).testAll();
     DynamicTestEnv<float, 4>(2).testAll();
+
+    std::cout << "Testing nested evaluations\n";
+    testNestedHasDerivatives();
 
     return 0;
 }

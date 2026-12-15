@@ -277,6 +277,10 @@ public:
     //! Return true iff the argument's value or any of its derivatives are NaN values
     OPM_HOST_DEVICE static bool isnan(Scalar arg)
     { return std::isnan(arg); }
+
+    //! Return true iff any derivative of the argument is non-zero
+    OPM_HOST_DEVICE static bool hasDerivatives(Scalar)
+    { return false; }
 };
 
 template <class Eval1, class Eval2>
@@ -424,6 +428,10 @@ OPM_HOST_DEVICE bool isfinite(const Evaluation& value)
 template <class Evaluation>
 OPM_HOST_DEVICE bool isnan(const Evaluation& value)
 { return MathToolbox<Evaluation>::isnan(value); }
+
+template <class Evaluation>
+OPM_HOST_DEVICE bool hasDerivatives(const Evaluation& value)
+{ return MathToolbox<Evaluation>::hasDerivatives(value); }
 
 } // namespace Opm
 
