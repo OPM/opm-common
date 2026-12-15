@@ -26,6 +26,7 @@
 #include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/String.hpp>
 
+#include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/EclipseState/Tables/TracerVdTable.hpp>
 
 #include <opm/input/eclipse/Units/Dimension.hpp>
@@ -44,6 +45,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -68,12 +70,47 @@ Opm::Phase phase_from_string(const std::string& phase_string)
     throw std::invalid_argument("Tracer: invalid fluid name " + phase_string);
 }
 
+/// Load a cell based tracer concentration array (TBLKFxxx or TBLKSxxx)
+/// from the field properties.
+///
+/// The array is returned on the global (Cartesian) grid.  Returns nullopt
+/// if the array is not defined at all, either explicitly through the TBLK
+/// keyword or through array operations such as EQUALS.
+std::optional<std::vector<double>>
+load_block_concentration(const std::string&            array_name,
+                         const Opm::Deck&              deck,
+                         const Opm::FieldPropsManager& field_props,
+                         const double                  inv_volume,
+                         Opm::InfoLogger&              logger)
+{
+    if (! field_props.has_double(array_name)) {
+        return std::nullopt;
+    }
+
+    if (deck.hasKeyword(array_name)) {
+        logger(deck[array_name].back().location().format(
+            "Loading tracer concentration from {keyword} in {file} line {line}"));
+    }
+    else {
+        logger(fmt::format("Loading tracer concentration from {} "
+                           "defined by array operations", array_name));
+    }
+
+    auto concentration = field_props.get_global_double(array_name);
+
+    std::ranges::transform(concentration, concentration.begin(),
+                           [inv_volume](const auto& c) { return c * inv_volume; });
+
+    return concentration;
+}
+
 } // Anonymous namespace
 
 namespace Opm {
 
 TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
-                           const Deck&                        deck)
+                           const Deck&                        deck,
+                           const FieldPropsManager&           field_props)
 {
     using TR = ParserKeywords::TRACER;
 
@@ -127,38 +164,23 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
             //    unit_system.getDimension(UnitSystem::measure::liquid_surface_volume).getSIScaling();
         }
 
-        if (std::string tracer_field = "TBLKF" + name; deck.hasKeyword(tracer_field)) {
-            const auto& tracer_keyword = deck[tracer_field].back();
-            auto free_concentration = tracer_keyword.getRecord(0).getItem(0).getData<double>();
-            logger(tracer_keyword.location().format(
-                "Loading tracer concentration from {keyword} in {file} line {line}"));
-
-            std::ranges::transform(free_concentration,
-                                   free_concentration.begin(),
-                                   [inv_volume](const auto& c) { return c * inv_volume; });
-
-            if (std::string tracer_field_solution = "TBLKS" + name;
-                deck.hasKeyword(tracer_field_solution))
+        if (auto free_concentration = load_block_concentration
+                ("TBLKF" + name, deck, field_props, inv_volume, logger);
+            free_concentration.has_value())
+        {
+            if (auto solution_concentration = load_block_concentration
+                    ("TBLKS" + name, deck, field_props, inv_volume, logger);
+                solution_concentration.has_value())
             {
-                const auto& tracer_keyword_solution = deck[tracer_field_solution].back();
-                auto solution_concentration
-                    = tracer_keyword_solution.getRecord(0).getItem(0).getData<double>();
-                logger(tracer_keyword_solution.location().format(
-                    "Loading tracer concentration from {keyword} in {file} line {line}"));
-
-                std::ranges::transform(solution_concentration,
-                                       solution_concentration.begin(),
-                                       [inv_volume](const auto& c) { return c * inv_volume; });
-
                 this->tracers.emplace_back(name,
                                            unit_string,
                                            phase,
-                                           std::move(free_concentration),
-                                           std::move(solution_concentration));
+                                           std::move(*free_concentration),
+                                           std::move(*solution_concentration));
                 continue;
             }
 
-            this->tracers.emplace_back(name, unit_string, phase, std::move(free_concentration));
+            this->tracers.emplace_back(name, unit_string, phase, std::move(*free_concentration));
             continue;
         }
 
