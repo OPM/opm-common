@@ -2120,6 +2120,15 @@ void FieldProps::handle_operation(const Section      section,
 
         box.update(record);
 
+        if ((section == Section::GRID) &&
+            (keyword.name() == ParserKeywords::EQUALS::keywordName) &&
+            (Fieldprops::keywords::GRID::geometry_keywords.count(target_kw) == 1))
+        {
+            // DX, DY, DZ and TOPS belong to the grid; EclipseGrid reads
+            // these records when it builds the block-centred geometry.
+            continue;
+        }
+
         if (auto tran_iter = this->tran.find(target_kw);
             FieldProps::supported<double>(target_kw) ||
             (tran_iter != this->tran.end()))
