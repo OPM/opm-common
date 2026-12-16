@@ -1,0 +1,10 @@
+{
+  "name": "PERFORMANCE_PROBE_OPM",
+  "sections": [
+    "SUMMARY"
+  ],
+  "comment": "Performance summary vectors supported only by OPM Flow. EFF_TCPU: cumulative CPU time (seconds) spent on simulation work, excluding time waiting for other models in a reservoir coupling run",
+  "deck_names": [
+    "EFF_TCPU"
+  ]
+}

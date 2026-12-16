@@ -3885,6 +3885,56 @@ BOOST_AUTO_TEST_CASE(EXTRA)
                         R"(Summary vector "FOPR" must be positive)");
 }
 
+BOOST_AUTO_TEST_CASE(EFF_TCPU)
+{
+    setup cfg( "test_eff_cpu");
+
+    {
+        auto writer = out::Summary {
+            cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+        };
+
+        auto st = SummaryState {
+            TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+        };
+
+        auto values = out::Summary::DynamicSimulatorState{};
+        values.well_solution = &cfg.wells;
+
+        const auto eval_step = [&](const int step, const double tcpu, const double eff_cpu)
+        {
+            const auto single_values = out::Summary::
+                DynamicSimulatorState::GlobalProcessParameters {
+                std::pair { std::string { "TCPU" }, tcpu },
+                std::pair { std::string { "EFF_TCPU" }, eff_cpu },
+            };
+
+            values.single_values = &single_values;
+
+            writer.eval(step, step*day, values, st);
+            writer.add_timestep(st, step, step, /* isSubstep = */ false);
+        };
+
+        eval_step(0, 0.0, 0.0);
+        eval_step(1, 10.0, 4.0);
+        eval_step(2, 20.0, 7.5);
+
+        writer.write();
+    }
+
+    auto res = readsum( cfg.name );
+    const auto* resp = res.get();
+
+    BOOST_REQUIRE_MESSAGE(ecl_sum_has_key(resp, "EFF_TCPU"), R"(Summary vector "EFF_TCPU" MUST exist)");
+    BOOST_CHECK_EQUAL(resp->get_unit("EFF_TCPU"), "SECONDS");
+
+    // EFF_TCPU is independent of TCPU.
+    BOOST_CHECK_CLOSE(10.0, ecl_sum_get_general_var(resp, 1, "TCPU"), 1.0e-5);
+    BOOST_CHECK_CLOSE(20.0, ecl_sum_get_general_var(resp, 2, "TCPU"), 1.0e-5);
+    BOOST_CHECK_CLOSE( 4.0, ecl_sum_get_general_var(resp, 1, "EFF_TCPU"), 1.0e-5);
+    BOOST_CHECK_CLOSE( 7.5, ecl_sum_get_general_var(resp, 2, "EFF_TCPU"), 1.0e-5);
+}
+
 struct MessageBuffer
 {
   std::stringstream str_;
