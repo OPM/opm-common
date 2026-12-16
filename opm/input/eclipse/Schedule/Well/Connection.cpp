@@ -46,8 +46,6 @@
 #include <vector>
 
 namespace {
-    constexpr bool restartDefaultSatTabId = true;
-
     Opm::Connection::CTFProperties
     collectCTFProps(const Opm::RestartIO::RstConnection& rst_conn)
     {
@@ -150,7 +148,9 @@ namespace Opm
         , m_ctfkind        (rst_connection.cf_kind)
         , m_global_index   (grid.get_cell(this->ijk[0], this->ijk[1], this->ijk[2]).global_index)
         , m_sort_value     (rst_connection.rst_index)
-        , m_defaultSatTabId(restartDefaultSatTabId)
+          // The restart file holds zero for a connection which uses the
+          // saturation function table of its cell.
+        , m_defaultSatTabId(rst_connection.drain_sat_table <= 0)
         , segment_number   (rst_connection.segment)
     {
         if (this->m_defaultSatTabId) {
