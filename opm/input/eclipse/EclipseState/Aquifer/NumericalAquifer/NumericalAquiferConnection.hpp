@@ -32,6 +32,7 @@ namespace Opm {
     class EclipseGrid;
     class Deck;
     class DeckRecord;
+    class KeywordLocation;
 
     struct NumericalAquiferConnection
     {
@@ -73,7 +74,8 @@ namespace Opm {
 
     private:
         static std::vector<NumericalAquiferConnection>
-                connectionsFromSingleRecord(const EclipseGrid& grid, const DeckRecord& record);
+                connectionsFromSingleRecord(const EclipseGrid& grid, const DeckRecord& record,
+                                            std::size_t recordIndex, const KeywordLocation& location);
     };
 }
 
