@@ -512,6 +512,98 @@ namespace Opm {
             }
         }
 
+        /// \name Schedule held in full by one process only
+        ///
+        /// The other processes hold a partial schedule: what every report
+        /// step needs to know about the run, a reduced copy of each report
+        /// step (ScheduleState::reduced()), the last report step, and the
+        /// report steps sent to them since.  Accessing the left-out parts of a
+        /// report step throws std::logic_error.  The raw schedule keywords are
+        /// not sent, so a partial schedule cannot apply actions.
+        ///@{
+
+        /// Everything a partial schedule holds before any report step is
+        /// sent.  Unpacking makes this schedule a partial one.
+        template<class Serializer>
+        void serializePartialBase(Serializer& serializer)
+        {
+            serializer(this->m_static);
+            serializer(this->action_wgnames);
+            serializer(this->potential_wellopen_patterns);
+            serializer(this->exit_status);
+            serializer(this->restart_output);
+            serializer(this->completed_cells);
+            serializer(this->completed_cells_lgr);
+            serializer(this->completed_cells_lgr_map);
+            serializer(this->m_treat_critical_as_non_critical);
+            serializer(this->current_report_step);
+            serializer(this->m_lowActionParsingStrictness);
+            serializer(this->simUpdateFromPython);
+
+            if (serializer.isSerializing()) {
+                std::vector<ScheduleState> reduced;
+                reduced.reserve(this->snapshots.size());
+                for (const auto& snapshot : this->snapshots) {
+                    reduced.push_back(snapshot.reduced());
+                }
+                serializer(reduced);
+            }
+            else {
+                serializer(this->snapshots);
+                for (auto& snapshot : this->snapshots) {
+                    snapshot.markReduced();
+                }
+                this->m_held.assign(this->snapshots.size(), false);
+            }
+
+            if (! this->snapshots.empty()) {
+                this->serializeReportStep(serializer, this->snapshots.size() - 1);
+            }
+        }
+
+        /// One report step in full, with the run's exit status and restart
+        /// output events, which actions may have changed.
+        template<class Serializer>
+        void serializeReportStep(Serializer& serializer, std::size_t report_step)
+        {
+            serializer(report_step);
+            serializer(this->exit_status);
+            serializer(this->restart_output);
+            if (serializer.isSerializing()) {
+                serializer(this->snapshots.at(report_step));
+                return;
+            }
+
+            auto state = ScheduleState{};
+            serializer(state);
+            for (const auto& well : state.wells) {
+                if (well.second) {
+                    well.second->updateUnitSystem(&m_static.m_unit_system);
+                }
+            }
+            this->snapshots.at(report_step) = std::move(state);
+            this->m_held.at(report_step) = true;
+        }
+
+        /// Whether this process holds only part of the schedule.
+        bool isPartial() const
+        {
+            return ! this->m_held.empty();
+        }
+
+        /// Whether this process holds report step \p report_step in full.
+        bool hasReportStep(const std::size_t report_step) const
+        {
+            return ! this->isPartial()
+                || ((report_step < this->m_held.size()) && this->m_held[report_step]);
+        }
+
+        /// In a partial schedule, replaces the report steps before \p
+        /// report_step, except the last one, by their reduced copies.
+        void dropReportStepsBefore(std::size_t report_step);
+
+        ///@}
+
         template <typename T>
         std::vector<std::pair<std::size_t,  T>> unique() const
         {
@@ -551,6 +643,8 @@ namespace Opm {
         std::unordered_set<std::string> potential_wellopen_patterns{}; // Set of well name patterns that potentially can open
         std::optional<int> exit_status{};
         std::vector<ScheduleState> snapshots{};
+        /// Report steps held in full; empty for a full schedule.
+        std::vector<bool> m_held{};
         WriteRestartFileEvents restart_output{};
         CompletedCells completed_cells{};
         std::vector<CompletedCells> completed_cells_lgr{};

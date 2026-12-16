@@ -151,7 +151,7 @@ public:
         m_ptrmap.clear();
         m_op = Operation::PACK;
         (*this)(data);
-        m_ptrmap.clear();
+        commitSentPointers();
     }
 
     //! \brief Call this to serialize data.
@@ -169,7 +169,7 @@ public:
         m_ptrmap.clear();
         m_op = Operation::PACK;
         variadic_call(data...);
-        m_ptrmap.clear();
+        commitSentPointers();
     }
 
     //! \brief Call this to de-serialize data.
@@ -179,6 +179,7 @@ public:
     void unpack(T& data)
     {
         m_position = 0;
+        m_unresolved = 0;
         m_ptrmap.clear();
         m_op = Operation::UNPACK;
         (*this)(data);
@@ -192,6 +193,7 @@ public:
     void unpack(Args&... data)
     {
         m_position = 0;
+        m_unresolved = 0;
         m_ptrmap.clear();
         m_op = Operation::UNPACK;
         variadic_call(data...);
@@ -208,6 +210,39 @@ public:
     bool isSerializing() const
     {
         return m_op != Operation::UNPACK;
+    }
+
+    //! \brief Remember shared objects across pack() or unpack() calls.
+    //! \details A shared object is then sent once; later messages only refer
+    //! to it. The packing side keeps every object it sent alive, so that its
+    //! address is not reused for another object. The unpacking side keeps only
+    //! weak references, and counts references to objects it no longer has (see
+    //! unresolvedPointers()), which the sender must then send again in full.
+    //! Changes the message format, which both sides must agree on.
+    void setPersistentPointers(const bool persistent)
+    {
+        m_persistent = persistent;
+        clearPersistentPointers();
+    }
+
+    //! \brief Forget the shared objects sent or received so far.
+    void clearPersistentPointers()
+    {
+        m_sent.clear();
+        m_received.clear();
+    }
+
+    //! \brief Drops the records of received objects that no longer exist.
+    void prunePersistentPointers()
+    {
+        std::erase_if(m_received, [](const auto& entry) { return entry.second.expired(); });
+    }
+
+    //! \brief Number of shared objects the last unpack() could not resolve.
+    //! \details Their pointers are left empty, so the unpacked data must not be used.
+    std::size_t unresolvedPointers() const
+    {
+        return m_unresolved;
     }
 
 protected:
@@ -567,6 +602,10 @@ protected:
         (*this)(data_ptr);
         if (!data_ptr)
             return;
+        if (m_persistent) {
+            persistent_shared_ptr(data, data_ptr);
+            return;
+        }
         if (m_op == Operation::PACK || m_op == Operation::PACKSIZE) {
             if (m_ptrmap.count(data_ptr) == 0) {
                 (*this)(*data);
@@ -581,6 +620,51 @@ protected:
                 const_cast<PtrType&>(data) = std::static_pointer_cast<T1>(m_ptrmap[data_ptr]);
             }
         }
+    }
+
+    //! \brief Handler for shared pointers in persistent mode: a flag tells
+    //! whether the object follows or is one sent before.
+    template<class PtrType>
+    void persistent_shared_ptr(const PtrType& data, const std::uintptr_t data_ptr)
+    {
+        using T1 = typename PtrType::element_type;
+        if (m_op == Operation::PACK || m_op == Operation::PACKSIZE) {
+            const bool known = m_sent.count(data_ptr) > 0 || m_ptrmap.count(data_ptr) > 0;
+            const std::uint8_t body = known ? 0 : 1;
+            (*this)(body);
+            if (body) {
+                if (m_op == Operation::PACK) {
+                    m_ptrmap[data_ptr] = std::static_pointer_cast<void>(data);
+                } else {
+                    m_ptrmap[data_ptr].reset();
+                }
+                (*this)(*data);
+            }
+        } else {  // m_op == Operation::UNPACK
+            std::uint8_t body = 0;
+            (*this)(body);
+            if (body) {
+                const_cast<PtrType&>(data) = std::make_shared<T1>();
+                m_received[data_ptr] = std::static_pointer_cast<void>(data);
+                (*this)(*data);
+                return;
+            }
+            const auto it = m_received.find(data_ptr);
+            auto object = (it != m_received.end()) ? it->second.lock() : std::shared_ptr<void>{};
+            if (!object) {
+                ++m_unresolved;
+            }
+            const_cast<PtrType&>(data) = std::static_pointer_cast<T1>(object);
+        }
+    }
+
+    //! \brief Ends a pack(): in persistent mode the objects sent are remembered.
+    void commitSentPointers()
+    {
+        if (m_persistent) {
+            m_sent.merge(m_ptrmap);
+        }
+        m_ptrmap.clear();
     }
 
     template<class PtrType>
@@ -609,6 +693,10 @@ protected:
     std::size_t m_position = 0; //!< Current position in buffer
     std::vector<char> m_buffer; //!< Buffer for serialized data
     std::map<std::uintptr_t, std::shared_ptr<void>> m_ptrmap; //!< Map to keep track of which pointer data has been serialized and actual pointers during unpacking
+    bool m_persistent = false; //!< Whether shared objects are remembered across messages
+    std::map<std::uintptr_t, std::shared_ptr<void>> m_sent; //!< Objects sent in earlier messages, kept alive
+    std::unordered_map<std::uintptr_t, std::weak_ptr<void>> m_received; //!< Objects received in earlier messages
+    std::size_t m_unresolved = 0; //!< References the last unpack() could not resolve
 };
 
 }

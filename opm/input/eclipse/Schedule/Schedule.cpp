@@ -2603,6 +2603,9 @@ File {} line {}.)", pattern, location.keyword, location.filename, location.linen
 
         std::vector<Well *> unique_wells;
         for (std::size_t step = reportStep; step < this->snapshots.size(); step++) {
+            if (! this->hasReportStep(step)) {
+                continue;
+            }
             auto& well = this->snapshots[step].wells.get(well_name);
             if (unique_wells.empty() || (!(*unique_wells.back() == well)))
                 unique_wells.push_back( &well );
@@ -3420,6 +3423,21 @@ bool Schedule::cmp(const Schedule& sched1, const Schedule& sched2, std::size_t r
 
 const ScheduleState& Schedule::back() const {
     return this->snapshots.back();
+}
+
+void Schedule::dropReportStepsBefore(const std::size_t report_step)
+{
+    if (! this->isPartial() || this->snapshots.empty()) {
+        return;
+    }
+
+    const auto end = std::min(report_step, this->snapshots.size() - 1);
+    for (std::size_t step = 0; step < end; ++step) {
+        if (this->m_held[step]) {
+            this->snapshots[step] = this->snapshots[step].reduced();
+            this->m_held[step] = false;
+        }
+    }
 }
 
 const ScheduleState& Schedule::operator[](std::size_t index) const {

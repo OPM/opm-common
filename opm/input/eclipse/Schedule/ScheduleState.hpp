@@ -99,6 +99,10 @@ namespace Opm {
     class WellTestConfig;
     class WListManager;
 
+    /// Throws std::logic_error for an access to the parts of a report step
+    /// that a process holding only part of the schedule does not hold.
+    [[noreturn]] void throwScheduleStateNotHeld();
+
     /*
       The purpose of the ScheduleState class is to hold the entire Schedule
       information, i.e. wells and groups and so on, at exactly one point in
@@ -133,6 +137,9 @@ namespace Opm {
         class ptr_member {
         public:
             const T& get() const {
+                if (!this->m_data) {
+                    throwScheduleStateNotHeld();
+                }
                 return *this->m_data;
             }
 
@@ -155,7 +162,12 @@ namespace Opm {
             }
 
             const T& operator()() const {
-                return *this->m_data;
+                return this->get();
+            }
+
+            void reset()
+            {
+                this->m_data.reset();
             }
 
             template<class Serializer>
@@ -184,6 +196,7 @@ namespace Opm {
         class map_member {
         public:
             std::vector<K> keys() const {
+                this->checkHeld();
                 std::vector<K> key_vector;
                 std::ranges::transform(this->m_data, std::back_inserter(key_vector),
                                        [](const auto& pair) { return pair.first; });
@@ -193,6 +206,7 @@ namespace Opm {
 
             template <typename Predicate>
             const T* find(Predicate&& predicate) const {
+                this->checkHeld();
                 const auto iter = std::ranges::find_if(this->m_data, std::forward<Predicate>(predicate));
                 if (iter == this->m_data.end()) {
                     return nullptr;
@@ -203,6 +217,7 @@ namespace Opm {
 
 
             const std::shared_ptr<T> get_ptr(const K& key) const {
+                this->checkHeld();
                 auto iter = this->m_data.find(key);
                 if (iter != this->m_data.end())
                     return iter->second;
@@ -217,14 +232,17 @@ namespace Opm {
             }
 
             void update(const K& key, std::shared_ptr<T> value) {
+                this->checkHeld();
                 this->m_data.insert_or_assign(key, std::move(value));
             }
 
             void erase(const K& key) {
+                this->checkHeld();
                 this->m_data.erase(key);
             }
 
             void update(T object) {
+                this->checkHeld();
                 auto key = object.name();
                 this->m_data[key] = std::make_shared<T>( std::move(object) );
             }
@@ -242,15 +260,18 @@ namespace Opm {
             }
 
             const T& get(const K& key) const {
+                this->checkHeld();
                 return *this->m_data.at(key);
             }
 
             T& get(const K& key) {
+                this->checkHeld();
                 return *this->m_data.at(key);
             }
 
 
             std::vector<std::reference_wrapper<const T>> operator()() const {
+                this->checkHeld();
                 std::vector<std::reference_wrapper<const T>> as_vector;
                 for (const auto& [_, elm_ptr] : this->m_data) {
                     (void)_;
@@ -261,6 +282,7 @@ namespace Opm {
 
 
             std::vector<std::reference_wrapper<T>> operator()() {
+                this->checkHeld();
                 std::vector<std::reference_wrapper<T>> as_vector;
                 for (const auto& [_, elm_ptr] : this->m_data) {
                     (void)_;
@@ -287,15 +309,26 @@ namespace Opm {
 
 
             std::size_t size() const {
+                this->checkHeld();
                 return this->m_data.size();
             }
 
             typename std::unordered_map<K, std::shared_ptr<T>>::const_iterator begin() const {
+                this->checkHeld();
                 return this->m_data.begin();
             }
 
             typename std::unordered_map<K, std::shared_ptr<T>>::const_iterator end() const {
+                this->checkHeld();
                 return this->m_data.end();
+            }
+
+            /// Empty the map and make further access throw std::logic_error,
+            /// for a report step held by another process.
+            void setNotHeld()
+            {
+                this->m_data.clear();
+                this->m_held = false;
             }
 
 
@@ -314,7 +347,15 @@ namespace Opm {
             }
 
         private:
+            void checkHeld() const
+            {
+                if (!this->m_held) {
+                    throwScheduleStateNotHeld();
+                }
+            }
+
             std::unordered_map<K, std::shared_ptr<T>> m_data;
+            bool m_held{true};
         };
 
         struct BHPDefaults {
@@ -476,6 +517,18 @@ namespace Opm {
 
         bool operator==(const ScheduleState& other) const;
         static ScheduleState serializationTestObject();
+
+        /// Copy for a process that does not hold this report step: the dates,
+        /// TUNING and other small settings, events, and the output (RPT, RFT
+        /// and restart), oil vaporisation, BHP default, SOURCE, WCYCLE and
+        /// reservoir coupling configurations. The wells, groups, VFP tables,
+        /// networks and the rest are left out and throw std::logic_error when
+        /// accessed.
+        ScheduleState reduced() const;
+
+        /// Makes the left-out parts of a copy made by reduced() throw again
+        /// after it was deserialized.
+        void markReduced();
 
         // ---- TUNING ----
         void update_tuning(Tuning tuning);
