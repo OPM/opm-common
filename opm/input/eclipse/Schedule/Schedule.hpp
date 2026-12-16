@@ -598,9 +598,9 @@ namespace Opm {
                 || ((report_step < this->m_held.size()) && this->m_held[report_step]);
         }
 
-        /// In a partial schedule, replaces the report steps before \p
-        /// report_step, except the last one, by their reduced copies.
-        void dropReportStepsBefore(std::size_t report_step);
+        /// In a partial schedule, replaces the report steps in [\p begin,
+        /// \p end), except the last one, by their reduced copies.
+        void dropReportSteps(std::size_t begin, std::size_t end);
 
         ///@}
 

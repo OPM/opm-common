@@ -448,7 +448,11 @@ namespace Opm {
     }
 
     time_point Schedule::getStartTime() const {
-        return this->m_sched_deck[0].start_time();
+        // A partial schedule has no schedule keywords, but the first report
+        // step starts at the same time.
+        return this->isPartial()
+            ? this->snapshots.front().start_time()
+            : this->m_sched_deck[0].start_time();
     }
 
     time_point Schedule::getEndTime() const {
@@ -3425,14 +3429,14 @@ const ScheduleState& Schedule::back() const {
     return this->snapshots.back();
 }
 
-void Schedule::dropReportStepsBefore(const std::size_t report_step)
+void Schedule::dropReportSteps(const std::size_t begin, const std::size_t end)
 {
     if (! this->isPartial() || this->snapshots.empty()) {
         return;
     }
 
-    const auto end = std::min(report_step, this->snapshots.size() - 1);
-    for (std::size_t step = 0; step < end; ++step) {
+    const auto stop = std::min(end, this->snapshots.size() - 1);
+    for (std::size_t step = begin; step < stop; ++step) {
         if (this->m_held[step]) {
             this->snapshots[step] = this->snapshots[step].reduced();
             this->m_held[step] = false;

@@ -618,6 +618,7 @@ BOOST_AUTO_TEST_CASE(PartialSchedule)
     BOOST_CHECK(partial.back() == sched.back());
     BOOST_CHECK(partial.hasReportStep(num_steps - 1));
     BOOST_CHECK(partial.getUnits() == sched.getUnits());
+    BOOST_CHECK(partial.getStartTime() == sched.getStartTime());
     for (std::size_t step = 0; step + 1 < num_steps; ++step) {
         BOOST_CHECK(! partial.hasReportStep(step));
         BOOST_CHECK(partial[step].start_time() == sched[step].start_time());
@@ -643,11 +644,12 @@ BOOST_AUTO_TEST_CASE(PartialSchedule)
         full.pack(ReportStep{sched, step});
         BOOST_CHECK_LT(persistent_size, full.buffer().size());
 
-        partial.dropReportStepsBefore(step);
+        partial.dropReportSteps(0, step);
         if (step > 0) {
             BOOST_CHECK(! partial.hasReportStep(step - 1) || (step - 1 == num_steps - 1));
         }
         receiver.prunePersistentPointers();
+        sender.prunePersistentPointers();
     }
     BOOST_CHECK(partial.hasReportStep(num_steps - 1));
     BOOST_CHECK(partial.back() == sched.back());
@@ -717,10 +719,91 @@ BOOST_AUTO_TEST_CASE(PartialScheduleUnresolved)
     BOOST_CHECK(partial[2] == sched[2]);
 
     // Objects the receiver dropped are not resolved either.
-    partial.dropReportStepsBefore(3);
+    partial.dropReportSteps(0, 3);
     receiver.prunePersistentPointers();
     sender.pack(ReportStep{sched, 1});
     receiver.receive(sender);
     { auto message = ReportStep{partial, 0}; receiver.unpack(message); }
     BOOST_CHECK_GT(receiver.unresolvedPointers(), std::size_t{0});
+}
+
+namespace {
+
+struct Inner
+{
+    std::vector<int> values{};
+    std::shared_ptr<std::vector<int>> nested{};
+
+    template<class Serializer>
+    void serializeOp(Serializer& serializer)
+    {
+        serializer(values);
+        serializer(nested);
+    }
+};
+
+struct Outer
+{
+    std::shared_ptr<Inner> first{};
+    std::shared_ptr<Inner> second{};
+
+    template<class Serializer>
+    void serializeOp(Serializer& serializer)
+    {
+        serializer(first);
+        serializer(second);
+    }
+};
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(PersistentPointersChangedInPlace)
+{
+    MessageSerializer sender(true);
+    MessageSerializer receiver(true);
+
+    auto shared = std::make_shared<std::vector<int>>(std::vector<int>{1, 2, 3});
+    Outer sent;
+    sent.first = std::make_shared<Inner>(Inner{{4, 5}, shared});
+    sent.second = sent.first;
+
+    Outer received;
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(received);
+    BOOST_REQUIRE(received.first);
+    BOOST_CHECK(received.first == received.second);
+    BOOST_CHECK(received.first->values == sent.first->values);
+    BOOST_CHECK(*received.first->nested == *shared);
+    const auto first_size = sender.buffer().size();
+
+    // Unchanged: only references.
+    const auto kept = received.first;
+    Outer again;
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(again);
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+    BOOST_CHECK(again.first == kept);
+    BOOST_CHECK_LT(sender.buffer().size(), first_size);
+
+    // A shared object inside an object sent before changes in place: the
+    // receiver's copy changes in place too.
+    shared->push_back(6);
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(again);
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+    BOOST_CHECK(again.first == kept);
+    BOOST_CHECK(*kept->nested == *shared);
+
+    // A new object.
+    sent.second = std::make_shared<Inner>(Inner{{7}, nullptr});
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(again);
+    BOOST_CHECK(again.first == kept);
+    BOOST_CHECK(again.second != kept);
+    BOOST_CHECK(again.second->values == std::vector<int>{7});
+    BOOST_CHECK(!again.second->nested);
 }
