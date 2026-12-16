@@ -29,6 +29,8 @@
 
 #include <opm/input/eclipse/EclipseState/WagHysteresisConfig.hpp>
 
+#include <opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp>
+
 #include <opm/material/common/EnsureFinalized.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/fluidmatrixinteractions/EclEpsConfig.hpp>
@@ -212,6 +214,75 @@ public:
         return result;
     }
 
+    // ===============================================================
+    // SPHYST support (krHysteresisModel = 10, Spiteri et al. 2005).
+    // Raw keyword values, from the global storage set in readDeck.cpp.
+    // ===============================================================
+    bool sphystEnabled() const
+    {
+        return Opm::EclSphystGlobal::enabled;
+    }
+
+    double alphaSP() const
+    {
+        return Opm::EclSphystGlobal::alphaSP;
+    }
+
+    double betaSP() const
+    {
+        return Opm::EclSphystGlobal::betaSP;
+    }
+
+    double gammaSP() const
+    {
+        return Opm::EclSphystGlobal::gammaSP;
+    }
+
+    double shiftSP() const
+    {
+        return Opm::EclSphystGlobal::shiftSP;
+    }
+
+    double remobFac() const
+    {
+        return Opm::EclSphystGlobal::remobFac;
+    }
+
+    // Parameters used in the Spiteri equations. Remobilization (REMOB_FAC)
+    // scales BetaSP and adjusts GammaSP; AlphaSP (initial slope) is unchanged.
+    Scalar spiteriAlpha() const
+    {
+        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (AlphaSP)");
+        return Scalar(alphaSP());
+    }
+
+    // BetaSP is scaled by REMOB_FAC: beta_nt = REMOB_FAC * beta_t
+    Scalar spiteriBeta() const
+    {
+        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (BetaSP)");
+        return Scalar(betaSP() * remobFac());
+    }
+
+    // GammaSP is gamma_t. gamma_nt = gamma_t + correction; the correction is
+    // exactly 0 for REMOB_FAC = 1. BetaSP is beta_t (unscaled), Snmaxd() = Sgi,max.
+    Scalar spiteriGamma() const
+    {
+        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (GammaSP)");
+
+        return Scalar(gammaSP()
+            + (remobFac() - 1.0) * betaSP()
+              * (gammaSP() * (1.0 - alphaSP()) * Snmaxd() + 2.0)
+            / ( (1.0 - alphaSP() + 2.0 * betaSP() * Snmaxd())
+              * (1.0 - alphaSP() + remobFac() * betaSP() * Snmaxd()) ));
+    }
+
+    Scalar spiteriShift() const
+    {
+        assert(sphystEnabled() && "SPHYST keyword is required for krHysteresisModel=10 (ShiftSP)");
+        return Scalar(shiftSP());
+    }
+    // ===============================================================
+
     /*!
      * \brief Calculate all dependent quantities once the independent
      *        quantities of the parameter object have been set.
@@ -219,7 +290,7 @@ public:
     void finalize()
     {
         if (config().enableHysteresis()) {
-            if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().pcHysteresisModel() == 0) {
+            if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().krHysteresisModel() == 10 || config().pcHysteresisModel() == 0) {
                 C_ = 1.0/(Sncri_ - Sncrd_ + saturationEpsilon_) - 1.0/(Snmaxd_ - Sncrd_);
                 curvatureCapPrs_ =  config().curvatureCapPrs();
             }
@@ -274,7 +345,7 @@ public:
 
         if (!config().enableHysteresis())
             return;
-        if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().pcHysteresisModel() == 0 || gasOilHysteresisWAG()) {
+        if (config().krHysteresisModel() == 2 || config().krHysteresisModel() == 3 || config().krHysteresisModel() == 4 || config().krHysteresisModel() == 10 || config().pcHysteresisModel() == 0 || gasOilHysteresisWAG()) {
             Swco_ = info.Swl;
             if (twoPhaseSystem == EclTwoPhaseSystemType::GasOil) {
                 Sncrd_ = info.Sgcr + info.Swl;
@@ -546,7 +617,7 @@ public:
 
     Scalar SwTrapped() const
     {
-        if( config().krHysteresisModel() == 0 || config().krHysteresisModel() == 2)
+        if( config().krHysteresisModel() == 0 || config().krHysteresisModel() == 2 || config().krHysteresisModel() == 10)
             return Swcrd_;
 
         if( config().krHysteresisModel() == 1 || config().krHysteresisModel() == 3)
@@ -1071,6 +1142,20 @@ private:
                         ((1.0 + config().modParamTrapped()*(Snmaxd_ - snhy)) + C_ * (snhy - Sncrd_));
             }
             else {
+                Sncrt_ = Sncrd_;
+            }
+        } else if (config().krHysteresisModel() == 10) {
+            // Spiteri trapping model using the SPHYST parameters
+            const Scalar snhy = 1.0 - krnSwMdc_;
+            if (snhy > Sncrd_) {
+                if (spiteriShift() == Scalar(0.0)) {
+                    // Option 1: The original Spiteri trapping function
+                    Sncrt_ = max(Scalar(0.0), min(snhy, snhy * (spiteriAlpha() - spiteriBeta() * snhy)));
+                } else {
+                    // Option 2: Land trapping function for Carlson
+                    Sncrt_ = snhy / (1.0 + spiteriShift() * snhy);
+                }
+            } else {
                 Sncrt_ = Sncrd_;
             }
         }

@@ -1470,6 +1470,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/fluidmatrixinteractions/EclHysteresisConfig.hpp
   opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLaw.hpp
   opm/material/fluidmatrixinteractions/EclHysteresisTwoPhaseLawParams.hpp
+  opm/material/fluidmatrixinteractions/EclSphystGlobal.hpp
   opm/material/fluidmatrixinteractions/EclMaterialLawHystParams.hpp
   opm/material/fluidmatrixinteractions/EclMaterialLawInitParams.hpp
   opm/material/fluidmatrixinteractions/EclMaterialLawManager.hpp
