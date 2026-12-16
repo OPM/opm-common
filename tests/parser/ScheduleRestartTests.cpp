@@ -48,6 +48,7 @@
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 #include <opm/input/eclipse/Schedule/UDQ/UDQState.hpp>
+#include <opm/input/eclipse/Schedule/Well/Connection.hpp>
 #include <opm/input/eclipse/Schedule/Well/WListManager.hpp>
 #include <opm/input/eclipse/Schedule/Well/Well.hpp>
 #include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
@@ -1411,6 +1412,66 @@ WCONPROD
   'OP2' 'OPEN' 'ORAT' 100 4* 50 /
 /
 )").empty(), "Well controlled after restart must NOT trigger");
+}
+
+BOOST_AUTO_TEST_CASE(RestartConnectionSaturationTable)
+{
+    WorkArea work {};
+
+    // The upper connection has its own saturation function table (COMPDAT
+    // item 7), the lower one uses the table of its cell.
+    const auto schedule = std::string { R"(WELSPECS
+  'OP1' 'G1' 1 1 1* 'OIL' /
+/
+
+COMPDAT
+  'OP1' 1 1 1 1 'OPEN' 2 /
+  'OP1' 1 1 2 2 'OPEN' /
+/
+
+WCONPROD
+  'OP1' 'OPEN' 'ORAT' 100 4* 50 /
+/
+
+TSTEP
+  4*1.0 /
+)" };
+
+    const auto restart_step = 2;
+
+    write_file("BASE.DATA", time_of_day_deck("", schedule));
+    write_restart_file("BASE", restart_step);
+    write_file("RESTART.DATA",
+               time_of_day_deck(fmt::format("RESTART\n  'BASE' {} /\n", restart_step),
+                                "SKIPREST\n\n" + schedule));
+
+    auto parser = Parser{};
+    const auto restart_deck = parser.parseFile("RESTART.DATA");
+    const auto es = EclipseState { restart_deck };
+
+    auto rst_file = std::make_shared<EclIO::ERst>("BASE.X0002");
+    auto rst_view = std::make_shared<EclIO::RestartFileView>(std::move(rst_file), restart_step);
+    const auto rst_state = RestartIO::RstState::load(std::move(rst_view), es.runspec(), parser);
+
+    auto parseContext = ParseContext{};
+    auto errors = ErrorGuard{};
+    const auto sched = Schedule {
+        restart_deck, es, parseContext, errors,
+        std::make_shared<Python>(), false, false, true, {}, &rst_state
+    };
+
+    const auto& connections = sched.getWell("OP1", restart_step).getConnections();
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{2});
+
+    const auto& own_table = connections.getFromIJK(0, 0, 0);
+    BOOST_CHECK_MESSAGE(! own_table.getDefaultSatTabId(),
+                        "Connection with its own saturation function table must keep it over a restart");
+    BOOST_CHECK_EQUAL(own_table.satTableId(), 2);
+
+    const auto& cell_table = connections.getFromIJK(0, 0, 1);
+    BOOST_CHECK_MESSAGE(cell_table.getDefaultSatTabId(),
+                        "Connection without its own saturation function table must use that of its cell");
+    BOOST_CHECK_EQUAL(cell_table.satTableId(), 1);
 }
 
 BOOST_AUTO_TEST_CASE(RestartActionMinWait)
