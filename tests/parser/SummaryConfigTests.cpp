@@ -1432,6 +1432,14 @@ BOOST_AUTO_TEST_CASE( SUMMARY_MISC) {
         const auto summary = createSummary( "PERFORMA\n" );
         BOOST_CHECK( summary.hasKeyword( "ELAPSED" ) );
         BOOST_CHECK( !summary.hasKeyword("PERFORMA"));
+        // EFF_CPU is opt-in and not part of the PERFORMA set.
+        BOOST_CHECK( !summary.hasKeyword( "EFF_CPU" ) );
+    }
+
+    {
+        const auto summary = createSummary( "EFF_CPU\n" );
+        BOOST_CHECK( summary.hasKeyword( "EFF_CPU" ) );
+        BOOST_CHECK( !summary.hasKeyword( "TCPU" ) );
     }
 }
 
