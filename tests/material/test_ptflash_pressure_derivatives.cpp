@@ -286,6 +286,40 @@ struct OneByOneFluidState : Opm::CompositionalFluidState<Value, FluidSystem>
     void setMoleFractions(unsigned, const Container&) = delete;
 };
 
+// These adapters inherit the batch operations but customize only the
+// per-component operations that the flash must still use.
+constexpr unsigned methaneIdx = 1;
+
+struct CorrectedFluidSystem : FluidSystem
+{
+    template <class State, class Eval>
+    static auto fugacityCoefficient(const State& fs,
+                                    const ParameterCache<Eval>& cache,
+                                    unsigned phaseIdx,
+                                    unsigned compIdx)
+    {
+        const auto phi = FluidSystem::fugacityCoefficient(fs, cache, phaseIdx, compIdx);
+        return phaseIdx == gasPhaseIdx && compIdx == methaneIdx ? 1.05 * phi : phi;
+    }
+};
+
+template <class Value>
+struct TrackingFluidState : Opm::CompositionalFluidState<Value, FluidSystem>
+{
+    using Base = Opm::CompositionalFluidState<Value, FluidSystem>;
+    using Base::setMoleFraction;
+
+    void setMoleFraction(unsigned phaseIdx, unsigned compIdx, const Value& value)
+    {
+        Base::setMoleFraction(phaseIdx, compIdx, value);
+        if (phaseIdx == gasPhaseIdx && compIdx == methaneIdx) {
+            gasMethane = value;
+        }
+    }
+
+    Value gasMethane = 0.0;
+};
+
 } // anonymous namespace
 
 BOOST_GLOBAL_FIXTURE(Fixture);
@@ -337,6 +371,7 @@ BOOST_AUTO_TEST_CASE(CompositionDerivativesMatchCentralDifferences)
 {
     constexpr std::array directions{
         Direction{"CO2 against decane", 0.0, 0.0, 0.0, 1e-3, {1.0, 0.0, -1.0}},
+        Direction{"methane against decane", 0.0, 0.0, 0.0, 1e-3, {0.0, 1.0, -1.0}},
     };
     for (const auto& feed : feeds) {
         for (const auto method : methods) {
@@ -375,8 +410,53 @@ BOOST_AUTO_TEST_CASE(FluidStateWithoutSetMoleFractions)
                     const auto& actual = oneByOne.moleFraction(phaseIdx, compIdx);
                     BOOST_CHECK_EQUAL(actual.value(), expected.value());
                     BOOST_CHECK_EQUAL(actual.derivative(0), expected.derivative(0));
+
+                    // massFraction() also uses the cached sum and average molar mass.
+                    const auto mass = fs.massFraction(phaseIdx, compIdx);
+                    const auto reference = oneByOne.massFraction(phaseIdx, compIdx);
+                    BOOST_CHECK_EQUAL(mass.value(), reference.value());
+                    BOOST_CHECK_EQUAL(mass.derivative(0), reference.derivative(0));
                 }
             }
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(DerivedFluidSystemUsesCorrectedFugacity)
+{
+    using Flash = Opm::PTFlash<Scalar, CorrectedFluidSystem>;
+    using State = Opm::CompositionalFluidState<Scalar, CorrectedFluidSystem>;
+    const auto& feed = feeds.front();
+    const auto start = equalPressureSplit(feed);
+    for (const auto method : methods) {
+        auto fs = makeState<Scalar, State>(
+            baseOilPressure, baseOilPressure, baseTemperature, feed.z, start);
+        BOOST_REQUIRE(!Flash::flash_solve_scalar(fs, method, flashTolerance));
+
+        // Both the converged split and the returned coefficient must use the correction.
+        CorrectedFluidSystem::ParameterCache<Scalar> cache(fs.eosRegionIndex());
+        cache.updatePhase(fs, gasPhaseIdx);
+        const auto phi = CorrectedFluidSystem::fugacityCoefficient(
+            fs, cache, gasPhaseIdx, methaneIdx);
+        BOOST_CHECK_EQUAL(fs.fugacityCoefficient(gasPhaseIdx, methaneIdx), phi);
+        const auto gasFugacity = phi * fs.pressure(gasPhaseIdx)
+            * fs.moleFraction(gasPhaseIdx, methaneIdx);
+        BOOST_CHECK_SMALL(gasFugacity / fs.fugacity(oilPhaseIdx, methaneIdx) - 1.0,
+                          flashTolerance);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(DerivedFluidStateUsesCustomSetter)
+{
+    using Evaluation = Opm::DenseAd::Evaluation<Scalar, 1>;
+    const auto& feed = feeds.front();
+    const auto pressure = Evaluation::createVariable(baseOilPressure, 0);
+    std::array<Evaluation, numComponents> composition;
+    std::copy(feed.z.begin(), feed.z.end(), composition.begin());
+    auto fs = makeState<Evaluation, TrackingFluidState<Evaluation>>(
+        pressure, pressure, baseTemperature, composition, equalPressureSplit(feed));
+    BOOST_REQUIRE(!IsothermalFlash::solve(fs, PTFlashMethod::SsiNewton, flashTolerance));
+    const auto& methane = fs.moleFraction(gasPhaseIdx, methaneIdx);
+    BOOST_CHECK_EQUAL(fs.gasMethane.value(), methane.value());
+    BOOST_CHECK_EQUAL(fs.gasMethane.derivative(0), methane.derivative(0));
 }

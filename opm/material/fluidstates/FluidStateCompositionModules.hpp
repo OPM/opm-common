@@ -49,6 +49,9 @@ class FluidStateExplicitCompositionModule
     enum { numComponents = FluidSystem::numComponents };
 
 public:
+    // A derived state may maintain extra data in setMoleFraction().
+    using BatchCompositionState = Implementation;
+
     FluidStateExplicitCompositionModule()
     {
         for (int phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx)
