@@ -201,6 +201,9 @@ protected:
 
 public:
     //! default constructor
+{% if numDerivs < 0 %}\
+    OPM_NO_EXEC_CHECK
+{% endif %}\
     OPM_HOST_DEVICE Evaluation() : data_()
     {}
 
@@ -210,6 +213,7 @@ public:
 {% if numDerivs < 0 %}\
     //! move other function evaluation (this only makes sense for dynamically
     //! allocated Evaluations)
+    OPM_NO_EXEC_CHECK
     OPM_HOST_DEVICE Evaluation(Evaluation&& other)
         : data_(std::move(other.data_))
     { }
@@ -227,6 +231,7 @@ public:
     //
     // i.e., f(x) = c. this implies an evaluation with the given value and all
     // derivatives being zero.
+    OPM_NO_EXEC_CHECK
     template <class RhsValueType>
     OPM_HOST_DEVICE Evaluation(int numDerivatives, const RhsValueType& c)
         : data_(1 + numDerivatives, 0.0)
@@ -265,6 +270,7 @@ public:
     // create an evaluation representing a variable with the variable position of varPos
     // The value is set to c, all derivatives are zero except for the one at varPos, which is set to 1.
 {% if numDerivs < 0 %}\
+    OPM_NO_EXEC_CHECK
     template <class RhsValueType>
     OPM_HOST_DEVICE Evaluation(int nVars, const RhsValueType& c, int varPos)
         : data_(1 + nVars, 0.0)
