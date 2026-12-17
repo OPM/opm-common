@@ -35,6 +35,7 @@
 #include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/F.hpp>
+#include <opm/input/eclipse/Parser/ParserKeywords/H.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/L.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/M.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/N.hpp>
@@ -133,6 +134,84 @@ namespace {
             }
 
             std::ranges::copy(data, (regions[i].*prop).begin());
+        }
+    }
+
+    // The keywords that are given where they are not used (no THERMAL or ENTHALPY), and the
+    // combinations of the specific-heat keywords that are not consistent in a THERMAL run.
+    // Warnings only. The pressure-enthalpy formulation (ENTHALPY) takes SPECHG (and SPECHH)
+    // alone as the heat capacity of the ideal gas, and the simulator checks what it needs.
+    void warningForSpecificHeatKeywords(const Opm::PROPSSection& section,
+                                        const bool thermal,
+                                        const bool enthalpy)
+    {
+        using namespace std::string_view_literals;
+        using Opm::ParserKeywords::HEATVAP;
+        using Opm::ParserKeywords::HEATVAPE;
+        using Opm::ParserKeywords::HEATVAPS;
+        using Opm::ParserKeywords::SPECHA;
+        using Opm::ParserKeywords::SPECHB;
+        using Opm::ParserKeywords::SPECHG;
+        using Opm::ParserKeywords::SPECHH;
+
+        const bool specha = section.hasKeyword<SPECHA>();
+        const bool spechg = section.hasKeyword<SPECHG>();
+        const bool heatvap = section.hasKeyword<HEATVAP>();
+        const bool heatvaps = section.hasKeyword<HEATVAPS>();
+
+        const std::array given {
+            std::pair {"SPECHA"sv, specha},
+            std::pair {"SPECHB"sv, section.hasKeyword<SPECHB>()},
+            std::pair {"SPECHG"sv, spechg},
+            std::pair {"SPECHH"sv, section.hasKeyword<SPECHH>()},
+            std::pair {"HEATVAP"sv, heatvap},
+            std::pair {"HEATVAPE"sv, section.hasKeyword<HEATVAPE>()},
+            std::pair {"HEATVAPS"sv, heatvaps},
+        };
+        std::string names;
+        for (const auto& [name, is_given] : given) {
+            if (is_given) {
+                fmt::format_to(std::back_inserter(names), " {}", name);
+            }
+        }
+        if (names.empty()) {
+            return;
+        }
+
+        // the specific heats belong to the runs with an energy equation (THERMAL or ENTHALPY)
+        if (!thermal && !enthalpy) {
+            Opm::OpmLog::warning(fmt::format("Neither THERMAL nor ENTHALPY is specified, the "
+                                             "following keywords for the specific heat of the "
+                                             "components in PROPS section will be ignored:\n{}",
+                                             names));
+            return;
+        }
+
+        if (!thermal) {
+            return;
+        }
+
+        // SPECHA, SPECHG and HEATVAP: two of them determine the third, one of SPECHA and SPECHG
+        // is needed with HEATVAP or with a slope (SPECHB, SPECHH), and HEATVAPS goes with both
+        // SPECHA and SPECHG
+        if (specha && spechg && heatvap) {
+            Opm::OpmLog::warning("SPECHA, SPECHG and HEATVAP are all specified, but only two of "
+                                 "them may be");
+        }
+        if (heatvap && !specha && !spechg) {
+            Opm::OpmLog::warning("HEATVAP is specified without SPECHA or SPECHG, one of them is "
+                                 "needed");
+        }
+        if ((section.hasKeyword<SPECHB>() || section.hasKeyword<SPECHH>()) && !specha && !spechg) {
+            Opm::OpmLog::warning("SPECHB or SPECHH is specified without SPECHA or SPECHG, the "
+                                 "slope needs the constant term");
+        }
+        if (heatvaps && heatvap) {
+            Opm::OpmLog::warning("HEATVAPS is specified together with HEATVAP, but it goes only "
+                                 "with SPECHA and SPECHG");
+        }
+        if (heatvaps && !(specha && spechg)) {
+            Opm::OpmLog::warning("HEATVAPS is specified without both SPECHA and SPECHG");
         }
     }
 
@@ -452,6 +531,13 @@ namespace {
             std::pair {"LBCCOEF"sv, section.hasKeyword<Opm::ParserKeywords::LBCCOEF>() },
             std::pair {"FACTLI"sv,  section.hasKeyword<Opm::ParserKeywords::FACTLI>() },
             std::pair {"PARACHOR"sv, section.hasKeyword<Opm::ParserKeywords::PARACHOR>() },
+            std::pair {"SPECHA"sv,   section.hasKeyword<Opm::ParserKeywords::SPECHA>() },
+            std::pair {"SPECHB"sv,   section.hasKeyword<Opm::ParserKeywords::SPECHB>() },
+            std::pair {"SPECHG"sv,   section.hasKeyword<Opm::ParserKeywords::SPECHG>() },
+            std::pair {"SPECHH"sv,   section.hasKeyword<Opm::ParserKeywords::SPECHH>() },
+            std::pair {"HEATVAP"sv,  section.hasKeyword<Opm::ParserKeywords::HEATVAP>() },
+            std::pair {"HEATVAPE"sv, section.hasKeyword<Opm::ParserKeywords::HEATVAPE>() },
+            std::pair {"HEATVAPS"sv, section.hasKeyword<Opm::ParserKeywords::HEATVAPS>() },
         };
 
         bool any_comp_prop_kw = false;
@@ -652,6 +738,26 @@ CompositionalConfig::CompositionalConfig(const Deck& deck, const Runspec& runspe
                                           &EOSProps::critical_z_factor, this->num_comps);
     processKeyword<ParserKeywords::PARACHOR>(props_section, this->reservoir_props,
                                              &EOSProps::parachors, this->num_comps);
+    processKeyword<ParserKeywords::SPECHA>(props_section, this->reservoir_props,
+                                           &EOSProps::specific_heat_oil_a, this->num_comps);
+    processKeyword<ParserKeywords::SPECHB>(props_section, this->reservoir_props,
+                                           &EOSProps::specific_heat_oil_b, this->num_comps);
+    processKeyword<ParserKeywords::SPECHG>(props_section, this->reservoir_props,
+                                           &EOSProps::specific_heat_gas_a, this->num_comps);
+    processKeyword<ParserKeywords::SPECHH>(props_section, this->reservoir_props,
+                                           &EOSProps::specific_heat_gas_b, this->num_comps);
+    processKeyword<ParserKeywords::HEATVAP>(props_section, this->reservoir_props,
+                                            &EOSProps::heat_of_vaporization, this->num_comps);
+    processKeyword<ParserKeywords::HEATVAPE>(props_section, this->reservoir_props,
+                                             &EOSProps::heat_of_vaporization_exponent,
+                                             this->num_comps,
+                                             ParserKeywords::HEATVAPE::DATA::defaultValue);
+    processKeyword<ParserKeywords::HEATVAPS>(props_section, this->reservoir_props,
+                                             &EOSProps::heat_of_vaporization_standard,
+                                             this->num_comps);
+    warningForSpecificHeatKeywords(props_section,
+                                   deck.hasKeyword<ParserKeywords::THERMAL>(),
+                                   deck.hasKeyword<ParserKeywords::ENTHALPY>());
 
     const std::size_t bic_size = this->num_comps * (this->num_comps - 1) / 2;
     processKeyword<ParserKeywords::BIC>(props_section, this->reservoir_props,
@@ -772,7 +878,14 @@ bool CompositionalConfig::EOSProps::operator==(const EOSProps& other) const {
            this->binary_interaction_coefficient == other.binary_interaction_coefficient &&
            this->omega_a == other.omega_a &&
            this->omega_b == other.omega_b &&
-           this->parachors == other.parachors;
+           this->parachors == other.parachors &&
+           this->specific_heat_oil_a == other.specific_heat_oil_a &&
+           this->specific_heat_oil_b == other.specific_heat_oil_b &&
+           this->specific_heat_gas_a == other.specific_heat_gas_a &&
+           this->specific_heat_gas_b == other.specific_heat_gas_b &&
+           this->heat_of_vaporization == other.heat_of_vaporization &&
+           this->heat_of_vaporization_exponent == other.heat_of_vaporization_exponent &&
+           this->heat_of_vaporization_standard == other.heat_of_vaporization_standard;
 }
 
 bool CompositionalConfig::operator==(const CompositionalConfig& other) const {
@@ -813,6 +926,13 @@ CompositionalConfig CompositionalConfig::serializationTestObject() {
     res_props.omega_a = std::vector<double>(result.num_comps, 0.457235529);
     res_props.omega_b = std::vector<double>(result.num_comps, 0.077796074);
     res_props.parachors = std::vector<double>(result.num_comps, 77.);
+    res_props.specific_heat_oil_a = std::vector<double>(result.num_comps, 2.0e3);
+    res_props.specific_heat_oil_b = std::vector<double>(result.num_comps, 1.0);
+    res_props.specific_heat_gas_a = std::vector<double>(result.num_comps, 1.5e3);
+    res_props.specific_heat_gas_b = std::vector<double>(result.num_comps, 0.5);
+    res_props.heat_of_vaporization = std::vector<double>(result.num_comps, 4.e5);
+    res_props.heat_of_vaporization_exponent = std::vector<double>(result.num_comps, 0.38);
+    res_props.heat_of_vaporization_standard = std::vector<double>(result.num_comps, 4.5e5);
     result.reservoir_props.assign(2, res_props);
 
     EOSProps surf_props;
@@ -933,6 +1053,36 @@ const std::vector<double>& CompositionalConfig::omegaB(std::size_t eos_region) c
 
 const std::vector<double>& CompositionalConfig::parachors(std::size_t eos_region) const {
     return this->reservoir_props[eos_region].parachors;
+}
+
+const std::vector<double>& CompositionalConfig::specificHeatOilA(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].specific_heat_oil_a;
+}
+
+const std::vector<double>& CompositionalConfig::specificHeatOilB(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].specific_heat_oil_b;
+}
+
+const std::vector<double>& CompositionalConfig::specificHeatGasA(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].specific_heat_gas_a;
+}
+
+const std::vector<double>& CompositionalConfig::specificHeatGasB(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].specific_heat_gas_b;
+}
+
+const std::vector<double>& CompositionalConfig::heatOfVaporization(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].heat_of_vaporization;
+}
+
+const std::vector<double>&
+CompositionalConfig::heatOfVaporizationExponent(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].heat_of_vaporization_exponent;
+}
+
+const std::vector<double>&
+CompositionalConfig::heatOfVaporizationStandard(std::size_t eos_region) const {
+    return this->reservoir_props[eos_region].heat_of_vaporization_standard;
 }
 
 const std::array<double, 5>& CompositionalConfig::lbcCoefficients() const {

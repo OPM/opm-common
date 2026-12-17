@@ -805,6 +805,35 @@ BOOST_AUTO_TEST_CASE(StableRootIdxIsTheRootOfLowerGibbsEnergy)
 
 BOOST_AUTO_TEST_SUITE_END() // DepartureModel
 
+// The linear form of the specific-heat keywords: cp = A + B (T - Tref), with Tref the standard
+// temperature of STCOND, and the enthalpy of the component that follows from it, with the datum
+// T0 of ComponentCp.
+BOOST_AUTO_TEST_CASE(SpecificHeatLinearForm)
+{
+    using Cp = Opm::ComponentCp<double>;
+    constexpr double A = 40.0, B = 0.05;
+    constexpr double T0 = Cp::referenceTemperature();
+    for (const double Tref : {288.15, T0, 300.0}) {
+        BOOST_TEST_CONTEXT("Tref " << Tref) {
+            const auto cp = Cp::fromSpecificHeat(A, B, Tref, 250.0, 600.0);
+            BOOST_CHECK_EQUAL(cp.c2, 0.0);
+            BOOST_CHECK_EQUAL(cp.c3, 0.0);
+            BOOST_CHECK_EQUAL(cp.minTemperature, 250.0);
+            BOOST_CHECK_EQUAL(cp.maxTemperature, 600.0);
+            BOOST_CHECK_CLOSE(cp.heatCapacity(Tref), A, 1e-10);
+            for (const double T : {250.0, T0, 400.0, 600.0}) {
+                BOOST_CHECK_CLOSE(cp.heatCapacity(T), A + B * (T - Tref), 1e-10);
+                // the enthalpy differs from A (T - Tref) + 0.5 B (T - Tref)^2 by a constant of
+                // the component (the datum)
+                const double keyword = A * (T - Tref) + 0.5 * B * (T - Tref) * (T - Tref);
+                const double keywordAtT0 = A * (T0 - Tref) + 0.5 * B * (T0 - Tref) * (T0 - Tref);
+                BOOST_CHECK_SMALL(cp.enthalpyIntegral(T) - (keyword - keywordAtT0), 1e-8);
+            }
+            BOOST_CHECK_EQUAL(cp.enthalpyIntegral(T0), 0.0);
+        }
+    }
+}
+
 // The names of the enthalpy models, as a program prints them.
 BOOST_AUTO_TEST_CASE(EnthalpyModelNames)
 {
