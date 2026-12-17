@@ -1151,7 +1151,9 @@ protected:
      * \brief Sets the fugacity coefficients of a phase in \p fluid_state from
      *        a parameter cache updated for that phase.
      *
-     * A fluid system that evaluates all components of a phase at once does so.
+     * Only use the batch operation if the fluid system opts in by naming
+     * itself as BatchFugacitySystem. A derived system may have changed
+     * fugacityCoefficient() alone.
      */
     template <class FlashFluidState, class ParamCache>
     static void updateFugacityCoefficients_(FlashFluidState& fluid_state,
@@ -1161,6 +1163,8 @@ protected:
         using Eval = typename FlashFluidState::ValueType;
         using Coefficients = std::array<Eval, numComponents>;
         if constexpr (requires(Coefficients& coefficients) {
+                          requires std::is_same_v<FluidSystem,
+                                                  typename FluidSystem::BatchFugacitySystem>;
                           FluidSystem::fugacityCoefficients(
                               fluid_state, param_cache, phase_idx, coefficients);
                       }) {
@@ -1483,14 +1487,19 @@ protected:
 
     /*!
      * \brief Sets the mole fractions of a phase in \p fluid_state, all at once
-     *        when the fluid state can.
+     *        when the state names itself as BatchCompositionState. A derived
+     *        state may do extra work in setMoleFraction().
      */
     template <class FluidState, class Composition>
     static void setPhaseMoleFractions_(FluidState& fluid_state,
                                        const unsigned phase_idx,
                                        const Composition& composition)
     {
-        if constexpr (requires { fluid_state.setMoleFractions(phase_idx, composition); }) {
+        if constexpr (requires {
+                          requires std::is_same_v<FluidState,
+                                                  typename FluidState::BatchCompositionState>;
+                          fluid_state.setMoleFractions(phase_idx, composition);
+                      }) {
             fluid_state.setMoleFractions(phase_idx, composition);
         } else {
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
