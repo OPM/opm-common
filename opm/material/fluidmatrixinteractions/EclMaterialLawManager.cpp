@@ -74,6 +74,12 @@ initFromState(const EclipseState& eclState)
 
         const auto& ppcwmaxTables = tables.getPpcwmax();
         this->enablePpcwmax_ = !ppcwmaxTables.empty();
+        // With PPCWMAX item 2 = YES, compositional runs keep the SWATINIT
+        // water and lower the maximum capillary pressure, while black-oil runs
+        // keep the maximum and recalculate the water.  The compositional
+        // behaviour is kept for now and may be removed later, so that both run
+        // types behave the same.
+        this->ppcwmaxModifySwlKeepsSwatinit_ = runspec.compositional();
 
         if (this->enablePpcwmax_) {
             maxAllowPc_.clear();
@@ -248,6 +254,12 @@ applySwatinit(unsigned elemIdx,
             }
             keptSgu_[elemIdx] = !capSgu;
             modifiedSwl = true;
+            // At the new connate water the curve reaches its maximum, so a
+            // maximum at most pcow holds that water at pcow.
+            if (ppcwmaxModifySwlKeepsSwatinit_) {
+                maxPc = std::min(maxPc, pcow);
+                newSwatInit = false;
+            }
         }
     }
     // Max. cap. pressure adjusted from SWATINIT data

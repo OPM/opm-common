@@ -1410,9 +1410,12 @@ namespace {
 // an input SWCR of 0.18 in cells 3-4 and an input SGU of 0.80 and 0.95 in
 // cells 5-6.  Cell 7 uses item 2 = NO and cell 8 stays below the limit.
 // Cell 9 exceeds it with SWATINIT 0.92, which leaves less gas than SGCR.
-// The directional variant selects the cell's own tables in KRNUMX/Y/Z.
+// The directional variant selects the cell's own tables in KRNUMX/Y/Z, and
+// the compositional one adds a single component, optionally with CO2STORE.
 std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
-                                         const bool directional = false)
+                                         const bool directional = false,
+                                         const bool compositional = false,
+                                         const bool co2store = false)
 {
     const std::string swfn =
         "0.01  0.00  4.00\n"
@@ -1453,6 +1456,8 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
         "/\n"
     }
     + (directional ? "SATOPTS\n   DIRECT /\n" : "")
+    + (compositional ? "COMPS\n   1 /\n" : "")
+    + (co2store ? "CO2STORE\n" : "")
     + "GRID\n"
       "DX\n"
       "   9*100 /\n"
@@ -1468,6 +1473,7 @@ std::string swatinitPpcwmaxEndPointsDeck(const std::string& krModel,
       "PORO\n"
       "   9*0.2 /\n"
       "PROPS\n"
+    + (compositional ? "CNAMES\n   C1 /\n" : "")
     + krModel
     + "SWFN\n" + swfn + swfn
     + "SGFN\n" + sgfn + sgfn
@@ -1601,6 +1607,84 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxModifiedEndPoints, Scalar, Types)
                 for (const Scalar sg : {Scalar{0}, Scalar{0.04}, 1 - swatinit}) {
                     BOOST_CHECK_SMALL(kr(elemIdx, swatinit, sg)[F::gasPhaseIdx], Scalar{1.0e-6});
                 }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxKeepsSwatinitInCompositionalRuns, Scalar, Types)
+{
+    using F = Fixture<Scalar>;
+
+    const Scalar bar = 1.0e5;
+    const Scalar tol = 1.0e-3; // percent
+
+    // Black-oil runs recalculate the water instead, and so do CO2STORE runs,
+    // which give COMPS too.
+    for (const auto& deck : {swatinitPpcwmaxEndPointsDeck(""),
+                             swatinitPpcwmaxEndPointsDeck("", false, true, true)}) {
+        const Opm::EclipseState blackOil(Opm::Parser{}.parseString(deck));
+        typename F::MaterialLawManager manager;
+        manager.initFromState(blackOil);
+        BOOST_CHECK(!manager.ppcwmaxModifySwlKeepsSwatinit());
+    }
+
+    const Opm::EclipseState eclState(
+        Opm::Parser{}.parseString(swatinitPpcwmaxEndPointsDeck("", false, true)));
+    const std::size_t n = eclState.getInputGrid().getCartesianSize();
+
+    typename F::MaterialLawManager manager;
+    manager.initFromState(eclState);
+    manager.initParamsForElements(eclState, n, doOldLookup, doNothing);
+    BOOST_CHECK(manager.ppcwmaxModifySwlKeepsSwatinit());
+
+    const auto pcow = [&manager](const unsigned elemIdx, const Scalar sw)
+    {
+        typename F::FluidState fs;
+        fs.setSaturation(F::waterPhaseIdx, sw);
+        fs.setSaturation(F::oilPhaseIdx, 1 - sw);
+        fs.setSaturation(F::gasPhaseIdx, 0);
+
+        std::array<Scalar, F::numPhases> values{};
+        F::MaterialLaw::capillaryPressures(values, manager.materialLawParams(elemIdx), fs);
+        return values[F::oilPhaseIdx] - values[F::waterPhaseIdx];
+    };
+
+    // Per cell: Po - Pw (bar), whether item 2 = YES applies, and the
+    // expected maximum capillary pressure (bar).  Pc(0.15) = 2.53 bar, so
+    // the limit of 4.9 bar applies above 3.09 bar.  YES lowers the 4 bar
+    // maximum to Po - Pw below it, and keeps it above.  Cell 7 uses
+    // item 2 = NO and still caps the curve at the limit.
+    struct Cell
+    {
+        unsigned elemIdx;
+        Scalar pc;
+        bool modified;
+        Scalar maxPc;
+    };
+    const std::array<Cell, 4> cells {{
+        { 0, 3.5, true,  3.5 },
+        { 2, 5.0, true,  4.0 },
+        { 5, 3.2, true,  3.2 },
+        { 6, 5.0, false, 4.9 },
+    }};
+
+    for (const auto& cell : cells) {
+        BOOST_TEST_CONTEXT("Cell " << cell.elemIdx + 1) {
+            const Scalar swatinit = 0.15;
+            const auto [sw, newSwatInit, modifiedSwl] =
+                manager.applySwatinit(cell.elemIdx, cell.pc*bar, swatinit);
+            BOOST_CHECK_CLOSE(sw, swatinit, tol);
+            BOOST_CHECK_EQUAL(modifiedSwl, cell.modified);
+            BOOST_CHECK_EQUAL(newSwatInit, !cell.modified);
+
+            const auto& info = manager.oilWaterScaledEpsInfoDrainage(cell.elemIdx);
+            BOOST_CHECK_CLOSE(info.maxPcow, cell.maxPc*bar, tol);
+            if (cell.modified) {
+                // The curve holds the SWATINIT water at Po - Pw, or at its
+                // maximum where Po - Pw is larger.
+                BOOST_CHECK_CLOSE(info.Swl, swatinit, tol);
+                BOOST_CHECK_CLOSE(pcow(cell.elemIdx, swatinit), cell.maxPc*bar, tol);
             }
         }
     }
