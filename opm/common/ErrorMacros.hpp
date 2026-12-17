@@ -73,14 +73,9 @@ template <class Exception, class LogCallback>
 //
 // Usage: OPM_THROW(ExceptionClass, "Error message");
 #if defined(__CUDACC__)
-#define OPM_THROW(Exception, message)                          \
-    if (true) {                                                 \
-        ::Opm::detail::throwWithLog<Exception>(__FILE__, __LINE__, \
-                                               message, [](const std::string& text) { \
-                                                   ::Opm::OpmLog::error(text); \
-                                               }); \
-        __builtin_unreachable();                               \
-    } else { }
+#define OPM_THROW(Exception, message)                                      \
+    ::Opm::detail::throwWithLog<Exception>(__FILE__, __LINE__, message,    \
+        [](const std::string& text) { ::Opm::OpmLog::error(text); })
 #else
 #define OPM_THROW(Exception, message)                          \
     do {                                                       \
@@ -102,14 +97,9 @@ template <class Exception, class LogCallback>
 //
 // Usage: OPM_THROW_PROBLEM(ExceptionClass, "Error message");
 #if defined(__CUDACC__)
-#define OPM_THROW_PROBLEM(Exception, message)                          \
-    if (true) {                                                 \
-        ::Opm::detail::throwWithLog<Exception>(__FILE__, __LINE__, \
-                                               message, [](const std::string& text) { \
-                                                   ::Opm::OpmLog::problem(text); \
-                                               }); \
-        __builtin_unreachable();                               \
-    } else { }
+#define OPM_THROW_PROBLEM(Exception, message)                              \
+    ::Opm::detail::throwWithLog<Exception>(__FILE__, __LINE__, message,    \
+        [](const std::string& text) { ::Opm::OpmLog::problem(text); })
 #else
 #define OPM_THROW_PROBLEM(Exception, message)                          \
     do {                                                       \
@@ -125,12 +115,9 @@ template <class Exception, class LogCallback>
 //
 // Usage: OPM_THROW_NOLOG(ExceptionClass, "Error message");
 #if defined(__CUDACC__)
-#define OPM_THROW_NOLOG(Exception, message)                    \
-    if (true) {                                                 \
-        ::Opm::detail::throwWithLog<Exception>(__FILE__, __LINE__, \
-                                              message, [](const std::string&) {}); \
-        __builtin_unreachable();                               \
-    } else { }
+#define OPM_THROW_NOLOG(Exception, message)                                \
+    ::Opm::detail::throwWithLog<Exception>(__FILE__, __LINE__, message,    \
+        [](const std::string&) {})
 #else
 #define OPM_THROW_NOLOG(Exception, message)                    \
     do {                                                       \
