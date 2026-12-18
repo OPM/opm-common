@@ -447,12 +447,12 @@ std::optional<JFunc> make_jfunc(const Deck& deck) {
 
         bool defaultCompositionalWaterProps(const Deck& deck)
         {
-            // GASWAT activates both gas and water; mirror Runspec phase detection.
-            const bool water = deck.hasKeyword<ParserKeywords::WATER>()
-                            || deck.hasKeyword<ParserKeywords::GASWAT>();
-
+            // With GASWAT, water is a component of the equation of state rather
+            // than a phase of its own, or, with the storage options, takes its
+            // properties from the brine models; neither needs PVTW or DENSITY.
             return deck.hasKeyword<ParserKeywords::COMPS>()
-                && water
+                && deck.hasKeyword<ParserKeywords::WATER>()
+                && !deck.hasKeyword<ParserKeywords::GASWAT>()
                 && !brineWaterProps(deck);
         }
     } // anonymous namespace

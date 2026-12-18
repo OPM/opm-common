@@ -66,6 +66,7 @@ class EnvelopeTracer : private Common<Scalar, FluidSystem>
     using Base::trialAmounts;
     using Base::compositionDistance;
     using Base::isVapourLike;
+    using Base::incipientFitsSlot;
     using Base::physicalRoots;
     using Base::wilsonKp;
     using Base::wilsonK;
@@ -269,6 +270,9 @@ private:
             return std::nullopt;
         }
         const bool bubble = *vapourLike;
+        if (!incipientFitsSlot(w, /*incipientIsVapour=*/bubble)) {
+            return std::nullopt;
+        }
         const unsigned knownPhase = bubble ? oilPhaseIdx : gasPhaseIdx;
         const unsigned trialPhase = bubble ? gasPhaseIdx : oilPhaseIdx;
         auto fs = feed_;
