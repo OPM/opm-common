@@ -119,31 +119,29 @@ public:
         // With the 0.1 maximum step, 400 steps can span 40 units in ln(p),
         // including a high-pressure seed and a sub-bar dew point.
         int budget = 400;
-        TracePoint inside = *entry;
-        auto outside = walk_(dir, budget, inside, step);
-        while (!outside && step < boundaryPressureTolerance) {
-            if (std::abs(inside.f) < boundaryResidualTolerance) {
-                if (auto point = dewPointAt_(inside, seed, seedKind)) {
+        auto walk = walk_(dir, budget, *entry, step);
+        while (walk.status == WalkStatus::Stalled) {
+            if (std::abs(walk.inside.f) < boundaryResidualTolerance) {
+                if (auto point = dewPointAt_(walk.inside, seed, seedKind)) {
                     return point;
                 }
             }
-            const auto next = probePastGap_(inside, dir);
+            const auto next = probePastGap_(walk.inside, dir);
             if (!next) {
                 return std::nullopt;
             }
             if (next->f <= 0.0) {
-                outside = next;
+                walk = {WalkStatus::Bracketed, walk.inside, next};
             }
             else {
-                inside = *next;
-                step = initialWalkStep_;
-                outside = walk_(dir, budget, inside, step);
+                // Resume beyond the gap with the remaining iteration budget.
+                walk = walk_(dir, budget, *next, initialWalkStep_);
             }
         }
-        if (!outside) {
+        if (walk.status == WalkStatus::BudgetExhausted) {
             return std::nullopt;
         }
-        const auto end = refineBracket_(inside, *outside);
+        const auto end = refineBracket_(walk.inside, *walk.outside);
         return end ? dewPointAt_(*end, seed, seedKind) : std::nullopt;
     }
 
@@ -155,6 +153,15 @@ private:
         Scalar lnp;
         Scalar f;
         CompVec Y;
+    };
+
+    enum class WalkStatus { Bracketed, Stalled, BudgetExhausted };
+
+    struct WalkResult
+    {
+        WalkStatus status;
+        TracePoint inside;
+        std::optional<TracePoint> outside; // Present only when bracketed.
     };
 
     // A certified boundary of the traced envelope, and its kind.
@@ -398,15 +405,9 @@ private:
         return std::nullopt;
     }
 
-    // Walk from inside in direction dir, doubling the step up to
-    // maxWalkStride_ after each inside point and halving it after a failed
-    // trial, and return the first point outside. Returns nothing when the
-    // step falls below boundaryPressureTolerance, with the walk stalled at
-    // inside, or when budget runs out.
-    std::optional<TracePoint> walk_(const Scalar dir,
-                                    int& budget,
-                                    TracePoint& inside,
-                                    Scalar& step) const
+    // Double the step after each inside point and halve it after a failed
+    // trial. Only a stall at the minimum step permits probing past a gap.
+    WalkResult walk_(const Scalar dir, int& budget, TracePoint inside, Scalar step) const
     {
         while (budget > 0) {
             --budget;
@@ -414,17 +415,17 @@ private:
             if (!next) {
                 step *= 0.5;
                 if (step < boundaryPressureTolerance) {
-                    return std::nullopt;
+                    return {WalkStatus::Stalled, inside, std::nullopt};
                 }
                 continue;
             }
             if (next->f <= 0.0) {
-                return next;
+                return {WalkStatus::Bracketed, inside, next};
             }
             inside = *next;
             step = std::min(maxWalkStride_, Scalar{2} * step);
         }
-        return std::nullopt;
+        return {WalkStatus::BudgetExhausted, inside, std::nullopt};
     }
 
     // The dew point to report when the trace from seed ends at end, if end
