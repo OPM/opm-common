@@ -172,7 +172,9 @@ public:
      *    starting liquid fraction, then the phase compositions from
      *    equality of fugacities by successive substitution and/or Newton;
      * -# a split whose gas phase has the higher Li pseudo-critical temperature
-     *    is relabelled, and solved again when the phase pressures differ;
+     *    is relabelled, and solved again when the phase pressures differ; at
+     *    equal pressures it keeps its slots where relabelling it would break
+     *    the equilibrium;
      * -# a finite negative-flash liquid fraction, or substitution that ends at
      *    a Rachford-Rice endpoint, is labelled single-phase: liquid for
      *    \f$L \ge 1\f$ and vapour for \f$L \le 0\f$;
@@ -405,7 +407,11 @@ protected:
      * phases in the opposite slots. The liquid-like phase is the one with the
      * higher Li pseudo-critical temperature, which also labels single phases.
      * With unequal phase pressures the swapped phases were in equilibrium at
-     * each other's pressure, so the split is solved again from them.
+     * each other's pressure, so the split is solved again from them. With equal
+     * phase pressures they stay in equilibrium unless the cubic of a phase has
+     * three roots: the oil slot takes the smallest and the gas slot the largest.
+     * Such a split is kept as it converged, an equilibrium on the roots of its
+     * slots, with the liquid-like phase as gas.
      * \p newton_jacobian is cleared when the phases are swapped and replaced by
      * the Jacobian of the solve that follows. Only a two-phase split with
      * distinct phases is relabelled.
@@ -436,6 +442,11 @@ protected:
         if (!(L > 0 && L < 1) || phasesCoincide_(fluid_state) || !phasesSwapped()) {
             return;
         }
+        // Returned at equal phase pressures if relabelling breaks the equilibrium.
+        const FlashFluidState converged_state = fluid_state;
+        const ComponentVector converged_K = K;
+        const auto converged_L = L;
+        const auto converged_jacobian = newton_jacobian;
         for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
             const auto liquid_mole_fraction = fluid_state.moleFraction(gasPhaseIdx, compIdx);
             fluid_state.setMoleFraction(
@@ -457,6 +468,16 @@ protected:
                                       L));
         }
         if (fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)) {
+            if (!phasesInEquilibrium_(fluid_state, z, flash_tolerance)) {
+                fluid_state = converged_state;
+                K = converged_K;
+                L = converged_L;
+                newton_jacobian = converged_jacobian;
+                if (verbosity >= 1) {
+                    OpmLog::debug("The relabelled split is not an equilibrium on the cubic roots "
+                                  "of its slots; kept the split as it converged");
+                }
+            }
             return;
         }
         newton_jacobian = flash_2ph(z, method, K, L, fluid_state, flash_tolerance, verbosity);
@@ -960,6 +981,40 @@ protected:
         }
         return active_components >= 2
             && trivialSolutionMeasure_(equilibrium_ratios) < trivialSolutionTolerance;
+    }
+
+    /*!
+     * \brief Whether the phases of a split are in equilibrium on the cubic
+     *        roots of the slots they are in.
+     *
+     * The test is that of successive substitution, \f$\| f^{L} / f^{V} - 1 \|\f$
+     * below \p tolerance over the components of the mixture. The state
+     * receives the fugacity coefficients of its phase compositions.
+     */
+    template <class FlashFluidState, class ComponentVector>
+    static bool phasesInEquilibrium_(FlashFluidState& fluid_state,
+                                     const ComponentVector& z,
+                                     const Scalar tolerance)
+    {
+        using ParamCache = typename FluidSystem::template ParameterCache<typename FlashFluidState::ValueType>;
+        ParamCache paramCache(fluid_state.eosRegionIndex());
+        for (int phaseIdx = 0; phaseIdx < numMisciblePhases; ++phaseIdx) {
+            paramCache.updatePhase(fluid_state, phaseIdx);
+            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+                const auto fugacity_coefficient = FluidSystem::fugacityCoefficient(
+                    fluid_state, paramCache, phaseIdx, compIdx);
+                fluid_state.setFugacityCoefficient(phaseIdx, compIdx, fugacity_coefficient);
+            }
+        }
+        Scalar residual = 0.;
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            if (Opm::getValue(z[compIdx]) > 0.) {
+                const Scalar fugacity_ratio = Opm::getValue(fluid_state.fugacity(oilPhaseIdx, compIdx)
+                                                            / fluid_state.fugacity(gasPhaseIdx, compIdx));
+                residual += (fugacity_ratio - 1.0) * (fugacity_ratio - 1.0);
+            }
+        }
+        return std::sqrt(residual) < tolerance;
     }
 
     /*!
