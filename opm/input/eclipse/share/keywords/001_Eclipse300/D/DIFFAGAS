@@ -1,25 +1,18 @@
 {
   "name": "DIFFAGAS",
-  "comment": "Hardcoded two components.",
+  "description": "Molecular diffusion coefficients in the gas phase, driven by mass-fraction differences. One record per PVT region of two values, for CO2 and H2O. Requires GAS and WATER. Not supported in compositional runs.",
   "sections": [
     "PROPS"
   ],
-  "size": {
-    "keyword": "TABDIMS",
-    "item": "NTPVT"
-  },
-  "requires": ["GAS", "WATER"],
+  "size": "SPECIAL_CASE_DIFFUSION",
   "prohibits": ["DIFFCWAT", "DIFFCGAS"],
   "items": [
-  {
-    "name": "CO2_IN_GAS",
-    "value_type": "DOUBLE",
-    "dimension": "Length*Length/Time"
-  },
-  {
-    "name": "H20_IN_GAS",
-    "value_type": "DOUBLE",
-    "dimension": "Length*Length/Time"
-  }
-]
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "default": 0.0,
+      "dimension": "Length*Length/Time"
+    }
+  ]
 }

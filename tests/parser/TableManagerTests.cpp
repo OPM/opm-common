@@ -2999,6 +2999,160 @@ BOOST_AUTO_TEST_CASE( TestParseDIFFCAWATGAS ) {
     BOOST_CHECK_THROW(parser.parseString(data), Opm::OpmInputError);
 }
 
+BOOST_AUTO_TEST_CASE( TestParseDIFFCGASWrongCount ) {
+    // Outside compositional runs the gas coefficients are for CO2 and H2O.
+    const std::string data = R"(
+      GAS
+      WATER
+      TABDIMS
+        1* 1 /
+
+      DIFFCGAS
+        1.3 1.4 1.5 /
+    )";
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    BOOST_CHECK_THROW(Opm::TableManager{deck}, Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE( TestParseDIFFCGASWithoutWater ) {
+    const std::string data = R"(
+      OIL
+      GAS
+      TABDIMS
+        1* 1 /
+
+      DIFFCGAS
+        1.3 1.4 /
+    )";
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    BOOST_CHECK_THROW(Opm::TableManager{deck}, Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE( TestParseCompositionalDIFFCOILGAS ) {
+    // A compositional run has one coefficient per component, which the
+    // compositional configuration reads; the two-value tables stay empty.
+    const std::string data = R"(
+      RUNSPEC
+      OIL
+      GAS
+      COMPS
+        3 /
+      TABDIMS
+        1 1 /
+      PROPS
+      DIFFCOIL
+        1.1 1.2 1.3 /
+      DIFFCGAS
+        2.1 2* /
+    )";
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    const auto tables = Opm::TableManager{deck};
+    BOOST_CHECK(tables.getDiffusionCoefficientGasTable().empty());
+    BOOST_CHECK(tables.getDiffusionCoefficientWaterTable().empty());
+
+    const auto& gas = deck["DIFFCGAS"].back().getRecord(0).getItem(0).getSIDoubleData();
+    BOOST_REQUIRE_EQUAL(gas.size(), std::size_t{3});
+    BOOST_CHECK_CLOSE(2.1, gas[0] * (60*60*24), epsilon());
+    BOOST_CHECK_SMALL(gas[1], 1.0e-20);
+    BOOST_CHECK_SMALL(gas[2], 1.0e-20);
+}
+
+BOOST_AUTO_TEST_CASE( TestParseCompositionalDIFFCWAT ) {
+    const std::string data = R"(
+      RUNSPEC
+      OIL
+      GAS
+      WATER
+      COMPS
+        3 /
+      TABDIMS
+        1 1 /
+      PROPS
+      DIFFCWAT
+        1.1 1.2 /
+    )";
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    BOOST_CHECK_THROW(Opm::TableManager{deck}, Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE( TestParseStorageWithCompsDIFFCWATGAS ) {
+    // CO2STORE and H2STORE are black-oil options, even with COMPS: the
+    // two-value tables are read.
+    for (const std::string storage : {"CO2STORE", "H2STORE"}) {
+        BOOST_TEST_CONTEXT(storage)
+        {
+            const std::string data = R"(
+              RUNSPEC
+              GAS
+              WATER
+              )" + storage + R"(
+              COMPS
+                2 /
+              TABDIMS
+                1* 1 /
+              PROPS
+              DIFFCWAT
+                1.1 1.2 /
+              DIFFCGAS
+                1.3 1.4 /
+            )";
+
+            const auto deck = Opm::Parser{}.parseString(data);
+            const auto tables = Opm::TableManager{deck};
+            const double conversion_factor = 60*60*24;
+
+            const auto& diffcwat = tables.getDiffusionCoefficientWaterTable();
+            BOOST_REQUIRE_EQUAL(diffcwat.size(), std::size_t{1});
+            BOOST_CHECK_CLOSE(1.1, diffcwat[0].co2_in_water*conversion_factor, epsilon());
+            BOOST_CHECK_CLOSE(1.2, diffcwat[0].h2o_in_water*conversion_factor, epsilon());
+
+            const auto& diffcgas = tables.getDiffusionCoefficientGasTable();
+            BOOST_REQUIRE_EQUAL(diffcgas.size(), std::size_t{1});
+            BOOST_CHECK_CLOSE(1.3, diffcgas[0].co2_in_gas*conversion_factor, epsilon());
+            BOOST_CHECK_CLOSE(1.4, diffcgas[0].h2o_in_gas*conversion_factor, epsilon());
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE( TestParseGasWatDIFFCOIL ) {
+    // With GASWAT the liquid phase is aqueous: no oil-phase coefficients.
+    const std::string data = R"(
+      RUNSPEC
+      GASWAT
+      COMPS
+        2 /
+      TABDIMS
+        1 1 /
+      PROPS
+      DIFFCOIL
+        1.1 1.2 /
+    )";
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    BOOST_CHECK_THROW(Opm::TableManager{deck}, Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE( TestParseGasWatDIFFCGAS ) {
+    const std::string data = R"(
+      RUNSPEC
+      GASWAT
+      COMPS
+        2 /
+      TABDIMS
+        1 1 /
+      PROPS
+      DIFFCGAS
+        1.1 1.2 /
+    )";
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    BOOST_CHECK_NO_THROW(Opm::TableManager{deck});
+}
+
 BOOST_AUTO_TEST_CASE( TestParseDIFFMICP ) {
     const std::string data = R"(
       MICP
