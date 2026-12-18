@@ -1742,7 +1742,7 @@ namespace {
     }
 } // Anonymous namespace
 
-BOOST_AUTO_TEST_CASE(RestartSolventFractions)
+BOOST_AUTO_TEST_CASE(RestartWellSolventData)
 {
     auto cse = CaseIO { R"(RUNSPEC
 OIL
@@ -1800,7 +1800,10 @@ END
         cse.es.getIOConfig().setEclCompatibleRST(compatible);
         {
             auto writer = EclipseIO { cse.es, cse.es.getInputGrid(), cse.sched, cse.sumcfg };
-            writer.writeTimeStep(Action::State{}, WellTestState{}, SummaryState{TimeService::now(), 0.0},
+            auto summary = SummaryState{TimeService::now(), 0.0};
+            summary.update_well_var("W2", "WNIT", 1250.0);
+            summary.update_well_var("W1", "WNPT", 43.5);
+            writer.writeTimeStep(Action::State{}, WellTestState{}, summary,
                                  UDQState{}, 1, false, unit::day,
                                  RestartValue{reservoirStateFieldWells(), {}, {}, {}});
         }
@@ -1815,6 +1818,14 @@ END
             const auto expected = cse.sched.getWell(well.name(), 0).getSolventFraction();
             BOOST_CHECK_EQUAL(well.getSolventFraction(), compatible ? 0.0 : expected);
         }
+
+        auto summary = SummaryState{TimeService::now(), 0.0};
+        auto action = Action::State{};
+        RestartIO::load("SOLVENT.UNRST", 1, action, summary, {},
+                        cse.es, cse.es.getInputGrid(), cse.sched, {});
+        BOOST_CHECK_EQUAL(summary.get_well_var("W2", "WNIT", 0.0), compatible ? 0.0 : 1250.0);
+        BOOST_CHECK_EQUAL(summary.get_well_var("W1", "WNPT", 0.0), compatible ? 0.0 : 43.5);
+        BOOST_CHECK_EQUAL(summary.get_well_var("W1", "WNIT", 0.0), 0.0);
     };
 
     check(false);

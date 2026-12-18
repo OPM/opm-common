@@ -1722,6 +1722,22 @@ namespace {
                                         tracer_dims, tracer_config,
                                         wellData, smry);
             }
+
+            for (const auto* key : {"WNIT", "WNPT"}) {
+                const auto keyword = fmt::format("OPM{}", key);
+                if (!rst_view->hasKeyword<double>(keyword)) {
+                    continue;
+                }
+
+                const auto& totals = rst_view->getKeyword<double>(keyword);
+                if (totals.size() != wells.size()) {
+                    throw std::invalid_argument(fmt::format("{} must contain one total per well", keyword));
+                }
+                for (const auto& name : wells) {
+                    const auto& well = schedule.getWell(name, sim_step);
+                    smry.update_well_var(name, key, totals.at(well.seqIndex()));
+                }
+            }
         }
 
         // Group cumulatives, including FIELD.

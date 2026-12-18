@@ -378,6 +378,33 @@ namespace {
         rstFile.write("SACN", actionxData.getSACN());
     }
 
+    void writeWellSolventData(const int                       sim_step,
+                              const Schedule&                 schedule,
+                              const std::vector<std::string>& wells,
+                              const SummaryState&             sumState,
+                              EclIO::OutputStream::Restart&   rstFile)
+    {
+        // Preserve the scheduled fraction even for wells with zero flow.
+        // Use the same ordering as IWEL for all per-well vectors.
+        auto values = std::vector<double>(wells.size());
+        for (const auto& name : wells) {
+            const auto& well = schedule.getWell(name, sim_step);
+            values.at(well.seqIndex()) = well.getSolventFraction();
+        }
+        rstFile.write("OPMWSOLV", values);
+
+        // Cumulative solvent volumes are already in output units.
+        for (const auto* key : {"WNIT", "WNPT"}) {
+            if (sumState.has_well_var(key)) {
+                for (const auto& name : wells) {
+                    const auto& well = schedule.getWell(name, sim_step);
+                    values.at(well.seqIndex()) = sumState.get_well_var(name, key, 0.0);
+                }
+                rstFile.write(fmt::format("OPM{}", key), values);
+            }
+        }
+    }
+
     void writeWell(int                           sim_step,
                    const EclipseGrid&            grid,
                    const Schedule&               schedule,
@@ -576,14 +603,7 @@ namespace {
             if (norst_value == 0 && !es.getIOConfig().getEclCompatibleRST() &&
                 es.runspec().phases().active(Phase::SOLVENT))
             {
-                // Preserve the scheduled fraction even for wells with zero flow.
-                // Use the same ordering as IWEL.
-                auto fractions = std::vector<double>(wells.size());
-                for (const auto& name : wells) {
-                    const auto& well = schedule.getWell(name, sim_step);
-                    fractions.at(well.seqIndex()) = well.getSolventFraction();
-                }
-                rstFile.write("OPMWSOLV", fractions);
+                writeWellSolventData(sim_step, schedule, wells, sumState, rstFile);
             }
         }
 
