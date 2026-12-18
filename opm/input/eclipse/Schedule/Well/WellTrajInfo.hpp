@@ -20,17 +20,20 @@
 #ifndef OPM_WELL_TRAJ_INFO_HPP
 #define OPM_WELL_TRAJ_INFO_HPP
 
-#include <external/resinsight/LibGeometry/cvfBoundingBoxTree.h>
-#include <external/resinsight/ReservoirDataModel/RigWellLogExtractor.h>
-#include <external/resinsight/ReservoirDataModel/RigWellPath.h>
+#include <opm/input/eclipse/Schedule/WellTraj/TrajectoryGrid.hpp>
+
+#include <array>
+#include <vector>
 
 namespace Opm {
 
 struct WellTrajInfo
 {
-    std::vector<external::WellPathCellIntersectionInfo> intersections;
-    external::cvf::ref<external::cvf::BoundingBoxTree> cellSearchTree;
-    external::cvf::ref<external::RigWellPath> wellPathGeometry;
+    std::vector<CellCrossing> intersections;
+    // The perforated part of the trajectory: its points and their measured
+    // depths.
+    std::vector<std::array<double, 3>> wellPathPoints;
+    std::vector<double> wellPathMDs;
 };
 
 } // namespace Opm
