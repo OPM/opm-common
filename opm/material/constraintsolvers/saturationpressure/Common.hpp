@@ -87,12 +87,9 @@ struct Numerics
 
 // Types and composition helpers for one fluid system.
 template <class Scalar, class FluidSystem>
-struct Common : Numerics<Scalar>
+struct Common
 {
-    using Numerics<Scalar>::positiveFinite;
-    using Numerics<Scalar>::directionTolerance;
-    using Numerics<Scalar>::rootVolumeTolerance;
-    using Numerics<Scalar>::trivialKDistance;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
 
     static constexpr int numComponents = FluidSystem::numComponents;
     static constexpr int oilPhaseIdx = FluidSystem::oilPhaseIdx;
@@ -131,7 +128,7 @@ struct Common : Numerics<Scalar>
     static CompVec normalized(const CompVec& z)
     {
         const Scalar sum = std::accumulate(z.begin(), z.end(), Scalar{0});
-        if (!positiveFinite(sum)) {
+        if (!Numerics::positiveFinite(sum)) {
             return z;
         }
 
@@ -176,7 +173,7 @@ struct Common : Numerics<Scalar>
     static bool isTrivial(const CompVec& Y, const CompVec& z)
     {
         for (int c = 0; c < numComponents; ++c) {
-            if (z[c] > 0.0 && !(std::abs(std::log(Y[c] / z[c])) < trivialKDistance)) {
+            if (z[c] > 0.0 && !(std::abs(std::log(Y[c] / z[c])) < Numerics::trivialKDistance)) {
                 return false;
             }
         }
@@ -204,7 +201,7 @@ struct Common : Numerics<Scalar>
         for (int c = 0; c < numComponents; ++c) {
             direction += (w[c] - z[c]) * std::log(K[c]);
         }
-        if (std::abs(direction) < directionTolerance) {
+        if (std::abs(direction) < Numerics::directionTolerance) {
             return std::nullopt;
         }
         return direction > 0.0 ? BoundaryKind::Bubble : BoundaryKind::Dew;
@@ -214,7 +211,7 @@ struct Common : Numerics<Scalar>
     // root is pinned to the clamp.
     static bool physicalRoots(const Scalar vmL, const Scalar vmV)
     {
-        return positiveFinite(vmL) && positiveFinite(vmV)
+        return Numerics::positiveFinite(vmL) && Numerics::positiveFinite(vmV)
             && std::min(vmL, vmV) > 2.0 * CubicEOS<Scalar, FluidSystem>::minMolarVolume;
     }
 
@@ -240,7 +237,7 @@ struct Common : Numerics<Scalar>
         const Scalar vmL = rootCache.molarVolume(oilPhaseIdx);
         const Scalar vmV = rootCache.molarVolume(gasPhaseIdx);
         return physicalRoots(vmL, vmV)
-            && std::abs(vmL - vmV) > rootVolumeTolerance * std::max(vmL, vmV);
+            && std::abs(vmL - vmV) > Numerics::rootVolumeTolerance * std::max(vmL, vmV);
     }
 
     /*!

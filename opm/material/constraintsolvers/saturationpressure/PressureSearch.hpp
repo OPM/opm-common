@@ -55,10 +55,9 @@ namespace Opm::SaturationPressureDetail {
  * pressure and kept inside the bracket.
  */
 template <class Scalar>
-class PressureSearch : private Numerics<Scalar>
+class PressureSearch
 {
-    using Numerics<Scalar>::limitLogStep;
-    using Numerics<Scalar>::nonlinearTolerance;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
 
 public:
     explicit PressureSearch(const ScanDirection direction)
@@ -170,8 +169,8 @@ private:
             return false;
         }
         const Scalar slope = (f - previous_->residual) / (lnp - previous_->lnp);
-        const bool slopeOk = fromAbove_ ? (slope < -nonlinearTolerance)
-                                        : (slope > nonlinearTolerance);
+        const bool slopeOk = fromAbove_ ? (slope < -Numerics::nonlinearTolerance)
+                                        : (slope > Numerics::nonlinearTolerance);
         if (slopeOk) {
             lnpNext = lnp - f / slope;
         }
@@ -182,7 +181,7 @@ private:
     // outside the bracket back inside it without changing either end.
     Scalar limited_(const Scalar p, const Scalar lnp, const Scalar lnpNext) const
     {
-        Scalar pNext = std::exp(lnp + limitLogStep(lnpNext - lnp));
+        Scalar pNext = std::exp(lnp + Numerics::limitLogStep(lnpNext - lnp));
         if (inside_ && outside_) {
             const Scalar lo = std::min(inside_->pressure, outside_->pressure);
             const Scalar hi = std::max(inside_->pressure, outside_->pressure);

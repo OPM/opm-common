@@ -43,21 +43,19 @@ namespace Opm::SaturationPressureDetail {
  * \brief Tangent-plane stationary trials at fixed temperature and pressure.
  */
 template <class Scalar, class FluidSystem>
-class StationaryTrial : private Common<Scalar, FluidSystem>
+class StationaryTrial
 {
-    using Base = Common<Scalar, FluidSystem>;
-    using typename Base::FluidState;
-    using typename Base::ParameterCache;
-    using typename Base::Vector;
-    using typename Base::Matrix;
-    using typename Base::CompVec;
-    using typename Base::Stability;
-    using Base::numComponents;
-    using Base::nonlinearTolerance;
-    using Base::stabilityTolerance;
-    using Base::positiveFinite;
-    using Base::limitLogStep;
-    using Base::trialAmounts;
+    using Common = SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
+
+    using FluidState = typename Common::FluidState;
+    using ParameterCache = typename Common::ParameterCache;
+    using Vector = typename Common::Vector;
+    using Matrix = typename Common::Matrix;
+    using CompVec = typename Common::CompVec;
+    using Stability = typename Common::Stability;
+
+    static constexpr int numComponents = FluidSystem::numComponents;
 
 public:
     enum class Status { Converged, Unconverged, Failed };
@@ -122,7 +120,7 @@ public:
         Vector u(0.0);
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
-                if (!positiveFinite(start[c])) {
+                if (!Numerics::positiveFinite(start[c])) {
                     return failed;
                 }
                 u[c] = std::log(start[c]);
@@ -171,11 +169,12 @@ public:
                                          const CompVec& K)
     {
         const auto trial = solve(fs, z, knownPhaseIdx, knownPhaseIdx,
-                                 trialAmounts(K, z, knownPhaseIdx), maxSubstitutions);
+                                 Common::trialAmounts(K, z, knownPhaseIdx), maxSubstitutions);
         if (trial.status != Status::Converged) {
             return Stability::Indeterminate;
         }
-        return trial.sum > 1.0 + stabilityTolerance ? Stability::Unstable : Stability::Stable;
+        return trial.sum > 1.0 + Numerics::stabilityTolerance
+            ? Stability::Unstable : Stability::Stable;
     }
 
 private:
@@ -218,12 +217,12 @@ private:
             Scalar total = 0.0;
             for (int c = 0; c < numComponents; ++c) {
                 amounts[c] = z_[c] > 0.0 ? std::exp(u[c]) : Scalar{0};
-                if (z_[c] > 0.0 && !positiveFinite(amounts[c])) {
+                if (z_[c] > 0.0 && !Numerics::positiveFinite(amounts[c])) {
                     return false;
                 }
                 total += amounts[c];
             }
-            if (!positiveFinite(total)) {
+            if (!Numerics::positiveFinite(total)) {
                 return false;
             }
             for (int c = 0; c < numComponents; ++c) {
@@ -290,13 +289,13 @@ private:
     {
         const Scalar num = d.dot(dPrev);
         const Scalar den = dPrev.dot(dPrev);
-        if (!positiveFinite(den) || !positiveFinite(num)) {
+        if (!Numerics::positiveFinite(den) || !Numerics::positiveFinite(num)) {
             return;
         }
         const Scalar ratio = std::min(num / den, maxAccelerationRatio_);
         const Scalar remaining = ratio / (1.0 - ratio);
         for (int c = 0; c < numComponents; ++c) {
-            u[c] += limitLogStep(remaining * d[c]);
+            u[c] += Numerics::limitLogStep(remaining * d[c]);
         }
     }
 
@@ -312,7 +311,7 @@ private:
             if (!residual(u, r)) {
                 return Status::Failed;
             }
-            if (r.infinity_norm() < nonlinearTolerance) {
+            if (r.infinity_norm() < Numerics::nonlinearTolerance) {
                 return Status::Converged;
             }
             evaluated = u;
@@ -391,7 +390,7 @@ private:
             if (!residual(u, r)) {
                 return false;
             }
-            if (r.infinity_norm() < nonlinearTolerance) {
+            if (r.infinity_norm() < Numerics::nonlinearTolerance) {
                 return true;
             }
             Matrix jac(0.0);
@@ -400,7 +399,7 @@ private:
             }
             if (!dampedNewtonStep_(residual, jac, r, u)) {
                 for (int c = 0; c < numComponents; ++c) {
-                    u[c] -= limitLogStep(r[c]);
+                    u[c] -= Numerics::limitLogStep(r[c]);
                 }
             }
         }

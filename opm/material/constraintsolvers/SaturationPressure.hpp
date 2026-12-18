@@ -83,34 +83,23 @@ namespace Opm {
  * entry.
  */
 template <class Scalar, class FluidSystem>
-class SaturationPressure : private SaturationPressureDetail::Common<Scalar, FluidSystem>
+class SaturationPressure
 {
-    using Base = SaturationPressureDetail::Common<Scalar, FluidSystem>;
-    using typename Base::SaturationPoint;
-    using typename Base::Stability;
-    using Base::numComponents;
+    using Common = SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
+
+    using SaturationPoint = typename Common::SaturationPoint;
+    using Stability = typename Common::Stability;
     using BoundaryKind = SaturationPressureDetail::BoundaryKind;
     using ScanDirection = SaturationPressureDetail::ScanDirection;
-    using Base::phases;
-    using Base::boundaryResidualTolerance;
-    using Base::distinctCompositionDistance;
-    using Base::positiveFinite;
-    using Base::normalized;
-    using Base::feedState;
-    using Base::setPressure;
-    using Base::trialAmounts;
-    using Base::isTrivial;
-    using Base::compositionDistance;
-    using Base::boundaryKind;
-    using Base::rootsDistinctAtComposition;
-    using Base::wilsonKp;
-    using Base::wilsonK;
     using PressureSearch = SaturationPressureDetail::PressureSearch<Scalar>;
     using Tracer = SaturationPressureDetail::EnvelopeTracer<Scalar, FluidSystem>;
     using Trial = SaturationPressureDetail::StationaryTrial<Scalar, FluidSystem>;
 
+    static constexpr int numComponents = FluidSystem::numComponents;
+
 public:
-    using CompVec = typename Base::CompVec;
+    using CompVec = typename Common::CompVec;
 
     /// Computes the bubble-point pressure of a liquid with composition \p liquid at
     /// temperature \p temp, along with the equilibrium \p vapor composition.
@@ -122,7 +111,7 @@ public:
                                              Scalar& press,
                                              CompVec& vapor)
     {
-        return publish_(solve_(normalized(liquid), temp, eosRegionIdx, bubbleBranch),
+        return publish_(solve_(Common::normalized(liquid), temp, eosRegionIdx, bubbleBranch),
                         press, vapor);
     }
 
@@ -140,7 +129,7 @@ public:
                                           Scalar& press,
                                           CompVec& liquid)
     {
-        return publish_(dewPoint_(normalized(vapor), temp, eosRegionIdx), press, liquid);
+        return publish_(dewPoint_(Common::normalized(vapor), temp, eosRegionIdx), press, liquid);
     }
 
 private:
@@ -251,9 +240,10 @@ private:
                               const BoundaryKind kind,
                               const bool rootsDistinct)
     {
-        const auto candidate = boundaryKind(w, z, K);
+        const auto candidate = Common::boundaryKind(w, z, K);
         const bool branchMatches = candidate ? *candidate == kind : rootsDistinct;
-        const bool distinct = compositionDistance(w, z) > distinctCompositionDistance
+        const bool distinct =
+            Common::compositionDistance(w, z) > Numerics::distinctCompositionDistance
             || rootsDistinct;
         return distinct && branchMatches;
     }
@@ -288,27 +278,27 @@ private:
                                                  const unsigned eosRegionIdx,
                                                  const Branch branch)
     {
-        if (!positiveFinite(temp)) {
+        if (!Numerics::positiveFinite(temp)) {
             return std::nullopt;
         }
-        const CompVec Kp = wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx));
-        const auto [knownPhaseIdx, incipientPhaseIdx] = phases(branch.kind);
+        const CompVec Kp = Common::wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx));
+        const auto [knownPhaseIdx, incipientPhaseIdx] = Common::phases(branch.kind);
         Scalar p = wilsonPressure_(z, Kp, branch.initialEstimate());
         // The incipient amounts carry over to the next pressure.
-        CompVec Y = trialAmounts(wilsonK(Kp, p), z, incipientPhaseIdx);
-        auto fs = feedState(z, temp, eosRegionIdx);
+        CompVec Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, incipientPhaseIdx);
+        auto fs = Common::feedState(z, temp, eosRegionIdx);
         PressureSearch search(branch.direction);
         // A trivial trial and a rejected root are outside without a residual.
         const auto rejectPressure = [&] {
             p = search.reject(p);
-            Y = trialAmounts(wilsonK(Kp, p), z, incipientPhaseIdx);
+            Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, incipientPhaseIdx);
         };
         constexpr int maxPressureIterations = 200;
         for (int outer = 0; outer < maxPressureIterations; ++outer) {
-            if (!positiveFinite(p)) {
+            if (!Numerics::positiveFinite(p)) {
                 return std::nullopt;
             }
-            setPressure(fs, p);
+            Common::setPressure(fs, p);
             const auto trial = Trial::solve(fs, z, knownPhaseIdx, incipientPhaseIdx, Y,
                                             Trial::maxSubstitutions);
             if (trial.status == Trial::Status::Failed) {
@@ -316,24 +306,24 @@ private:
             }
             Y = trial.Y;
             const bool converged = trial.status == Trial::Status::Converged;
-            const bool rootsDistinct = converged && rootsDistinctAtComposition(fs, z);
+            const bool rootsDistinct = converged && Common::rootsDistinctAtComposition(fs, z);
 
-            if (converged && isTrivial(Y, z) && !rootsDistinct) {
+            if (converged && Common::isTrivial(Y, z) && !rootsDistinct) {
                 rejectPressure();
                 continue;
             }
 
             const Scalar sum = trial.sum;
-            if (!positiveFinite(sum)) {
+            if (!Numerics::positiveFinite(sum)) {
                 return std::nullopt;
             }
             // S = 1 marks a saturation point only at fugacity equality.
-            if (converged && std::abs(sum - 1.0) < boundaryResidualTolerance) {
+            if (converged && std::abs(sum - 1.0) < Numerics::boundaryResidualTolerance) {
                 CompVec incipient;
                 for (int c = 0; c < numComponents; ++c) {
                     incipient[c] = Y[c] / sum;
                 }
-                const CompVec K = wilsonK(Kp, p);
+                const CompVec K = Common::wilsonK(Kp, p);
                 if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
                     switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K)) {
                     case Stability::Stable:

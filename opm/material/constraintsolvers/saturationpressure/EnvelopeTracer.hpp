@@ -44,39 +44,27 @@ namespace Opm::SaturationPressureDetail {
  *        from one saturation boundary to the other.
  */
 template <class Scalar, class FluidSystem>
-class EnvelopeTracer : private Common<Scalar, FluidSystem>
+class EnvelopeTracer
 {
-    using Base = Common<Scalar, FluidSystem>;
-    using typename Base::FluidState;
-    using typename Base::ParameterCache;
-    using typename Base::CompVec;
-    using typename Base::SaturationPoint;
-    using typename Base::Stability;
-    using Base::numComponents;
-    using Base::oilPhaseIdx;
-    using Base::gasPhaseIdx;
-    using Base::boundaryPressureTolerance;
-    using Base::boundaryResidualTolerance;
-    using Base::distinctCompositionDistance;
-    using Base::stabilityTolerance;
-    using Base::positiveFinite;
-    using Base::normalized;
-    using Base::feedState;
-    using Base::setPressure;
-    using Base::trialAmounts;
-    using Base::compositionDistance;
-    using Base::boundaryKind;
-    using Base::phases;
-    using Base::physicalRoots;
-    using Base::wilsonKp;
-    using Base::wilsonK;
+    using Common = SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
+
+    using FluidState = typename Common::FluidState;
+    using ParameterCache = typename Common::ParameterCache;
+    using CompVec = typename Common::CompVec;
+    using SaturationPoint = typename Common::SaturationPoint;
+    using Stability = typename Common::Stability;
     using Trial = StationaryTrial<Scalar, FluidSystem>;
+
+    static constexpr int numComponents = FluidSystem::numComponents;
+    static constexpr int oilPhaseIdx = FluidSystem::oilPhaseIdx;
+    static constexpr int gasPhaseIdx = FluidSystem::gasPhaseIdx;
 
 public:
     EnvelopeTracer(const CompVec& z, const Scalar temp, const unsigned eosRegionIdx)
-        : feed_(feedState(z, temp, eosRegionIdx))
+        : feed_(Common::feedState(z, temp, eosRegionIdx))
         , z_(z)
-        , Kp_(wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx)))
+        , Kp_(Common::wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx)))
     {}
 
     /*!
@@ -121,7 +109,7 @@ public:
         int budget = 400;
         auto walk = walk_(dir, budget, *entry, step);
         while (walk.status == WalkStatus::Stalled) {
-            if (std::abs(walk.inside.f) < boundaryResidualTolerance) {
+            if (std::abs(walk.inside.f) < Numerics::boundaryResidualTolerance) {
                 if (auto point = dewPointAt_(walk.inside, seed, seedKind)) {
                     return point;
                 }
@@ -210,11 +198,11 @@ private:
     {
         const auto& z = z_;
         const Scalar p = std::exp(lnp);
-        if (!positiveFinite(p)) {
+        if (!Numerics::positiveFinite(p)) {
             return std::nullopt;
         }
         auto fs = feed_;
-        setPressure(fs, p);
+        Common::setPressure(fs, p);
         const auto knownPhase = lowerGibbsPhase_(fs, z);
         if (!knownPhase) {
             return std::nullopt;
@@ -230,7 +218,7 @@ private:
             for (const bool wilsonStart : {false, true}) {
                 CompVec candidate = Y;
                 if (wilsonStart) {
-                    candidate = trialAmounts(wilsonK(Kp_, p), z, trialPhase);
+                    candidate = Common::trialAmounts(Common::wilsonK(Kp_, p), z, trialPhase);
                 }
                 const auto trial = Trial::solve(fs, z, *knownPhase, trialPhase, candidate,
                                                 traceSubstitutions);
@@ -239,7 +227,8 @@ private:
                 }
                 converged = true;
                 // The trivial zero is not a sign for root bracketing.
-                if (compositionDistance(normalized(trial.Y), z) > distinctCompositionDistance
+                const auto distance = Common::compositionDistance(Common::normalized(trial.Y), z);
+                if (distance > Numerics::distinctCompositionDistance
                     && std::log(trial.sum) > best) {
                     best = std::log(trial.sum);
                     bestY = trial.Y;
@@ -267,18 +256,18 @@ private:
     {
         const auto& z = z_;
         const Scalar p = std::exp(end.lnp);
-        const CompVec K = wilsonK(Kp_, p);
+        const CompVec K = Common::wilsonK(Kp_, p);
         CompVec w = end.Y;
         for (int c = 0; c < numComponents; ++c) {
             w[c] /= std::exp(end.f);
         }
-        const auto kind = boundaryKind(w, z, K);
+        const auto kind = Common::boundaryKind(w, z, K);
         if (!kind) {
             return std::nullopt;
         }
-        const auto [knownPhase, trialPhase] = phases(*kind);
+        const auto [knownPhase, trialPhase] = Common::phases(*kind);
         auto fs = feed_;
-        setPressure(fs, p);
+        Common::setPressure(fs, p);
         for (int c = 0; c < numComponents; ++c) {
             fs.setMoleFraction(knownPhase, c, z[c]);
             fs.setMoleFraction(trialPhase, c, w[c]);
@@ -286,15 +275,16 @@ private:
         ParameterCache cache(fs.eosRegionIndex());
         cache.updatePhase(fs, oilPhaseIdx);
         cache.updatePhase(fs, gasPhaseIdx);
-        if (!physicalRoots(cache.molarVolume(oilPhaseIdx), cache.molarVolume(gasPhaseIdx))) {
+        if (!Common::physicalRoots(cache.molarVolume(oilPhaseIdx),
+                                   cache.molarVolume(gasPhaseIdx))) {
             return std::nullopt;
         }
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
                 const Scalar a = z[c] * FluidSystem::fugacityCoefficient(fs, cache, knownPhase, c);
                 const Scalar b = w[c] * FluidSystem::fugacityCoefficient(fs, cache, trialPhase, c);
-                if (!positiveFinite(a) || !positiveFinite(b)
-                    || std::abs(std::log(a / b)) > stabilityTolerance) {
+                if (!Numerics::positiveFinite(a) || !Numerics::positiveFinite(b)
+                    || std::abs(std::log(a / b)) > Numerics::stabilityTolerance) {
                     return std::nullopt;
                 }
             }
@@ -367,8 +357,8 @@ private:
             if (!mid) {
                 return std::nullopt;
             }
-            if (std::abs(outside.lnp - inside.lnp) < boundaryPressureTolerance
-                && std::abs(mid->f) < boundaryResidualTolerance) {
+            if (std::abs(outside.lnp - inside.lnp) < Numerics::boundaryPressureTolerance
+                && std::abs(mid->f) < Numerics::boundaryResidualTolerance) {
                 return mid;
             }
             if (mid->f > 0.0) {
@@ -397,7 +387,7 @@ private:
         const Scalar lnpSeed = std::log(seed.pressure);
         for (int refine = 0; refine < maxSeedRefinements; ++refine) {
             auto entry = residual_(lnpSeed + dir * step, seed.incipient);
-            if (entry && entry->f > boundaryResidualTolerance) {
+            if (entry && entry->f > Numerics::boundaryResidualTolerance) {
                 return entry;
             }
             step *= 0.5;
@@ -414,7 +404,7 @@ private:
             const auto next = residual_(inside.lnp + dir * step, inside.Y);
             if (!next) {
                 step *= 0.5;
-                if (step < boundaryPressureTolerance) {
+                if (step < Numerics::boundaryPressureTolerance) {
                     return {WalkStatus::Stalled, inside, std::nullopt};
                 }
                 continue;
