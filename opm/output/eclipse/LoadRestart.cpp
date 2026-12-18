@@ -24,6 +24,8 @@
 
 #include <opm/output/eclipse/RestartIO.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+
 #include <opm/io/eclipse/ERst.hpp>
 #include <opm/io/eclipse/RestartFileView.hpp>
 
@@ -49,6 +51,7 @@
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
 #include <opm/input/eclipse/EclipseState/TracerConfig.hpp>
 
+#include <opm/input/eclipse/Schedule/Group/Group.hpp>
 #include <opm/input/eclipse/Schedule/MSW/WellSegments.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/ScheduleState.hpp>
@@ -195,12 +198,16 @@ public:
     Window<double>
     xcon(const std::size_t wellID, const std::size_t connID) const;
 
+    Window<double>
+    solventConn(const std::size_t wellID, const std::size_t connID) const;
+
 private:
     std::size_t maxConnPerWell_;
     std::size_t numIWelElem_;
     std::size_t numXWelElem_;
     std::size_t numIConElem_;
     std::size_t numXConElem_;
+    Window<double> solventConn_;
 
     std::shared_ptr<Opm::EclIO::RestartFileView> rstView_;
 };
@@ -213,7 +220,27 @@ WellVectors::WellVectors(const std::vector<int>&                      intehead,
     , numIConElem_   (intehead[VI::intehead::NICONZ])
     , numXConElem_   (intehead[VI::intehead::NXCONZ])
     , rstView_       (std::move(rst_view))
-{}
+{
+    if (this->rstView_->hasKeyword<double>("OPMCSOL")) {
+        const auto numWells = intehead[VI::intehead::NWELLS];
+        const auto size = numWells * this->maxConnPerWell_ * VI::SolventConn::Size;
+        this->solventConn_ = this->rstView_->getKeyword<double>("OPMCSOL");
+        if (this->solventConn_.size() != size) {
+            throw std::invalid_argument("OPMCSOL size does not match the connection dimensions");
+        }
+    }
+}
+
+WellVectors::Window<double>
+WellVectors::solventConn(const std::size_t wellID, const std::size_t connID) const
+{
+    if (this->solventConn_.empty()) {
+        return {};
+    }
+
+    const auto offset = (wellID * this->maxConnPerWell_ + connID) * VI::SolventConn::Size;
+    return this->solventConn_.subspan(offset, VI::SolventConn::Size);
+}
 
 bool WellVectors::hasDefinedWellValues() const
 {
@@ -828,10 +855,20 @@ namespace {
                 smry.update_conn_var(wname, vector, Opm::SummaryConfigNode::Type::Total, globCell + 1, value);
             });
 
+            const auto sol = wellData.solventConn(wellID, rstConnID);
+            if (!sol.empty()) {
+                smry.update_conn_var(wname, "CNIT", globCell + 1, sol[VI::SolventConn::InjTotal]);
+                smry.update_conn_var(wname, "CNPT", globCell + 1, sol[VI::SolventConn::ProdTotal]);
+            }
+
             auto* xc = xw.find_connection(globCell);
             if (xc == nullptr) { continue; }
 
             restoreConnRates(xcon, usys, oil, gas, wat, *xc);
+            if (!sol.empty()) {
+                xc->rates.set(Opm::data::Rates::opt::solvent,
+                              usys.to_si(M::gas_surface_rate, sol[VI::SolventConn::Rate]));
+            }
 
             xc->pressure = usys.to_si(M::pressure, xcon[Ix::Pressure]);
         }
@@ -1742,6 +1779,28 @@ namespace {
 
         // Group cumulatives, including FIELD.
         {
+            const auto& groups = schedule.groupNames(sim_step);
+            for (const auto& [key, fieldKey] : {std::pair{"GNIT", "FNIT"}, std::pair{"GNPT", "FNPT"}}) {
+                const auto keyword = fmt::format("OPM{}", key);
+                if (!rst_view->hasKeyword<double>(keyword)) {
+                    continue;
+                }
+
+                const auto& totals = rst_view->getKeyword<double>(keyword);
+                if (totals.size() != groups.size()) {
+                    throw std::invalid_argument(fmt::format("{} must contain one total per group", keyword));
+                }
+                for (const auto& name : groups) {
+                    const auto index = schedule.getGroup(name, sim_step).insert_index();
+                    if (name == "FIELD") {
+                        smry.update(fieldKey, totals.at(index));
+                    }
+                    else {
+                        smry.update_group_var(name, key, totals.at(index));
+                    }
+                }
+            }
+
             const auto groupData = GroupVectors {
                 intehead, std::move(rst_view)
             };
@@ -1803,6 +1862,12 @@ namespace Opm::RestartIO  {
                             "Please use a standard restart file instead.",
                             filename, report_step)
             };
+        }
+
+        if (es.runspec().phases().active(Phase::SOLVENT) && !rst_view->hasKeyword<double>("OPMWSOLV")) {
+            OpmLog::warning("The restart file lacks solvent injection fractions. Supply WSOLVENT "
+                            "or replay the original schedule to avoid injecting hydrocarbon gas instead. "
+                            "Prior solvent totals may also be unavailable.");
         }
 
         auto xr = restoreSOLUTION(solution_keys, grid.getNumActive(), *rst_view);
