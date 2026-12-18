@@ -771,8 +771,9 @@ namespace Opm {
 
         numerical_aquifer.applyMinPV(this->m_inputGrid);
 
-        // Update field_props for numerical aquifer cells and set the
-        // transmissiblity related to aquifer cells to zero.
+        // Update field_props for numerical aquifer cells.  Their input
+        // permeability is kept, so the simulator must disconnect them from
+        // their grid neighbours.
         this->field_props.apply_numerical_aquifers(numerical_aquifer);
 
         // Add NNCs between aquifer cells and first aquifer cell and aquifer

@@ -3154,10 +3154,6 @@ void FieldProps::apply_numerical_aquifers(const NumericalAquifers& numerical_aqu
     auto& satnum_data = this->init_get<int>("SATNUM").data;
     auto& pvtnum_data = this->init_get<int>("PVTNUM").data;
 
-    auto& permx_data = this->init_get<double>("PERMX").data;
-    auto& permy_data = this->init_get<double>("PERMY").data;
-    auto& permz_data = this->init_get<double>("PERMZ").data;
-
     const auto& aqu_cell_props = numerical_aquifers.aquiferCellProps();
     for (const auto& [global_index, cellprop] : aqu_cell_props) {
         const std::size_t active_index = this->grid_ptr->activeIndex(global_index);
@@ -3168,11 +3164,6 @@ void FieldProps::apply_numerical_aquifers(const NumericalAquifers& numerical_aqu
         poro_data[active_index] = cellprop.porosity;
         satnum_data[active_index] = cellprop.satnum;
         pvtnum_data[active_index] = cellprop.pvtnum;
-
-        // isolate the numerical aquifer cells by setting permeability to be zero
-        permx_data[active_index] = 0.;
-        permy_data[active_index] = 0.;
-        permz_data[active_index] = 0.;
     }
 }
 
