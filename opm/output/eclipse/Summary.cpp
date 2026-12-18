@@ -7200,19 +7200,7 @@ configureUDQ(const EclipseState& es,
         }
 
         if (has_evaluator(node.unique_key())) {
-            // Handler already registered in the summary evaluator in some
-            // other way--e.g., the required restart vectors.
-
-            continue;
-        }
-
-        // A restart-only vector that a UDQ or an action needs is evaluated
-        // at every step.
-        if (auto pos = this->restart_only_parameters_.find(node.unique_key());
-            pos != this->restart_only_parameters_.end())
-        {
-            this->extra_parameters.emplace(pos->first, std::move(pos->second));
-            this->restart_only_parameters_.erase(pos);
+            // Handler already registered in the summary evaluator.
             continue;
         }
 
