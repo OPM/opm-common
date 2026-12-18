@@ -39,7 +39,6 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/Constants.hpp>
-#include <opm/material/eos/CubicEOS.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/Exceptions.hpp>
@@ -52,16 +51,37 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+
+namespace Opm::PTFlashConcepts {
+
+// Inheriting a batch method must not bypass a derived type's per-component
+// customization. Only the type named by the alias opts in.
+template <class System, class State, class Cache>
+concept SupportsBatchFugacity =
+    std::same_as<System, typename System::BatchFugacitySystem>
+    && requires (State& state, const Cache& cache, const unsigned phaseIdx,
+                 std::array<typename State::ValueType, System::numComponents>& coefficients) {
+        System::fugacityCoefficients(state, cache, phaseIdx, coefficients);
+    };
+
+template <class State, class Composition>
+concept SupportsBatchComposition =
+    std::same_as<State, typename State::BatchCompositionState>
+    && requires (State& state, const unsigned phaseIdx, const Composition& composition) {
+        state.setMoleFractions(phaseIdx, composition);
+    };
+
+} // namespace Opm::PTFlashConcepts
 
 namespace Opm {
 
@@ -126,14 +146,6 @@ public:
 
         const auto [is_single_phase, newton_jacobian]
             = flashScalar_(scalar_state, twoPhaseMethod, flash_tolerance, verbosity);
-
-        // Transfer the converged values before reconstructing their derivatives.
-        for (int compIdx=0; compIdx<numComponents; ++compIdx){
-            const auto liquid_mole_fraction = scalar_state.moleFraction(oilPhaseIdx, compIdx);
-            fluid_state.setMoleFraction(oilPhaseIdx, compIdx, liquid_mole_fraction);
-            const auto vapour_mole_fraction = scalar_state.moleFraction(gasPhaseIdx, compIdx);
-            fluid_state.setMoleFraction(gasPhaseIdx, compIdx, vapour_mole_fraction);
-        }
 
         updateDerivatives_(scalar_state, fluid_state, is_single_phase, newton_jacobian);
 
@@ -200,12 +212,7 @@ public:
         ParamCache param_cache(fluid_state.eosRegionIndex());
         for (unsigned phaseIdx = 0; phaseIdx < numMisciblePhases; ++phaseIdx) {
             param_cache.updatePhase(fluid_state, phaseIdx);
-            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                fluid_state.setFugacityCoefficient(
-                    phaseIdx,
-                    compIdx,
-                    FluidSystem::fugacityCoefficient(fluid_state, param_cache, phaseIdx, compIdx));
-            }
+            updateFugacityCoefficients_(fluid_state, param_cache, phaseIdx);
         }
         return is_single_phase;
     }
@@ -231,6 +238,26 @@ protected:
         std::optional<NewtonJacobian> newton_jacobian;
     };
 
+    using ScalarVector = Dune::FieldVector<Scalar, numComponents>;
+
+    // The ratio of the two normalised compositions can lose the direction
+    // of instability when both trials approach the same phase. Keep each
+    // trial's ratios relative to the feed for an independent retry.
+    struct StabilityTrial
+    {
+        ScalarVector K;
+        bool trivial;
+        bool unstable;
+    };
+
+    struct StabilityTrials
+    {
+        StabilityTrial vapour;
+        StabilityTrial liquid;
+
+        bool stable() const { return !vapour.unstable && !liquid.unstable; }
+    };
+
     //! flash_solve_scalar(), also returning the composition Jacobian when
     //! Newton finished the split.
     template <typename FluidState>
@@ -245,7 +272,7 @@ protected:
         bool is_single_phase = false;
         bool is_negative_flash = false;
         auto L_scalar = fluid_state.L();
-        using ScalarVector = Dune::FieldVector<Scalar, numComponents>;
+        std::optional<StabilityTrials> trials;
         ScalarVector K_scalar, z_scalar;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             K_scalar[compIdx] = fluid_state.K(compIdx);
@@ -259,7 +286,8 @@ protected:
             if (verbosity >= 1) {
                 OpmLog::debug("Perform stability test (L <= 0 or L >= 1)!");
             }
-            phaseStabilityTest_(is_single_phase, K_scalar, fluid_state, z_scalar, verbosity);
+            trials = phaseStabilityTest_(K_scalar, fluid_state, z_scalar, verbosity);
+            is_single_phase = trials->stable();
         }
         if (verbosity >= 1) {
             OpmLog::debug(fmt::format("Inputs after stability test are K = [{}], L = [{}], z = [{}], P = {}, and T = {}",
@@ -268,7 +296,8 @@ protected:
         }
         // Update the composition if cell is two-phase
         if (!is_single_phase) {
-            const auto try_solve_split = [&](const auto& on_failure) {
+            std::string rejection;
+            const auto try_solve_split = [&]() {
                 newton_jacobian.reset();
                 try {
                     L_scalar = RachfordRice::solve(K_scalar, z_scalar, verbosity);
@@ -282,88 +311,75 @@ protected:
                                                flash_tolerance,
                                                verbosity,
                                                newton_jacobian);
-                    return true;
+                    // Each trial uses its reference pressure. Only at equal
+                    // pressures does it rule out the corresponding endpoint
+                    // of the split at the actual phase pressures.
+                    if (trials && fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)
+                        && ((L_scalar >= 1 && trials->vapour.unstable)
+                            || (L_scalar <= 0 && trials->liquid.unstable))) {
+                        rejection = "The single phase contradicts the stability test";
+                    }
+                    // Coincident phases can represent a collapsed trial at
+                    // an endpoint. On a warm start rule out a trivial fixed
+                    // point by testing stability first.
+                    else if ((!trials || (L_scalar != 0 && L_scalar != 1))
+                             && phasesCoincide_(fluid_state)) {
+                        rejection = "The two-phase flash converged to coincident phases";
+                    }
+                    else {
+                        return true;
+                    }
                 }
                 catch (const NumericalProblem& error) {
-                    on_failure(error);
+                    rejection = error.what();
                 }
                 catch (const Dune::FMatrixError& error) {
-                    on_failure(error);
+                    rejection = error.what();
+                }
+                if (verbosity >= 1) {
+                    OpmLog::debug(fmt::format("The two-phase flash was rejected ({}).", rejection));
                 }
                 return false;
             };
-            const auto classify_negative_flash = [&]() {
-                const Scalar liquid_fraction = Opm::getValue(L_scalar);
-                is_negative_flash = liquid_fraction <= 0. || liquid_fraction >= 1.;
-                is_single_phase = is_negative_flash;
-                if (is_negative_flash) {
-                    L_scalar = liquid_fraction <= 0. ? 0. : 1.;
-                }
-            };
 
-            // Rachford Rice equation to get initial L for composition solver
-            const bool split_succeeded = try_solve_split([&](const auto& error) {
-                if (verbosity >= 1) {
-                    OpmLog::debug(fmt::format(
-                        "The two-phase flash was rejected ({}); reassessing phase stability.",
-                        error.what()));
-                }
-            });
-
-            // Substitution ends exactly at L = 0 or 1 when it collapses the trial
-            // phase. Take this before the classification below clamps L.
-            const bool at_endpoint = split_succeeded && (L_scalar == 0 || L_scalar == 1);
-
-            // A finite negative-flash root outside [0, 1] is the single-phase
-            // criterion, not a failed composition solve.
-            if (split_succeeded) {
-                classify_negative_flash();
-            }
-
-            const bool phases_coincide = split_succeeded && phasesCoincide_(fluid_state);
-            // A cold start follows an instability result; coincident phases
-            // contradict it unless the split ended at an exact endpoint.
-            if (phases_coincide && is_cold_start && !at_endpoint) {
-                OPM_THROW_NOLOG(NumericalProblem,
-                                "The two-phase flash converged to coincident phases after "
-                                "stability analysis identified an unstable mixture");
-            }
-            // A warm start must be reassessed from Wilson estimates because its
-            // stored K may be a trivial fixed point.
-            if (!split_succeeded || (phases_coincide && !is_cold_start)) {
-                // A coincident trial has no phase direction to preserve.
-                is_negative_flash = false;
-                if (phases_coincide && verbosity >= 1) {
-                    OpmLog::debug("The two-phase flash converged to coincident phases; "
-                                  "reassessing phase stability.");
-                }
-
-                // A uniform K vector also represents coincident normalised
-                // compositions and can be a trivial fixed point of the
-                // stability trials. Restart from Wilson estimates to obtain an
-                // independent test.
+            if (!try_solve_split()) {
+                // A stale or uniform K may be a trivial fixed point. Obtain
+                // independent stability trials from Wilson estimates.
                 for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                     K_scalar[compIdx] = fluid_state.wilsonK_(compIdx);
                 }
-                phaseStabilityTest_(is_single_phase, K_scalar, fluid_state, z_scalar, verbosity);
-                if (!is_single_phase) {
-                    // Stability found a distinct trial phase and returned a
-                    // fresh K estimate. Retry the split once from that state.
-                    try_solve_split([](const auto& error) {
-                        OPM_THROW_NOLOG(
-                            NumericalProblem,
-                            fmt::format("Two-phase flash retry failed after stability "
-                                        "analysis: {}",
-                                        error.what()));
-                    });
-                    const bool retry_at_endpoint = L_scalar == 0 || L_scalar == 1;
-                    classify_negative_flash();
-                    if (!retry_at_endpoint && phasesCoincide_(fluid_state)) {
-                        OPM_THROW_NOLOG(NumericalProblem,
-                                        "The two-phase flash retry converged to coincident phases "
-                                        "after stability analysis identified an unstable mixture");
+                // Near a critical point a trial can converge too slowly to
+                // finish within the split solver's iteration limit. Refine
+                // the retry seeds to the requested residual norm here.
+                const Scalar norm_tolerance = std::max(flash_tolerance,
+                                                       16 * std::numeric_limits<Scalar>::epsilon());
+                const Scalar tolerance = std::min(substitutionTolerance,
+                                                  norm_tolerance * norm_tolerance);
+                trials = phaseStabilityTest_(K_scalar, fluid_state, z_scalar, verbosity, tolerance);
+                is_single_phase = trials->stable();
+                const auto retry = [&](const StabilityTrial& trial) {
+                    if (trial.trivial) {
+                        return false;
                     }
+                    K_scalar = trial.K;
+                    return try_solve_split();
+                };
+                // Try the combined estimate first. Each nontrivial trial
+                // also supplies a seed, including one that can confirm a
+                // single phase when only its opposite found instability.
+                if (!is_single_phase && !try_solve_split()
+                    && !retry(trials->vapour) && !retry(trials->liquid)) {
+                    OPM_THROW_NOLOG(NumericalProblem,
+                                    fmt::format("Two-phase flash retry failed after stability "
+                                                "analysis: {}", rejection));
                 }
+            }
+
+            // Preserve the direction of a valid negative flash.
+            if (!is_single_phase && (L_scalar <= 0 || L_scalar >= 1)) {
+                is_negative_flash = true;
+                is_single_phase = true;
+                L_scalar = L_scalar <= 0 ? 0. : 1.;
             }
         }
         if (is_single_phase) {
@@ -404,8 +420,8 @@ protected:
      * Substitution from ratios near one can converge to the split with its
      * phases in the opposite slots. The liquid-like phase is the one with the
      * higher Li pseudo-critical temperature, which also labels single phases.
-     * With unequal phase pressures the swapped phases were in equilibrium at
-     * each other's pressure, so the split is solved again from them.
+     * Solve again after swapping. Even at equal pressures a fluid system
+     * may apply a fugacity correction to only one phase.
      * \p newton_jacobian is cleared when the phases are swapped and replaced by
      * the Jacobian of the solve that follows. Only a two-phase split with
      * distinct phases is relabelled.
@@ -455,9 +471,6 @@ protected:
             OpmLog::debug(fmt::format("The split converged with its phases swapped; relabelled "
                                       "it to L = {}",
                                       L));
-        }
-        if (fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)) {
-            return;
         }
         newton_jacobian = flash_2ph(z, method, K, L, fluid_state, flash_tolerance, verbosity);
         // Newton can return to the swapped split; swapping again would not end.
@@ -513,54 +526,37 @@ protected:
      * it is not, the trial compositions give the starting equilibrium ratios
      * \f$K_i = y_i / x_i\f$ for the two-phase flash.
      *
-     * \param[out] isStable Whether the mixture stays in one phase.
      * \param[in,out] K Starting ratios in, refined ratios out for a two-phase mixture.
      * \param[in,out] fluid_state The mixture; a stable one gets \f$z\f$ as both phase compositions.
      * \param z The mixture composition.
      * \param verbosity Level of debug logging.
+     * \param tolerance Squared substitution residual tolerance.
+     * \return The individual trials and their stability verdicts.
      */
     template <class FlashFluidState, class ComponentVector>
-    static void phaseStabilityTest_(bool& isStable, ComponentVector& K, FlashFluidState& fluid_state, const ComponentVector& z, int verbosity)
+    static StabilityTrials phaseStabilityTest_(ComponentVector& K,
+                                               FlashFluidState& fluid_state,
+                                               const ComponentVector& z,
+                                               int verbosity,
+                                               Scalar tolerance = substitutionTolerance)
     {
-        bool liquid_trial_is_trivial, vapour_trial_is_trivial;
-        ComponentVector liquid_trial_composition, vapour_trial_composition;
-        typename FlashFluidState::ValueType liquid_trial_sum, vapour_trial_sum;
-        ComponentVector vapour_trial_k = K;
-        ComponentVector liquid_trial_k = K;
+        const auto grow = [&](bool vapour, ComponentVector& composition) {
+            if (verbosity == 3 || verbosity == 4) {
+                OpmLog::debug(vapour ? "Stability test for vapor phase:"
+                                     : "Stability test for liquid phase:");
+            }
+            StabilityTrial trial{K, false, false};
+            Scalar sum;
+            checkStability_(fluid_state, trial.trivial, trial.K, composition, sum,
+                            z, vapour, verbosity, tolerance);
+            trial.unstable = !trial.trivial && sum >= 1.0 + stabilityTolerance;
+            return trial;
+        };
 
-        // Grow a vapour-like trial from a liquid reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for vapor phase:");
-        }
-        checkStability_(fluid_state,
-                        vapour_trial_is_trivial,
-                        vapour_trial_k,
-                        vapour_trial_composition,
-                        vapour_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/true,
-                        verbosity);
-        const bool vapour_trial_finds_no_instability
-            = (vapour_trial_sum < (1.0 + stabilityTolerance)) || vapour_trial_is_trivial;
-
-        // Grow a liquid-like trial from a vapour reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for liquid phase:");
-        }
-        checkStability_(fluid_state,
-                        liquid_trial_is_trivial,
-                        liquid_trial_k,
-                        liquid_trial_composition,
-                        liquid_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/false,
-                        verbosity);
-        const bool liquid_trial_finds_no_instability
-            = (liquid_trial_sum < (1.0 + stabilityTolerance)) || liquid_trial_is_trivial;
-
-        // Neither trial phase found a negative tangent-plane distance.
-        isStable = liquid_trial_finds_no_instability && vapour_trial_finds_no_instability;
-        if (isStable) {
+        ComponentVector vapour_trial_composition, liquid_trial_composition;
+        StabilityTrials trials{grow(true, vapour_trial_composition),
+                               grow(false, liquid_trial_composition)};
+        if (trials.stable()) {
             // A single phase has the feed composition under either phase label.
             for (int compIdx=0; compIdx<numComponents; ++compIdx){
                 fluid_state.setMoleFraction(gasPhaseIdx, compIdx, z[compIdx]);
@@ -578,6 +574,7 @@ protected:
                 }
             }
         }
+        return trials;
     }
 
     template <class ComponentVector>
@@ -621,6 +618,7 @@ protected:
      * \param z The mixture composition.
      * \param is_vapour_trial Whether to grow a vapour-like or liquid-like trial.
      * \param verbosity Level of debug logging.
+     * \param tolerance Squared substitution residual tolerance.
      */
     template <class FlashFluidState, class ComponentVector>
     static void checkStability_(const FlashFluidState& fluid_state,
@@ -630,10 +628,10 @@ protected:
                                 typename FlashFluidState::ValueType& trial_sum,
                                 const ComponentVector& z,
                                 bool is_vapour_trial,
-                                int verbosity)
+                                int verbosity,
+                                Scalar tolerance = substitutionTolerance)
     {
         using FlashEval = typename FlashFluidState::ValueType;
-        using CubicEOS = typename Opm::CubicEOS<Scalar, FluidSystem>;
         using ParamCache = typename FluidSystem::template ParameterCache<FlashEval>;
 
         // The trial composition is evaluated on its candidate phase root. The
@@ -668,12 +666,7 @@ protected:
         }
         ParamCache reference_param_cache(fluid_state.eosRegionIndex());
         reference_param_cache.updatePhase(reference_state, reference_phase_idx);
-        for (int compIdx=0; compIdx<numComponents; ++compIdx){
-            const auto reference_fugacity_coefficient = CubicEOS::computeFugacityCoefficient(
-                reference_state, reference_param_cache, reference_phase_idx, compIdx);
-            reference_state.setFugacityCoefficient(
-                reference_phase_idx, compIdx, reference_fugacity_coefficient);
-        }
+        updateFugacityCoefficients_(reference_state, reference_param_cache, reference_phase_idx);
 
         // Setup output
         if (verbosity >= 3) {
@@ -700,12 +693,7 @@ protected:
             trial_param_cache.updatePhase(trial_state, trial_phase_idx);
 
             // Fugacity coefficients of the trial phase.
-            for (int compIdx=0; compIdx<numComponents; ++compIdx){
-                const auto trial_fugacity_coefficient = CubicEOS::computeFugacityCoefficient(
-                    trial_state, trial_param_cache, trial_phase_idx, compIdx);
-                trial_state.setFugacityCoefficient(
-                    trial_phase_idx, compIdx, trial_fugacity_coefficient);
-            }
+            updateFugacityCoefficients_(trial_state, trial_param_cache, trial_phase_idx);
 
             // The substitution factors R_i of the brief.
             ComponentVector substitution_factor;
@@ -743,7 +731,7 @@ protected:
 
             // Check convergence
             isTrivial = (trivial_residual < trivialSolutionTolerance);
-            if (isTrivial || substitution_residual < substitutionTolerance) {
+            if (isTrivial || substitution_residual < tolerance) {
                 return;
             }
             //todo: make sure that no mole fraction is smaller than 1e-8 ?
@@ -966,16 +954,15 @@ protected:
      * \brief Newton's method for the two-phase compositions.
      *
      * The unknowns are \f$(\mathbf x, \mathbf y, L)\f$ and the residuals,
-     * assembled by assembleNewton_(), are the component balances, equal
+     * assembled by assembleComposition_(), are the component balances, equal
      * fugacities and the closure
      *
      * \f[ z_i - L x_i - (1 - L) y_i = 0, \qquad
      *     f_i^{L} - f_i^{V} = 0, \qquad
      *     \sum_i x_i - \sum_i y_i = 0. \f]
      *
-     * The Jacobian comes from automatic differentiation of the residuals in
-     * the unknowns. The convergence test follows its assembly, so the
-     * Jacobian returned belongs to the converged state.
+     * The convergence test follows the assembly, so the Jacobian returned
+     * belongs to the converged state.
      *
      * \throws NumericalProblem when Newton does not converge.
      */
@@ -1021,43 +1008,25 @@ protected:
             OpmLog::debug(fmt::format("{:>10}{:>16}{:>16}", "Iteration", "Norm2(step)", "Norm2(Residual)"));
         }
 
-        // Each flash unknown is an independent automatic-differentiation variable.
-        using NewtonEval = DenseAd::Evaluation<Scalar, num_unknowns>;
-        std::vector<NewtonEval> liquid_composition(numComponents);
-        std::vector<NewtonEval> vapour_composition(numComponents);
-        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            liquid_composition[compIdx]
-                = NewtonEval(fluid_state.moleFraction(oilPhaseIdx, compIdx), compIdx);
-            const unsigned idx = compIdx + numComponents;
-            vapour_composition[compIdx]
-                = NewtonEval(fluid_state.moleFraction(gasPhaseIdx, compIdx), idx);
-        }
-        auto liquid_fraction = NewtonEval(L, num_unknowns - 1);
-
-        // This state carries derivatives with respect to the Newton unknowns.
-        CompositionalFluidState<NewtonEval, FluidSystem> newton_state;
+        // The iterate, kept apart from the caller's state until it converges.
+        CompositionalFluidState<Scalar, FluidSystem> newton_state;
         newton_state.setEosRegionIndex(fluid_state.eosRegionIndex());
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             newton_state.setMoleFraction(
-                FluidSystem::oilPhaseIdx, compIdx, liquid_composition[compIdx]);
+                oilPhaseIdx,
+                compIdx,
+                Opm::getValue(fluid_state.moleFraction(oilPhaseIdx, compIdx)));
             newton_state.setMoleFraction(
-                FluidSystem::gasPhaseIdx, compIdx, vapour_composition[compIdx]);
-            newton_state.setKvalue(compIdx,
-                                   vapour_composition[compIdx] / liquid_composition[compIdx]);
+                gasPhaseIdx,
+                compIdx,
+                Opm::getValue(fluid_state.moleFraction(gasPhaseIdx, compIdx)));
         }
-        newton_state.setLvalue(liquid_fraction);
+        newton_state.setLvalue(Opm::getValue(L));
         newton_state.setPressure(FluidSystem::oilPhaseIdx,
-                                 fluid_state.pressure(FluidSystem::oilPhaseIdx));
+                                 Opm::getValue(fluid_state.pressure(FluidSystem::oilPhaseIdx)));
         newton_state.setPressure(FluidSystem::gasPhaseIdx,
-                                 fluid_state.pressure(FluidSystem::gasPhaseIdx));
-
-        // Preserve the caller's saturations, although they do not enter the
-        // current flash residual.
-        newton_state.setSaturation(FluidSystem::gasPhaseIdx,
-                                   fluid_state.saturation(FluidSystem::gasPhaseIdx));
-        newton_state.setSaturation(FluidSystem::oilPhaseIdx,
-                                   fluid_state.saturation(FluidSystem::oilPhaseIdx));
-        newton_state.setTemperature(fluid_state.temperature(0));
+                                 Opm::getValue(fluid_state.pressure(FluidSystem::gasPhaseIdx)));
+        newton_state.setTemperature(Opm::getValue(fluid_state.temperature(0)));
 
         // Reject the degenerate root before assembling its singular Jacobian.
         // The hybrid method can recover by returning to successive substitution.
@@ -1067,25 +1036,11 @@ protected:
                             "composition Jacobian is singular in the liquid fraction");
         }
 
-        using ParamCache = typename FluidSystem::template ParameterCache<NewtonEval>;
-        ParamCache paramCache(newton_state.eosRegionIndex());
-
-        for (unsigned phaseIdx = 0; phaseIdx < numMisciblePhases; ++phaseIdx) {
-            paramCache.updatePhase(newton_state, phaseIdx);
-            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                NewtonEval fugacity_coefficient
-                    = FluidSystem::fugacityCoefficient(newton_state, paramCache, phaseIdx, compIdx);
-                newton_state.setFugacityCoefficient(phaseIdx, compIdx, fugacity_coefficient);
-            }
-        }
         bool converged = false;
         unsigned iteration = 0;
         constexpr unsigned max_iterations = 1000;
         while (iteration < max_iterations) {
-            assembleNewton_<CompositionalFluidState<NewtonEval, FluidSystem>,
-                            ComponentVector,
-                            num_unknowns,
-                            num_equations>(newton_state, z, jacobian, residual);
+            assembleComposition_(newton_state, z, jacobian, residual);
             if (verbosity >= 1) {
                 OpmLog::debug(fmt::format(" newton residual is {}", residual.two_norm()));
             }
@@ -1096,32 +1051,19 @@ protected:
 
             jacobian.solve(newton_step, residual);
             constexpr Scalar damping_factor = 1.0;
-            // updating x and y
             for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                liquid_composition[compIdx] -= newton_step[compIdx] * damping_factor;
-                vapour_composition[compIdx]
-                    -= newton_step[compIdx + numComponents] * damping_factor;
+                newton_state.setMoleFraction(oilPhaseIdx,
+                                             compIdx,
+                                             newton_state.moleFraction(oilPhaseIdx, compIdx)
+                                                 - newton_step[compIdx] * damping_factor);
+                newton_state.setMoleFraction(gasPhaseIdx,
+                                             compIdx,
+                                             newton_state.moleFraction(gasPhaseIdx, compIdx)
+                                                 - newton_step[compIdx + numComponents]
+                                                     * damping_factor);
             }
-            liquid_fraction -= newton_step[num_equations - 1] * damping_factor;
-
-            for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                newton_state.setMoleFraction(
-                    FluidSystem::oilPhaseIdx, compIdx, liquid_composition[compIdx]);
-                newton_state.setMoleFraction(
-                    FluidSystem::gasPhaseIdx, compIdx, vapour_composition[compIdx]);
-                newton_state.setKvalue(compIdx,
-                                       vapour_composition[compIdx] / liquid_composition[compIdx]);
-            }
-            newton_state.setLvalue(liquid_fraction);
-
-            for (unsigned phaseIdx = 0; phaseIdx < numMisciblePhases; ++phaseIdx) {
-                paramCache.updatePhase(newton_state, phaseIdx);
-                for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-                    NewtonEval fugacity_coefficient = FluidSystem::fugacityCoefficient(
-                        newton_state, paramCache, phaseIdx, compIdx);
-                    newton_state.setFugacityCoefficient(phaseIdx, compIdx, fugacity_coefficient);
-                }
-            }
+            newton_state.setLvalue(newton_state.L()
+                                   - newton_step[num_equations - 1] * damping_factor);
             ++iteration;
         }
         if (verbosity >= 1) {
@@ -1144,98 +1086,90 @@ protected:
 
         // A small equation residual does not enforce composition bounds. A
         // finite L outside [0, 1] remains a valid negative-flash result.
-        if (!std::isfinite(Opm::getValue(liquid_fraction))
-            || !phaseCompositionsArePhysical_(newton_state)) {
-            OPM_THROW_NOLOG(
-                NumericalProblem,
-                fmt::format(" Newton composition update converged to a non-physical "
-                            "composition with L = {}",
-                            Opm::getValue(liquid_fraction)));
+        if (!std::isfinite(newton_state.L()) || !phaseCompositionsArePhysical_(newton_state)) {
+            OPM_THROW_NOLOG(NumericalProblem,
+                            fmt::format(" Newton composition update converged to a non-physical "
+                                        "composition with L = {}",
+                                        newton_state.L()));
         }
 
         // Copy the converged unknowns to the caller and the explicit K/L outputs.
         for (unsigned idx = 0; idx < numComponents; ++idx) {
-            const auto liquid_mole_fraction
-                = Opm::getValue(newton_state.moleFraction(oilPhaseIdx, idx));
+            const Scalar liquid_mole_fraction = newton_state.moleFraction(oilPhaseIdx, idx);
             fluid_state.setMoleFraction(FluidSystem::oilPhaseIdx, idx, liquid_mole_fraction);
-            const auto vapour_mole_fraction
-                = Opm::getValue(newton_state.moleFraction(gasPhaseIdx, idx));
+            const Scalar vapour_mole_fraction = newton_state.moleFraction(gasPhaseIdx, idx);
             fluid_state.setMoleFraction(FluidSystem::gasPhaseIdx, idx, vapour_mole_fraction);
-            const auto equilibrium_ratio = Opm::getValue(newton_state.K(idx));
+            const Scalar equilibrium_ratio = vapour_mole_fraction / liquid_mole_fraction;
             fluid_state.setKvalue(idx, equilibrium_ratio);
             K[idx] = equilibrium_ratio;
         }
-        L = Opm::getValue(liquid_fraction);
+        L = newton_state.L();
         fluid_state.setLvalue(L);
         return {jacobian, jacobianState_(fluid_state)};
     }
 
     /*!
-     * \brief The residual and Jacobian of newtonComposition_() at the current
-     *        state, whose values carry derivatives in the unknowns.
+     * \brief The scale of a fugacity residual: the larger fugacity of the
+     *        component, or the oil pressure for a component absent from the
+     *        feed.
+     *
+     * The tolerance then bounds the relative fugacity difference, as in
+     * successive substitution.
      */
-    template <typename FlashFluidState,
-              typename ComponentVector,
-              std::size_t num_unknowns,
-              std::size_t num_equations>
-    static void assembleNewton_(const FlashFluidState& fluid_state,
-                                const ComponentVector& overall_composition,
-                                Dune::FieldMatrix<double, num_equations, num_unknowns>& jacobian,
-                                Dune::FieldVector<double, num_equations>& residual)
+    static Scalar fugacityScale_(const Scalar overall_mole_fraction,
+                                 const Scalar liquid_fugacity,
+                                 const Scalar vapour_fugacity,
+                                 const Scalar oil_pressure)
     {
-        using Eval = DenseAd::Evaluation<double, num_unknowns>;
-        std::vector<Eval> liquid_composition(numComponents);
-        std::vector<Eval> vapour_composition(numComponents);
-        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            liquid_composition[compIdx] = fluid_state.moleFraction(oilPhaseIdx, compIdx);
-            vapour_composition[compIdx] = fluid_state.moleFraction(gasPhaseIdx, compIdx);
-        }
-        const Eval& liquid_fraction = fluid_state.L();
-        jacobian = 0.;
-        residual = 0.;
-        // Scale each fugacity row by the larger fugacity of its component, so
-        // the tolerance bounds the relative difference, as in successive
-        // substitution. A component absent from the feed keeps the pressure.
-        const double pref = Opm::getValue(fluid_state.pressure(oilPhaseIdx));
-        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            {
-                // z - L*x - (1-L) * y
-                const auto component_balance = -overall_composition[compIdx]
-                    + liquid_fraction * liquid_composition[compIdx]
-                    + (1 - liquid_fraction) * vapour_composition[compIdx];
-                residual[compIdx] = Opm::getValue(component_balance);
-                for (unsigned unknown_idx = 0; unknown_idx < num_unknowns; ++unknown_idx) {
-                    jacobian[compIdx][unknown_idx] = component_balance.derivative(unknown_idx);
-                }
-            }
+        const Scalar scale = overall_mole_fraction > 0
+            ? std::max(std::abs(liquid_fugacity), std::abs(vapour_fugacity))
+            : 0.0;
+        return scale > 0 ? scale : oil_pressure;
+    }
 
-            {
-                // (f_liquid - f_vapor) / max(|f_liquid|, |f_vapor|) = 0
-                const double fugacity_scale = Opm::getValue(overall_composition[compIdx]) > 0
-                    ? std::max(std::abs(Opm::getValue(fluid_state.fugacity(oilPhaseIdx, compIdx))),
-                               std::abs(Opm::getValue(fluid_state.fugacity(gasPhaseIdx, compIdx))))
-                    : 0.0;
-                const auto fugacity_difference = (fluid_state.fugacity(oilPhaseIdx, compIdx)
-                    - fluid_state.fugacity(gasPhaseIdx, compIdx))
-                    / (fugacity_scale > 0 ? fugacity_scale : pref);
-                residual[compIdx + numComponents] = Opm::getValue(fugacity_difference);
-                for (unsigned unknown_idx = 0; unknown_idx < num_unknowns; ++unknown_idx) {
-                    jacobian[compIdx + numComponents][unknown_idx]
-                        = fugacity_difference.derivative(unknown_idx);
-                }
+    /*!
+     * \brief The fugacities of a phase, with the derivatives its pressure,
+     *        temperature and composition carry in \p fluid_state.
+     */
+    template <class Eval>
+    static std::array<Eval, numComponents>
+    phaseFugacities_(CompositionalFluidState<Eval, FluidSystem>& fluid_state,
+                     const unsigned phase_idx)
+    {
+        typename FluidSystem::template ParameterCache<Eval> param_cache(
+            fluid_state.eosRegionIndex());
+        param_cache.updatePhase(fluid_state, phase_idx);
+        updateFugacityCoefficients_(fluid_state, param_cache, phase_idx);
+        std::array<Eval, numComponents> fugacities;
+        for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+            fugacities[comp_idx] = fluid_state.fugacity(phase_idx, comp_idx);
+        }
+        return fugacities;
+    }
+
+    /*!
+     * \brief Sets the fugacity coefficients of a phase in \p fluid_state from
+     *        a parameter cache updated for that phase.
+     */
+    template <class FlashFluidState, class ParamCache>
+    static void updateFugacityCoefficients_(FlashFluidState& fluid_state,
+                                            const ParamCache& param_cache,
+                                            const unsigned phase_idx)
+    {
+        if constexpr (PTFlashConcepts::SupportsBatchFugacity<FluidSystem, FlashFluidState, ParamCache>) {
+            std::array<typename FlashFluidState::ValueType, numComponents> coefficients;
+            FluidSystem::fugacityCoefficients(fluid_state, param_cache, phase_idx, coefficients);
+            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+                fluid_state.setFugacityCoefficient(phase_idx, comp_idx, coefficients[comp_idx]);
             }
-        }
-        // sum(x) - sum(y) = 0
-        Eval liquid_composition_sum = 0.;
-        Eval vapour_composition_sum = 0.;
-        for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            liquid_composition_sum += liquid_composition[compIdx];
-            vapour_composition_sum += vapour_composition[compIdx];
-        }
-        const auto composition_closure = liquid_composition_sum - vapour_composition_sum;
-        residual[num_equations - 1] = Opm::getValue(composition_closure);
-        for (unsigned unknown_idx = 0; unknown_idx < num_unknowns; ++unknown_idx) {
-            jacobian[num_equations - 1][unknown_idx] = composition_closure.derivative(unknown_idx);
+        } else {
+            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+                fluid_state.setFugacityCoefficient(
+                    phase_idx,
+                    comp_idx,
+                    FluidSystem::fugacityCoefficient(
+                        fluid_state, param_cache, phase_idx, comp_idx));
+            }
         }
     }
 
@@ -1259,67 +1193,96 @@ protected:
     }
 
     /*!
-     * \brief The Jacobian of the newtonComposition_() residuals in
+     * \brief The residuals of newtonComposition_() and their Jacobian in
      *        \f$\mathbf u = (\mathbf x, \mathbf y, L)\f$ at a scalar state.
+     *
+     * The fugacities of a phase depend on its own composition only, so each
+     * phase is differentiated in its own mole fractions rather than in all
+     * unknowns. The other residuals are linear in the unknowns.
      */
+    template <typename FlashFluidStateScalar, typename ComponentVector>
+    static void
+    assembleComposition_(const FlashFluidStateScalar& fluid_state_scalar,
+                         const ComponentVector& overall_composition,
+                         Dune::FieldMatrix<Scalar, numFlashUnknowns, numFlashUnknowns>& jacobian,
+                         Dune::FieldVector<Scalar, numFlashUnknowns>& residual)
+    {
+        using PhaseEval = DenseAd::Evaluation<double, numComponents>;
+        std::array<std::array<PhaseEval, numComponents>, numMisciblePhases> fugacities;
+        for (unsigned phase_idx = 0; phase_idx < numMisciblePhases; ++phase_idx) {
+            CompositionalFluidState<PhaseEval, FluidSystem> phase_state;
+            phase_state.setEosRegionIndex(fluid_state_scalar.eosRegionIndex());
+            phase_state.setPressure(phase_idx, fluid_state_scalar.pressure(phase_idx));
+            phase_state.setTemperature(fluid_state_scalar.temperature(0));
+            std::array<PhaseEval, numComponents> composition;
+            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+                composition[comp_idx]
+                    = PhaseEval(fluid_state_scalar.moleFraction(phase_idx, comp_idx), comp_idx);
+            }
+            phase_state.setMoleFractions(phase_idx, composition);
+            fugacities[phase_idx] = phaseFugacities_(phase_state, phase_idx);
+        }
+
+        jacobian = 0.0;
+        constexpr unsigned liquid_fraction_idx = numFlashUnknowns - 1;
+        const Scalar liquid_fraction = fluid_state_scalar.L();
+        const Scalar pref = fluid_state_scalar.pressure(oilPhaseIdx);
+        Scalar liquid_composition_sum = 0.0;
+        Scalar vapour_composition_sum = 0.0;
+        for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+            const unsigned vapour_idx = comp_idx + numComponents;
+            const Scalar liquid_mole_fraction
+                = fluid_state_scalar.moleFraction(oilPhaseIdx, comp_idx);
+            const Scalar vapour_mole_fraction
+                = fluid_state_scalar.moleFraction(gasPhaseIdx, comp_idx);
+            const Scalar overall_mole_fraction = Opm::getValue(overall_composition[comp_idx]);
+
+            // z - L*x - (1-L) * y
+            residual[comp_idx] = -overall_mole_fraction + liquid_fraction * liquid_mole_fraction
+                + (1 - liquid_fraction) * vapour_mole_fraction;
+            jacobian[comp_idx][comp_idx] = liquid_fraction;
+            jacobian[comp_idx][vapour_idx] = 1 - liquid_fraction;
+            jacobian[comp_idx][liquid_fraction_idx] = liquid_mole_fraction - vapour_mole_fraction;
+
+            // (f_liquid - f_vapor) / max(|f_liquid|, |f_vapor|) = 0
+            const auto& liquid_fugacity = fugacities[oilPhaseIdx][comp_idx];
+            const auto& vapour_fugacity = fugacities[gasPhaseIdx][comp_idx];
+            const Scalar inverse_scale = 1.0
+                / fugacityScale_(overall_mole_fraction,
+                                 liquid_fugacity.value(),
+                                 vapour_fugacity.value(),
+                                 pref);
+            residual[vapour_idx]
+                = (liquid_fugacity.value() - vapour_fugacity.value()) * inverse_scale;
+            auto& fugacity_row = jacobian[vapour_idx];
+            for (unsigned idx = 0; idx < numComponents; ++idx) {
+                fugacity_row[idx] = liquid_fugacity.derivative(idx) * inverse_scale;
+                fugacity_row[idx + numComponents]
+                    = -vapour_fugacity.derivative(idx) * inverse_scale;
+            }
+
+            liquid_composition_sum += liquid_mole_fraction;
+            vapour_composition_sum += vapour_mole_fraction;
+            jacobian[liquid_fraction_idx][comp_idx] = 1;
+            jacobian[liquid_fraction_idx][vapour_idx] = -1;
+        }
+        // sum(x) - sum(y) = 0
+        residual[liquid_fraction_idx] = liquid_composition_sum - vapour_composition_sum;
+    }
+
+    //! The composition Jacobian of assembleComposition_() at a converged state.
     template <typename FlashFluidStateScalar>
     static Dune::FieldMatrix<Scalar, numFlashUnknowns, numFlashUnknowns>
     compositionJacobian_(const FlashFluidStateScalar& fluid_state_scalar)
     {
-        constexpr std::size_t num_equations = numFlashUnknowns;
-        constexpr std::size_t num_flash_unknowns = numFlashUnknowns;
-        using UnknownEval = Opm::DenseAd::Evaluation<double, num_flash_unknowns>;
-        using ScalarComponentVector = Dune::FieldVector<double, numComponents>;
-        using UnknownFluidState = Opm::CompositionalFluidState<UnknownEval, FluidSystem>;
-
-        UnknownFluidState unknown_derivative_state;
-        unknown_derivative_state.setEosRegionIndex(fluid_state_scalar.eosRegionIndex());
-        // The overall composition enters the residual but not its Jacobian.
-        ScalarComponentVector overall_composition;
-        for (unsigned  comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
-            overall_composition[comp_idx]
-                = Opm::getValue(fluid_state_scalar.moleFraction(comp_idx));
-        }
+        Dune::FieldVector<Scalar, numComponents> overall_composition;
         for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
-            const auto liquid_mole_fraction
-                = UnknownEval(fluid_state_scalar.moleFraction(oilPhaseIdx, comp_idx), comp_idx);
-            unknown_derivative_state.setMoleFraction(oilPhaseIdx, comp_idx, liquid_mole_fraction);
-            const unsigned idx = comp_idx + numComponents;
-            const auto vapour_mole_fraction
-                = UnknownEval(fluid_state_scalar.moleFraction(gasPhaseIdx, comp_idx), idx);
-            unknown_derivative_state.setMoleFraction(gasPhaseIdx, comp_idx, vapour_mole_fraction);
-            unknown_derivative_state.setKvalue(comp_idx,
-                                               vapour_mole_fraction / liquid_mole_fraction);
+            overall_composition[comp_idx] = fluid_state_scalar.moleFraction(comp_idx);
         }
-        const auto liquid_fraction = UnknownEval(fluid_state_scalar.L(), num_flash_unknowns - 1);
-        unknown_derivative_state.setLvalue(liquid_fraction);
-        unknown_derivative_state.setPressure(oilPhaseIdx, fluid_state_scalar.pressure(oilPhaseIdx));
-        unknown_derivative_state.setPressure(gasPhaseIdx, fluid_state_scalar.pressure(gasPhaseIdx));
-        unknown_derivative_state.setTemperature(fluid_state_scalar.temperature(0));
-
-        using UnknownParamCache = typename FluidSystem::template ParameterCache<UnknownEval>;
-        UnknownParamCache unknown_param_cache(unknown_derivative_state.eosRegionIndex());
-        for (unsigned phase_idx = 0; phase_idx < numMisciblePhases; ++phase_idx) {
-            unknown_param_cache.updatePhase(unknown_derivative_state, phase_idx);
-            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
-                UnknownEval fugacity_coefficient = FluidSystem::fugacityCoefficient(
-                    unknown_derivative_state, unknown_param_cache, phase_idx, comp_idx);
-                unknown_derivative_state.setFugacityCoefficient(
-                    phase_idx, comp_idx, fugacity_coefficient);
-            }
-        }
-
-        using UnknownResidual = Dune::FieldVector<Scalar, num_equations>;
-        using UnknownJacobian = Dune::FieldMatrix<Scalar, num_equations, num_flash_unknowns>;
-        UnknownResidual unknown_residual;
-        UnknownJacobian unknown_jacobian;
-
-        assembleNewton_<UnknownFluidState,
-                        ScalarComponentVector,
-                        num_flash_unknowns,
-                        num_equations>(
-            unknown_derivative_state, overall_composition, unknown_jacobian, unknown_residual);
-        return unknown_jacobian;
+        Dune::FieldMatrix<Scalar, numFlashUnknowns, numFlashUnknowns> jacobian;
+        Dune::FieldVector<Scalar, numFlashUnknowns> residual;
+        assembleComposition_(fluid_state_scalar, overall_composition, jacobian, residual);
+        return jacobian;
     }
 
     /*!
@@ -1379,69 +1342,60 @@ protected:
         constexpr unsigned temperature_idx = 2;
         constexpr unsigned composition_offset = temperature_idx + (isThermal ? 1 : 0);
         constexpr std::size_t num_state_variables = composition_offset + numComponents;
-        using StateEval = Opm::DenseAd::Evaluation<double, num_state_variables>;
-        using StateComponentVector = Dune::FieldVector<StateEval, numComponents>;
-        using StateFluidState = Opm::CompositionalFluidState<StateEval, FluidSystem>;
 
-        // Evaluate F with s = (p_o, p_g, [T], z) as independent AD variables while
-        // holding the converged flash unknowns u = (x, y, L) fixed.
-        StateFluidState state_derivative_state;
-        state_derivative_state.setEosRegionIndex(fluid_state_scalar.eosRegionIndex());
-        StateComponentVector state_composition;
-        state_derivative_state.setPressure(
-            FluidSystem::oilPhaseIdx,
-            StateEval(fluid_state_scalar.pressure(FluidSystem::oilPhaseIdx), oil_pressure_idx));
-        state_derivative_state.setPressure(
-            FluidSystem::gasPhaseIdx,
-            StateEval(fluid_state_scalar.pressure(FluidSystem::gasPhaseIdx), gas_pressure_idx));
-
-        if constexpr (isThermal) {
-            // set the temperature with derivatives
-            const StateEval state_temperature
-                = StateEval(fluid_state_scalar.temperature(0), temperature_idx);
-            state_derivative_state.setTemperature(state_temperature);
-        } else {
-            // set the temperature as a scalar
-            state_derivative_state.setTemperature(Opm::getValue(fluid_state_scalar.temperature(0)));
-        }
-
-        for (unsigned idx = 0; idx < numComponents; ++idx) {
-            state_composition[idx] = StateEval(Opm::getValue(z[idx]), idx + composition_offset);
-        }
-        // The converged flash unknowns are constants in this derivative pass.
-        for (unsigned idx = 0; idx < numComponents; ++idx) {
-            const auto liquid_mole_fraction = fluid_state_scalar.moleFraction(oilPhaseIdx, idx);
-            state_derivative_state.setMoleFraction(
-                FluidSystem::oilPhaseIdx, idx, liquid_mole_fraction);
-            const auto vapour_mole_fraction = fluid_state_scalar.moleFraction(gasPhaseIdx, idx);
-            state_derivative_state.setMoleFraction(
-                FluidSystem::gasPhaseIdx, idx, vapour_mole_fraction);
-            const auto equilibrium_ratio = fluid_state_scalar.K(idx);
-            state_derivative_state.setKvalue(idx, equilibrium_ratio);
-        }
-        const auto scalar_liquid_fraction = fluid_state_scalar.L();
-        state_derivative_state.setLvalue(scalar_liquid_fraction);
-        // Saturations do not enter the flash residual and remain unset here.
-        using StateParamCache = typename FluidSystem::template ParameterCache<StateEval>;
-        StateParamCache state_param_cache(state_derivative_state.eosRegionIndex());
+        // dF/ds at the converged flash unknowns u = (x, y, L). There, the
+        // fugacities of a phase depend on its pressure and the temperature
+        // only, and z enters the component balances alone, so each phase is
+        // differentiated in its pressure and the temperature only.
+        using PhaseEval = DenseAd::Evaluation<double, isThermal ? 2 : 1>;
+        constexpr unsigned phase_pressure_idx = 0;
+        [[maybe_unused]] constexpr unsigned phase_temperature_idx = 1;
+        std::array<std::array<PhaseEval, numComponents>, numMisciblePhases> fugacities;
         for (unsigned phase_idx = 0; phase_idx < numMisciblePhases; ++phase_idx) {
-            state_param_cache.updatePhase(state_derivative_state, phase_idx);
+            CompositionalFluidState<PhaseEval, FluidSystem> phase_state;
+            phase_state.setEosRegionIndex(fluid_state_scalar.eosRegionIndex());
+            phase_state.setPressure(
+                phase_idx, PhaseEval(fluid_state_scalar.pressure(phase_idx), phase_pressure_idx));
+            if constexpr (isThermal) {
+                phase_state.setTemperature(
+                    PhaseEval(fluid_state_scalar.temperature(0), phase_temperature_idx));
+            } else {
+                phase_state.setTemperature(fluid_state_scalar.temperature(0));
+            }
+            std::array<Scalar, numComponents> composition;
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
-                StateEval fugacity_coefficient = FluidSystem::fugacityCoefficient(
-                    state_derivative_state, state_param_cache, phase_idx, comp_idx);
-                state_derivative_state.setFugacityCoefficient(
-                    phase_idx, comp_idx, fugacity_coefficient);
+                composition[comp_idx] = fluid_state_scalar.moleFraction(phase_idx, comp_idx);
+            }
+            phase_state.setMoleFractions(phase_idx, composition);
+            fugacities[phase_idx] = phaseFugacities_(phase_state, phase_idx);
+        }
+
+        // The rows are ordered and scaled as in assembleComposition_().
+        using StateJacobian = Dune::FieldMatrix<Scalar, num_equations, num_state_variables>;
+        StateJacobian state_jacobian(0.0);
+        const Scalar pref = fluid_state_scalar.pressure(oilPhaseIdx);
+        for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+            state_jacobian[comp_idx][comp_idx + composition_offset] = -1;
+
+            const auto& liquid_fugacity = fugacities[oilPhaseIdx][comp_idx];
+            const auto& vapour_fugacity = fugacities[gasPhaseIdx][comp_idx];
+            const Scalar inverse_scale = 1.0
+                / fugacityScale_(Opm::getValue(z[comp_idx]),
+                                 liquid_fugacity.value(),
+                                 vapour_fugacity.value(),
+                                 pref);
+            auto& fugacity_row = state_jacobian[comp_idx + numComponents];
+            fugacity_row[oil_pressure_idx]
+                = liquid_fugacity.derivative(phase_pressure_idx) * inverse_scale;
+            fugacity_row[gas_pressure_idx]
+                = -vapour_fugacity.derivative(phase_pressure_idx) * inverse_scale;
+            if constexpr (isThermal) {
+                fugacity_row[temperature_idx]
+                    = (liquid_fugacity.derivative(phase_temperature_idx)
+                       - vapour_fugacity.derivative(phase_temperature_idx))
+                    * inverse_scale;
             }
         }
-
-        using StateResidual = Dune::FieldVector<Scalar, num_equations>;
-        using StateJacobian = Dune::FieldMatrix<Scalar, num_equations, num_state_variables>;
-        StateJacobian state_jacobian;
-        StateResidual state_residual;
-
-        // This gives the state-variable Jacobian dF/ds.
-        assembleNewton_<StateFluidState, StateComponentVector, num_state_variables, num_equations>(
-            state_derivative_state, state_composition, state_jacobian, state_residual);
 
         // dF/du, from the Newton solve if it converged at exactly this state.
         using UnknownJacobian = Dune::FieldMatrix<Scalar, num_equations, numFlashUnknowns>;
@@ -1484,19 +1438,18 @@ protected:
         };
 
         // u is ordered as x, y, then L.
+        std::array<InputEval, numComponents> liquid_composition;
+        std::array<InputEval, numComponents> vapour_composition;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            fluid_state.setMoleFraction(
-                FluidSystem::oilPhaseIdx,
-                compIdx,
-                with_derivatives(fluid_state_scalar.moleFraction(FluidSystem::oilPhaseIdx, compIdx),
-                                 compIdx));
-            fluid_state.setMoleFraction(
-                FluidSystem::gasPhaseIdx,
-                compIdx,
-                with_derivatives(fluid_state_scalar.moleFraction(FluidSystem::gasPhaseIdx, compIdx),
-                                 compIdx + numComponents));
+            liquid_composition[compIdx] = with_derivatives(
+                fluid_state_scalar.moleFraction(FluidSystem::oilPhaseIdx, compIdx), compIdx);
+            vapour_composition[compIdx] = with_derivatives(
+                fluid_state_scalar.moleFraction(FluidSystem::gasPhaseIdx, compIdx),
+                compIdx + numComponents);
         }
-        fluid_state.setLvalue(with_derivatives(scalar_liquid_fraction, 2 * numComponents));
+        setPhaseMoleFractions_(fluid_state, FluidSystem::oilPhaseIdx, liquid_composition);
+        setPhaseMoleFractions_(fluid_state, FluidSystem::gasPhaseIdx, vapour_composition);
+        fluid_state.setLvalue(with_derivatives(fluid_state_scalar.L(), 2 * numComponents));
     } //end updateDerivativesTwoPhase
 
     /*!
@@ -1512,12 +1465,31 @@ protected:
         InputEval liquid_fraction = fluid_state_scalar.L();
 
         // A single phase uses the overall composition under both phase labels.
+        std::array<InputEval, numComponents> composition;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
-            fluid_state.setMoleFraction(FluidSystem::oilPhaseIdx, compIdx, fluid_state.moleFraction(compIdx) );
-            fluid_state.setMoleFraction(FluidSystem::gasPhaseIdx, compIdx, fluid_state.moleFraction(compIdx) );
+            composition[compIdx] = fluid_state.moleFraction(compIdx);
         }
+        setPhaseMoleFractions_(fluid_state, FluidSystem::oilPhaseIdx, composition);
+        setPhaseMoleFractions_(fluid_state, FluidSystem::gasPhaseIdx, composition);
         fluid_state.setLvalue(liquid_fraction);
     } //end updateDerivativesSinglePhase
+
+    /*!
+     * \brief Set all mole fractions of a phase together when the state opts in.
+     */
+    template <class FluidState, class Composition>
+    static void setPhaseMoleFractions_(FluidState& fluid_state,
+                                       const unsigned phase_idx,
+                                       const Composition& composition)
+    {
+        if constexpr (PTFlashConcepts::SupportsBatchComposition<FluidState, Composition>) {
+            fluid_state.setMoleFractions(phase_idx, composition);
+        } else {
+            for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
+                fluid_state.setMoleFraction(phase_idx, comp_idx, composition[comp_idx]);
+            }
+        }
+    }
 
     /*!
      * \brief Successive substitution for the two-phase compositions.
@@ -1583,11 +1555,7 @@ protected:
             ParamCache paramCache(fluid_state.eosRegionIndex());
             for (int phaseIdx=0; phaseIdx<numMisciblePhases; ++phaseIdx){
                 paramCache.updatePhase(fluid_state, phaseIdx);
-                for (int compIdx=0; compIdx<numComponents; ++compIdx){
-                    const auto fugacity_coefficient = FluidSystem::fugacityCoefficient(
-                        fluid_state, paramCache, phaseIdx, compIdx);
-                    fluid_state.setFugacityCoefficient(phaseIdx, compIdx, fugacity_coefficient);
-                }
+                updateFugacityCoefficients_(fluid_state, paramCache, phaseIdx);
             }
 
             // Calculate fugacity ratio
