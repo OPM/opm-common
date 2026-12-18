@@ -45,6 +45,8 @@
 
 #include "flashTestFixtures.hpp"
 
+#include <dune/common/fmatrix.hh>
+
 #include <array>
 #include <cmath>
 #include <string>
@@ -165,6 +167,42 @@ void checkTwoPhaseInvariants(const FluidState& fluid_state,
     }
     BOOST_CHECK_SMALL(sum_x - 1., INVARIANT_TOLERANCE);
     BOOST_CHECK_SMALL(sum_y - 1., INVARIANT_TOLERANCE);
+}
+
+template <class FluidSystem>
+struct ExposedPtFlash : Opm::PTFlash<Scalar, FluidSystem>
+{
+    using Opm::PTFlash<Scalar, FluidSystem>::compositionJacobian_;
+    using Opm::PTFlash<Scalar, FluidSystem>::solveComposition_;
+};
+
+template <class FluidSystem>
+void checkSensitivitySolve(const FlashCase<FluidSystem::numComponents>& testCase, bool mostlyLiquid)
+{
+    using Flash = ExposedPtFlash<FluidSystem>;
+    constexpr int n = FluidSystem::numComponents;
+    Opm::CompositionalFluidState<Scalar, FluidSystem> fs;
+    fs.setPressure(FluidSystem::oilPhaseIdx, testCase.pressure);
+    fs.setPressure(FluidSystem::gasPhaseIdx, testCase.pressure);
+    fs.setTemperature(testCase.temperature);
+    for (int i = 0; i < n; ++i) {
+        fs.setMoleFraction(i, testCase.z[i]);
+        fs.setKvalue(i, fs.wilsonK_(i));
+    }
+    fs.setLvalue(-1.0);
+    BOOST_REQUIRE(!Flash::flash_solve_scalar(fs, testCase.method, testCase.tolerance));
+    BOOST_REQUIRE_EQUAL(fs.L() > 0.5, mostlyLiquid);
+
+    // Solve for every unit right-hand side to check the entire inverse,
+    // including the rows recovered from the component balances.
+    auto full = Flash::compositionJacobian_(fs);
+    Dune::FieldMatrix<Scalar, 2 * n + 1, 2 * n + 1> identity(0.0);
+    for (int i = 0; i < 2 * n + 1; ++i) {
+        identity[i][i] = 1.0;
+    }
+    const auto reduced = Flash::solveComposition_(full, identity);
+    full.invert();
+    BOOST_CHECK_SMALL((reduced - full).infinity_norm(), 1.e-10 * full.infinity_norm());
 }
 
 } // anonymous namespace
@@ -315,4 +353,12 @@ BOOST_AUTO_TEST_CASE(TernaryInvariantsF2)
     const auto outcome = runFlash<FluidSystemF2, EvaluationF2>(testCase);
     checkExpectedPhase(testCase, outcome.summary);
     checkTwoPhaseInvariants<FluidSystemF2>(outcome.state, testCase.z);
+}
+
+// Check both choices of eliminated phase and the binary and ternary solves.
+BOOST_AUTO_TEST_CASE(ReducedSensitivitySolveMatchesFullSystem)
+{
+    checkSensitivitySolve<FluidSystemF1>({"mostly liquid", f1Pressure, f1Temperature, f1Z}, true);
+    checkSensitivitySolve<FluidSystemF1>({"mostly vapour", f1Pressure, f1Temperature, {0.8, 0.2}}, false);
+    checkSensitivitySolve<FluidSystemF2>({"ternary", f2Pressure, f2Temperature, f2Z}, false);
 }
