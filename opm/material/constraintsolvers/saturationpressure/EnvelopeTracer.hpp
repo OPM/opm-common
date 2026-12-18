@@ -170,6 +170,9 @@ private:
         ParameterCache cache(fs.eosRegionIndex());
         cache.updatePhase(fs, oilPhaseIdx);
         cache.updatePhase(fs, gasPhaseIdx);
+        if (!resolvableRoot(fs, cache, oilPhaseIdx) || !resolvableRoot(fs, cache, gasPhaseIdx)) {
+            return std::nullopt;
+        }
         Scalar gibbsDifference = 0.0;
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
@@ -281,6 +284,9 @@ private:
         cache.updatePhase(fs, oilPhaseIdx);
         cache.updatePhase(fs, gasPhaseIdx);
         if (!physicalRoots(cache.molarVolume(oilPhaseIdx), cache.molarVolume(gasPhaseIdx))) {
+            return std::nullopt;
+        }
+        if (!resolvableRoot(fs, cache, oilPhaseIdx) || !resolvableRoot(fs, cache, gasPhaseIdx)) {
             return std::nullopt;
         }
         for (int c = 0; c < numComponents; ++c) {
