@@ -460,3 +460,73 @@ BOOST_AUTO_TEST_CASE(DerivedFluidStateUsesCustomSetter)
     BOOST_CHECK_EQUAL(fs.gasMethane.value(), methane.value());
     BOOST_CHECK_EQUAL(fs.gasMethane.derivative(0), methane.derivative(0));
 }
+
+// The methane correction depends on the phase label. A cold start must
+// find the same ordered split and preserve fugacity equality after any swap.
+BOOST_AUTO_TEST_CASE(CorrectedMethaneColdAndWarmStarts)
+{
+    using Flash = Opm::PTFlash<Scalar, CorrectedFluidSystem>;
+    using State = Opm::CompositionalFluidState<Scalar, CorrectedFluidSystem>;
+    for (const auto& feed : feeds) {
+        const auto start = equalPressureSplit(feed);
+        for (const auto method : methods) {
+            BOOST_TEST_CONTEXT(feed.name << ", method " << method)
+            {
+                auto warm = makeState<Scalar, State>(
+                    baseOilPressure, baseOilPressure, baseTemperature, feed.z, start);
+                auto cold = warm;
+                cold.setLvalue(-1.0);
+                for (int c = 0; c < numComponents; ++c) {
+                    cold.setKvalue(c, cold.wilsonK_(c));
+                }
+
+                const bool warmSingle = Flash::flash_solve_scalar(warm, method, flashTolerance);
+                const bool coldSingle = Flash::flash_solve_scalar(cold, method, flashTolerance);
+                BOOST_CHECK(!warmSingle);
+                BOOST_CHECK(!coldSingle);
+                if (warmSingle || coldSingle) {
+                    continue;
+                }
+
+                BOOST_CHECK_SMALL(cold.L() - warm.L(), 1.e-8);
+                BOOST_CHECK_EQUAL(cold.L() > 0.5, feed.mostlyLiquid);
+                for (const auto* state : {&cold, &warm}) {
+                    const auto L = state->L();
+                    BOOST_CHECK_GT(state->moleFraction(oilPhaseIdx, 2),
+                                   state->moleFraction(gasPhaseIdx, 2));
+                    for (int c = 0; c < numComponents; ++c) {
+                        const auto x = state->moleFraction(oilPhaseIdx, c);
+                        const auto y = state->moleFraction(gasPhaseIdx, c);
+                        BOOST_CHECK_SMALL(L * x + (1.0 - L) * y - feed.z[c], flashTolerance);
+                        const auto ratio = state->fugacity(oilPhaseIdx, c)
+                            / state->fugacity(gasPhaseIdx, c);
+                        BOOST_CHECK_SMALL(std::log(ratio), 2 * flashTolerance);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// At 180 bar both uncorrected trials are trivial. The gas-only correction
+// makes the vapour reference unstable to a liquid trial. The opposite trial
+// confirms the liquid endpoint, even though Li's temperature labels this
+// feed as vapour when the correction is bypassed.
+BOOST_AUTO_TEST_CASE(CorrectedMethaneSinglePhase)
+{
+    using Flash = Opm::PTFlash<Scalar, CorrectedFluidSystem>;
+    using State = Opm::CompositionalFluidState<Scalar, CorrectedFluidSystem>;
+    const auto& feed = feeds.front();
+    constexpr Scalar pressure = 180.e5;
+    auto state = makeState<Scalar, State>(pressure, pressure, baseTemperature,
+                                         feed.z, Split{{}, -1.0});
+    for (int c = 0; c < numComponents; ++c) {
+        state.setKvalue(c, state.wilsonK_(c));
+    }
+
+    BOOST_REQUIRE(Flash::flash_solve_scalar(state, PTFlashMethod::SsiNewton, flashTolerance));
+    BOOST_CHECK_EQUAL(state.L(), 1.0);
+    for (int c = 0; c < numComponents; ++c) {
+        BOOST_CHECK_EQUAL(state.moleFraction(oilPhaseIdx, c), feed.z[c]);
+    }
+}

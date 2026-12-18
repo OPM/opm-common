@@ -39,7 +39,6 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/Constants.hpp>
-#include <opm/material/eos/CubicEOS.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/Exceptions.hpp>
@@ -239,6 +238,26 @@ protected:
         std::optional<NewtonJacobian> newton_jacobian;
     };
 
+    using ScalarVector = Dune::FieldVector<Scalar, numComponents>;
+
+    // The ratio of the two normalised compositions can lose the direction
+    // of instability when both trials approach the same phase. Keep each
+    // trial's ratios relative to the feed for an independent retry.
+    struct StabilityTrial
+    {
+        ScalarVector K;
+        bool trivial;
+        bool unstable;
+    };
+
+    struct StabilityTrials
+    {
+        StabilityTrial vapour;
+        StabilityTrial liquid;
+
+        bool stable() const { return !vapour.unstable && !liquid.unstable; }
+    };
+
     //! flash_solve_scalar(), also returning the composition Jacobian when
     //! Newton finished the split.
     template <typename FluidState>
@@ -253,7 +272,7 @@ protected:
         bool is_single_phase = false;
         bool is_negative_flash = false;
         auto L_scalar = fluid_state.L();
-        using ScalarVector = Dune::FieldVector<Scalar, numComponents>;
+        std::optional<StabilityTrials> trials;
         ScalarVector K_scalar, z_scalar;
         for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
             K_scalar[compIdx] = fluid_state.K(compIdx);
@@ -267,7 +286,8 @@ protected:
             if (verbosity >= 1) {
                 OpmLog::debug("Perform stability test (L <= 0 or L >= 1)!");
             }
-            phaseStabilityTest_(is_single_phase, K_scalar, fluid_state, z_scalar, verbosity);
+            trials = phaseStabilityTest_(K_scalar, fluid_state, z_scalar, verbosity);
+            is_single_phase = trials->stable();
         }
         if (verbosity >= 1) {
             OpmLog::debug(fmt::format("Inputs after stability test are K = [{}], L = [{}], z = [{}], P = {}, and T = {}",
@@ -276,7 +296,8 @@ protected:
         }
         // Update the composition if cell is two-phase
         if (!is_single_phase) {
-            const auto try_solve_split = [&](const auto& on_failure) {
+            std::string rejection;
+            const auto try_solve_split = [&]() {
                 newton_jacobian.reset();
                 try {
                     L_scalar = RachfordRice::solve(K_scalar, z_scalar, verbosity);
@@ -290,88 +311,75 @@ protected:
                                                flash_tolerance,
                                                verbosity,
                                                newton_jacobian);
-                    return true;
+                    // Each trial uses its reference pressure. Only at equal
+                    // pressures does it rule out the corresponding endpoint
+                    // of the split at the actual phase pressures.
+                    if (trials && fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)
+                        && ((L_scalar >= 1 && trials->vapour.unstable)
+                            || (L_scalar <= 0 && trials->liquid.unstable))) {
+                        rejection = "The single phase contradicts the stability test";
+                    }
+                    // Coincident phases can represent a collapsed trial at
+                    // an endpoint. On a warm start rule out a trivial fixed
+                    // point by testing stability first.
+                    else if ((!trials || (L_scalar != 0 && L_scalar != 1))
+                             && phasesCoincide_(fluid_state)) {
+                        rejection = "The two-phase flash converged to coincident phases";
+                    }
+                    else {
+                        return true;
+                    }
                 }
                 catch (const NumericalProblem& error) {
-                    on_failure(error);
+                    rejection = error.what();
                 }
                 catch (const Dune::FMatrixError& error) {
-                    on_failure(error);
+                    rejection = error.what();
+                }
+                if (verbosity >= 1) {
+                    OpmLog::debug(fmt::format("The two-phase flash was rejected ({}).", rejection));
                 }
                 return false;
             };
-            const auto classify_negative_flash = [&]() {
-                const Scalar liquid_fraction = Opm::getValue(L_scalar);
-                is_negative_flash = liquid_fraction <= 0. || liquid_fraction >= 1.;
-                is_single_phase = is_negative_flash;
-                if (is_negative_flash) {
-                    L_scalar = liquid_fraction <= 0. ? 0. : 1.;
-                }
-            };
 
-            // Rachford Rice equation to get initial L for composition solver
-            const bool split_succeeded = try_solve_split([&](const auto& error) {
-                if (verbosity >= 1) {
-                    OpmLog::debug(fmt::format(
-                        "The two-phase flash was rejected ({}); reassessing phase stability.",
-                        error.what()));
-                }
-            });
-
-            // Substitution ends exactly at L = 0 or 1 when it collapses the trial
-            // phase. Take this before the classification below clamps L.
-            const bool at_endpoint = split_succeeded && (L_scalar == 0 || L_scalar == 1);
-
-            // A finite negative-flash root outside [0, 1] is the single-phase
-            // criterion, not a failed composition solve.
-            if (split_succeeded) {
-                classify_negative_flash();
-            }
-
-            const bool phases_coincide = split_succeeded && phasesCoincide_(fluid_state);
-            // A cold start follows an instability result; coincident phases
-            // contradict it unless the split ended at an exact endpoint.
-            if (phases_coincide && is_cold_start && !at_endpoint) {
-                OPM_THROW_NOLOG(NumericalProblem,
-                                "The two-phase flash converged to coincident phases after "
-                                "stability analysis identified an unstable mixture");
-            }
-            // A warm start must be reassessed from Wilson estimates because its
-            // stored K may be a trivial fixed point.
-            if (!split_succeeded || (phases_coincide && !is_cold_start)) {
-                // A coincident trial has no phase direction to preserve.
-                is_negative_flash = false;
-                if (phases_coincide && verbosity >= 1) {
-                    OpmLog::debug("The two-phase flash converged to coincident phases; "
-                                  "reassessing phase stability.");
-                }
-
-                // A uniform K vector also represents coincident normalised
-                // compositions and can be a trivial fixed point of the
-                // stability trials. Restart from Wilson estimates to obtain an
-                // independent test.
+            if (!try_solve_split()) {
+                // A stale or uniform K may be a trivial fixed point. Obtain
+                // independent stability trials from Wilson estimates.
                 for (unsigned compIdx = 0; compIdx < numComponents; ++compIdx) {
                     K_scalar[compIdx] = fluid_state.wilsonK_(compIdx);
                 }
-                phaseStabilityTest_(is_single_phase, K_scalar, fluid_state, z_scalar, verbosity);
-                if (!is_single_phase) {
-                    // Stability found a distinct trial phase and returned a
-                    // fresh K estimate. Retry the split once from that state.
-                    try_solve_split([](const auto& error) {
-                        OPM_THROW_NOLOG(
-                            NumericalProblem,
-                            fmt::format("Two-phase flash retry failed after stability "
-                                        "analysis: {}",
-                                        error.what()));
-                    });
-                    const bool retry_at_endpoint = L_scalar == 0 || L_scalar == 1;
-                    classify_negative_flash();
-                    if (!retry_at_endpoint && phasesCoincide_(fluid_state)) {
-                        OPM_THROW_NOLOG(NumericalProblem,
-                                        "The two-phase flash retry converged to coincident phases "
-                                        "after stability analysis identified an unstable mixture");
+                // Near a critical point a trial can converge too slowly to
+                // finish within the split solver's iteration limit. Refine
+                // the retry seeds to the requested residual norm here.
+                const Scalar norm_tolerance = std::max(flash_tolerance,
+                                                       16 * std::numeric_limits<Scalar>::epsilon());
+                const Scalar tolerance = std::min(substitutionTolerance,
+                                                  norm_tolerance * norm_tolerance);
+                trials = phaseStabilityTest_(K_scalar, fluid_state, z_scalar, verbosity, tolerance);
+                is_single_phase = trials->stable();
+                const auto retry = [&](const StabilityTrial& trial) {
+                    if (trial.trivial) {
+                        return false;
                     }
+                    K_scalar = trial.K;
+                    return try_solve_split();
+                };
+                // Try the combined estimate first. Each nontrivial trial
+                // also supplies a seed, including one that can confirm a
+                // single phase when only its opposite found instability.
+                if (!is_single_phase && !try_solve_split()
+                    && !retry(trials->vapour) && !retry(trials->liquid)) {
+                    OPM_THROW_NOLOG(NumericalProblem,
+                                    fmt::format("Two-phase flash retry failed after stability "
+                                                "analysis: {}", rejection));
                 }
+            }
+
+            // Preserve the direction of a valid negative flash.
+            if (!is_single_phase && (L_scalar <= 0 || L_scalar >= 1)) {
+                is_negative_flash = true;
+                is_single_phase = true;
+                L_scalar = L_scalar <= 0 ? 0. : 1.;
             }
         }
         if (is_single_phase) {
@@ -412,8 +420,8 @@ protected:
      * Substitution from ratios near one can converge to the split with its
      * phases in the opposite slots. The liquid-like phase is the one with the
      * higher Li pseudo-critical temperature, which also labels single phases.
-     * With unequal phase pressures the swapped phases were in equilibrium at
-     * each other's pressure, so the split is solved again from them.
+     * Solve again after swapping. Even at equal pressures a fluid system
+     * may apply a fugacity correction to only one phase.
      * \p newton_jacobian is cleared when the phases are swapped and replaced by
      * the Jacobian of the solve that follows. Only a two-phase split with
      * distinct phases is relabelled.
@@ -463,9 +471,6 @@ protected:
             OpmLog::debug(fmt::format("The split converged with its phases swapped; relabelled "
                                       "it to L = {}",
                                       L));
-        }
-        if (fluid_state.pressure(oilPhaseIdx) == fluid_state.pressure(gasPhaseIdx)) {
-            return;
         }
         newton_jacobian = flash_2ph(z, method, K, L, fluid_state, flash_tolerance, verbosity);
         // Newton can return to the swapped split; swapping again would not end.
@@ -521,54 +526,37 @@ protected:
      * it is not, the trial compositions give the starting equilibrium ratios
      * \f$K_i = y_i / x_i\f$ for the two-phase flash.
      *
-     * \param[out] isStable Whether the mixture stays in one phase.
      * \param[in,out] K Starting ratios in, refined ratios out for a two-phase mixture.
      * \param[in,out] fluid_state The mixture; a stable one gets \f$z\f$ as both phase compositions.
      * \param z The mixture composition.
      * \param verbosity Level of debug logging.
+     * \param tolerance Squared substitution residual tolerance.
+     * \return The individual trials and their stability verdicts.
      */
     template <class FlashFluidState, class ComponentVector>
-    static void phaseStabilityTest_(bool& isStable, ComponentVector& K, FlashFluidState& fluid_state, const ComponentVector& z, int verbosity)
+    static StabilityTrials phaseStabilityTest_(ComponentVector& K,
+                                               FlashFluidState& fluid_state,
+                                               const ComponentVector& z,
+                                               int verbosity,
+                                               Scalar tolerance = substitutionTolerance)
     {
-        bool liquid_trial_is_trivial, vapour_trial_is_trivial;
-        ComponentVector liquid_trial_composition, vapour_trial_composition;
-        typename FlashFluidState::ValueType liquid_trial_sum, vapour_trial_sum;
-        ComponentVector vapour_trial_k = K;
-        ComponentVector liquid_trial_k = K;
+        const auto grow = [&](bool vapour, ComponentVector& composition) {
+            if (verbosity == 3 || verbosity == 4) {
+                OpmLog::debug(vapour ? "Stability test for vapor phase:"
+                                     : "Stability test for liquid phase:");
+            }
+            StabilityTrial trial{K, false, false};
+            Scalar sum;
+            checkStability_(fluid_state, trial.trivial, trial.K, composition, sum,
+                            z, vapour, verbosity, tolerance);
+            trial.unstable = !trial.trivial && sum >= 1.0 + stabilityTolerance;
+            return trial;
+        };
 
-        // Grow a vapour-like trial from a liquid reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for vapor phase:");
-        }
-        checkStability_(fluid_state,
-                        vapour_trial_is_trivial,
-                        vapour_trial_k,
-                        vapour_trial_composition,
-                        vapour_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/true,
-                        verbosity);
-        const bool vapour_trial_finds_no_instability
-            = (vapour_trial_sum < (1.0 + stabilityTolerance)) || vapour_trial_is_trivial;
-
-        // Grow a liquid-like trial from a vapour reference state.
-        if (verbosity == 3 || verbosity == 4) {
-            OpmLog::debug("Stability test for liquid phase:");
-        }
-        checkStability_(fluid_state,
-                        liquid_trial_is_trivial,
-                        liquid_trial_k,
-                        liquid_trial_composition,
-                        liquid_trial_sum,
-                        z,
-                        /*is_vapour_trial=*/false,
-                        verbosity);
-        const bool liquid_trial_finds_no_instability
-            = (liquid_trial_sum < (1.0 + stabilityTolerance)) || liquid_trial_is_trivial;
-
-        // Neither trial phase found a negative tangent-plane distance.
-        isStable = liquid_trial_finds_no_instability && vapour_trial_finds_no_instability;
-        if (isStable) {
+        ComponentVector vapour_trial_composition, liquid_trial_composition;
+        StabilityTrials trials{grow(true, vapour_trial_composition),
+                               grow(false, liquid_trial_composition)};
+        if (trials.stable()) {
             // A single phase has the feed composition under either phase label.
             for (int compIdx=0; compIdx<numComponents; ++compIdx){
                 fluid_state.setMoleFraction(gasPhaseIdx, compIdx, z[compIdx]);
@@ -586,6 +574,7 @@ protected:
                 }
             }
         }
+        return trials;
     }
 
     template <class ComponentVector>
@@ -629,6 +618,7 @@ protected:
      * \param z The mixture composition.
      * \param is_vapour_trial Whether to grow a vapour-like or liquid-like trial.
      * \param verbosity Level of debug logging.
+     * \param tolerance Squared substitution residual tolerance.
      */
     template <class FlashFluidState, class ComponentVector>
     static void checkStability_(const FlashFluidState& fluid_state,
@@ -638,10 +628,10 @@ protected:
                                 typename FlashFluidState::ValueType& trial_sum,
                                 const ComponentVector& z,
                                 bool is_vapour_trial,
-                                int verbosity)
+                                int verbosity,
+                                Scalar tolerance = substitutionTolerance)
     {
         using FlashEval = typename FlashFluidState::ValueType;
-        using CubicEOS = typename Opm::CubicEOS<Scalar, FluidSystem>;
         using ParamCache = typename FluidSystem::template ParameterCache<FlashEval>;
 
         // The trial composition is evaluated on its candidate phase root. The
@@ -676,13 +666,7 @@ protected:
         }
         ParamCache reference_param_cache(fluid_state.eosRegionIndex());
         reference_param_cache.updatePhase(reference_state, reference_phase_idx);
-        std::array<FlashEval, numComponents> fugacity_coefficients;
-        CubicEOS::computeFugacityCoefficients(
-            reference_state, reference_param_cache, reference_phase_idx, fugacity_coefficients);
-        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-            reference_state.setFugacityCoefficient(
-                reference_phase_idx, compIdx, fugacity_coefficients[compIdx]);
-        }
+        updateFugacityCoefficients_(reference_state, reference_param_cache, reference_phase_idx);
 
         // Setup output
         if (verbosity >= 3) {
@@ -709,12 +693,7 @@ protected:
             trial_param_cache.updatePhase(trial_state, trial_phase_idx);
 
             // Fugacity coefficients of the trial phase.
-            CubicEOS::computeFugacityCoefficients(
-                trial_state, trial_param_cache, trial_phase_idx, fugacity_coefficients);
-            for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
-                trial_state.setFugacityCoefficient(
-                    trial_phase_idx, compIdx, fugacity_coefficients[compIdx]);
-            }
+            updateFugacityCoefficients_(trial_state, trial_param_cache, trial_phase_idx);
 
             // The substitution factors R_i of the brief.
             ComponentVector substitution_factor;
@@ -752,7 +731,7 @@ protected:
 
             // Check convergence
             isTrivial = (trivial_residual < trivialSolutionTolerance);
-            if (isTrivial || substitution_residual < substitutionTolerance) {
+            if (isTrivial || substitution_residual < tolerance) {
                 return;
             }
             //todo: make sure that no mole fraction is smaller than 1e-8 ?
