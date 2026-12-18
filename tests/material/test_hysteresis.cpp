@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -5070,7 +5071,9 @@ SGOF
 }
 
 // Deck with the drainage table as region 1 and the imbibition table as region 2.
-std::string pcHysteresisDeck(const std::string& phases, const std::string& tables, const bool pcScaling)
+// minWidth is item 16 of EHYSTR, the narrowest interval of a scanning curve.
+std::string pcHysteresisDeck(const std::string& phases, const std::string& tables, const bool pcScaling,
+                             const std::string& minWidth = "1*")
 {
     return R"(
 RUNSPEC
@@ -5095,7 +5098,7 @@ PORO
 PROPS
 )" + tables + R"(
 EHYSTR
-  0.1 2 1* 0.1 BOTH 8* )" + (pcScaling ? "1" : "0") + R"( /
+  0.1 2 1* 0.1 BOTH 8* )" + (pcScaling ? "1" : "0") + " 1* " + minWidth + R"( /
 REGIONS
 SATNUM
   1 /
@@ -5224,10 +5227,47 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(PcHysteresisTraceStaysOnDrainageCurve, Scalar, Typ
                 cell.step(snhy);
                 BOOST_CHECK_EQUAL(cell.pc(snhy), pcBefore);
 
+                // Also not just after the reversal, where the scanning curve is used.
+                const double snReversed = snhy - 4*std::numeric_limits<Scalar>::epsilon();
+                BOOST_CHECK_SMALL(cell.pc(snReversed) - pcBefore, 10*pcTol<Scalar>());
+
                 const double snr = pcTrapped(snhy);
                 const double sn = 0.5*(snhy + snr);
                 BOOST_CHECK_SMALL(cell.pc(sn) - pcScanning(sn, snhy, pcScaling), 10*pcTol<Scalar>());
                 BOOST_CHECK_SMALL(cell.pc(0.5*snr) - pcImbibition(0.5*snr), pcTol<Scalar>());
+            }
+        }
+    }
+}
+
+// Item 16 of EHYSTR is the narrowest scanning curve that is followed.
+BOOST_AUTO_TEST_CASE_TEMPLATE(PcHysteresisMinScanningWidth, Scalar, Types)
+{
+    for (const auto& system : pcHysteresisSystems()) {
+        for (const bool pcScaling : { false, true }) {
+            BOOST_TEST_CONTEXT(system.name << ", pcScaling = " << pcScaling) {
+                // Zero: the capillary pressure goes to the imbibition curve also after a trace.
+                PcHysteresisCell<Scalar> always(system, pcHysteresisDeck(system.phases, system.tables, pcScaling, "0"));
+                always.step(0.0);
+                for (const double snhy : { 1.0e-4, 1.2e-3 }) {
+                    always.step(snhy);
+                    const double sn = 0.5*pcTrapped(snhy);
+                    BOOST_CHECK_SMALL(always.pc(sn) - pcImbibition(sn), pcTol<Scalar>());
+                }
+
+                // 1e-3: a width of 1.2e-4 and 9.1e-4 is too narrow, 1.1e-3 is not.
+                PcHysteresisCell<Scalar> wide(system, pcHysteresisDeck(system.phases, system.tables, pcScaling, "1e-3"));
+                wide.step(0.0);
+                for (const double snhy : { 1.5e-3, 0.01 }) {
+                    wide.step(snhy);
+                    for (const double part : { 0.05, 0.5, 1.0 }) {
+                        const double sn = (1.0 - part)*snhy;
+                        BOOST_CHECK_SMALL(wide.pc(sn) - pcDrainage(sn), pcTol<Scalar>());
+                    }
+                }
+                wide.step(0.012);
+                const double sn = 0.5*(0.012 + pcTrapped(0.012));
+                BOOST_CHECK_SMALL(wide.pc(sn) - pcScanning(sn, 0.012, pcScaling), 10*pcTol<Scalar>());
             }
         }
     }
@@ -5263,5 +5303,11 @@ SWFN
                 BOOST_CHECK_SMALL(cell.pc(sn) - pcDrainage(sn), pcTol<Scalar>());
             }
         }
+
+        // With item 16 of EHYSTR = 0 the capillary pressure jumps at the reversal.
+        PcHysteresisCell<Scalar> always(system, pcHysteresisDeck(system.phases, system.tables, pcScaling, "0"));
+        always.step(0.0);
+        always.step(0.05);
+        BOOST_CHECK_SMALL(always.pc(0.04) - pcImbibition(0.04), pcTol<Scalar>());
     }
 }

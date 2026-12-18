@@ -108,6 +108,13 @@
       "value_type": "INT",
       "default": 1,
       "comment": "OPM only. 1: extend the imbibition water relperm beyond the end of the imbibition table linearly to the drainage end point, instead of extrapolating it flat"
+    },
+    {
+      "item": 16,
+      "name": "min_pc_scanning_width",
+      "value_type": "DOUBLE",
+      "default": 1e-4,
+      "comment": "OPM only. Narrowest saturation interval on which a capillary pressure scanning curve is followed. A cell with a narrower one stays on the drainage curve. Zero or negative: always follow the scanning curve"
     }
   ]
 }
