@@ -103,6 +103,7 @@ bool PyRunModule::run(EclipseState& ecl_state,
     this->opm_embedded.attr("current_report_step") = report_step;
     this->opm_embedded.attr("_target_wellpi") = target_wellpi;
     this->opm_embedded.attr("_action_mode") = true;
+    this->opm_embedded.attr("action_matches") = py::list();
 
     if (!this->module) {
         // The attributes need to be set before the user defined module is loaded; they need to be set only once since they are shared pointers.
@@ -166,6 +167,7 @@ help(opm_embedded.current_summary_state)
         }
     }
     this->opm_embedded.attr("_action_mode") = false;
+    this->opm_embedded.attr("action_matches") = py::list();
 
     // The return value of this function is true; unless there is a run function, then the return value is the return value of that run function.
     return true;

@@ -32,6 +32,7 @@ current_ecl_state: EclipseState
 current_report_step: int
 current_schedule: Schedule
 current_summary_state: SummaryState
+action_matches: list[str]
 
 class Builtin:
     def __init__(self) -> None: ...

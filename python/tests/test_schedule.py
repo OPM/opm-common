@@ -32,6 +32,19 @@ class TestSchedule(unittest.TestCase):
         self.assertTrue('NOT'  not in self.sch)
         self.assertFalse('NOT' in self.sch)
 
+    # Outside PYACTION, e.g. between report steps of a Python-driven
+    # simulation, inserted keywords are applied as deck keywords.
+    def test_insert_keywords_outside_pyaction(self):
+        deck  = Parser().parse(test_path('spe3/SPE3CASE1.DATA'))
+        sch = Schedule( deck, EclipseState(deck) )
+        sch.insert_keywords("WELTARG\n 'PROD' GRAT 5000 /\n/\n", 10)
+        self.assertEqual(sch.get_production_properties('PROD', 9)['gas_rate'], 6200.0)
+        self.assertEqual(sch.get_production_properties('PROD', 10)['gas_rate'], 5000.0)
+
+        # '?' has no matched wells outside PYACTION.
+        with self.assertRaises(ValueError):
+            sch.insert_keywords("WELOPEN\n '?' 'SHUT' /\n/\n", 10, matched_wells=['PROD'])
+
     def testStartEnd(self):
         self.assertEqual(dt.datetime(2015, 1, 1),   self.sch.start)
         self.assertEqual(dt.datetime(2029, 12, 28), self.sch.end)
