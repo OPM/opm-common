@@ -4169,6 +4169,59 @@ BOOST_AUTO_TEST_CASE(DPGRIDKeepsFractureValuesSetByBoxAndEquals) {
                       warningsBuilding(deckData(" 'PORO' 0.03 2 2 1 1 3 4 /\n")) + 1);
 }
 
+BOOST_AUTO_TEST_CASE(ImbnumLeftAtDefaultWithHysteresisIsReported) {
+    // IMBNUM defaults to 1.  With hysteresis and cells outside saturation
+    // region 1 that default is reported in a warning; the values are unchanged.
+    const auto deckData = [](const std::string& runspec, const std::string& regions) {
+        return std::string{
+            "RUNSPEC\n"
+            "OIL\nWATER\nGAS\n"
+            "DIMENS\n 3 1 2 /\n"
+            "TABDIMS\n 2 /\n"
+        } + runspec + std::string{
+            "GRID\n"
+            "DX\n 6*100 /\n"
+            "DY\n 6*100 /\n"
+            "DZ\n 6*10 /\n"
+            "TOPS\n 3*2000 /\n"
+            "PORO\n 6*0.2 /\n"
+            "PERMX\n 6*100.0 /\n"
+            "REGIONS\n"
+        } + regions + "\n";
+    };
+
+    const std::string hyster   = "SATOPTS\n HYSTER /\n";
+    const std::string twoSat   = "SATNUM\n 1 1 1 2 2 2 /\n";
+    const std::string oneSat   = "SATNUM\n 6*1 /\n";
+    const std::string copyImb  = "COPY\n SATNUM IMBNUM /\n/\n";
+    const std::string imbOnes  = "IMBNUM\n 6*1 /\n";
+
+    // Hysteresis with a single saturation region: nothing to report. The
+    // existing warning about the missing EHYSTR keyword must be emitted only
+    // once, not repeated by the IMBNUM check.
+    const auto baseline = warningsBuilding(deckData(hyster, oneSat));
+    BOOST_CHECK_EQUAL(baseline, 1U);
+
+    // Reported: hysteresis, two saturation regions, no IMBNUM.
+    BOOST_CHECK_EQUAL(warningsBuilding(deckData(hyster, twoSat)), baseline + 1);
+
+    // Not reported: IMBNUM given, by array or by COPY, even if it is all ones.
+    BOOST_CHECK_EQUAL(warningsBuilding(deckData(hyster, twoSat + copyImb)), baseline);
+    BOOST_CHECK_EQUAL(warningsBuilding(deckData(hyster, twoSat + imbOnes)), baseline);
+
+    // Not reported: no hysteresis.
+    BOOST_CHECK_EQUAL(warningsBuilding(deckData("", twoSat)),
+                      warningsBuilding(deckData("", oneSat)));
+
+    // The default itself is unchanged.
+    const auto deck = Opm::Parser{}.parseString(deckData(hyster, twoSat));
+    const Opm::EclipseState es{ deck };
+    const auto& imbnum = es.fieldProps().get_int("IMBNUM");
+    const std::vector<int> expected(6, 1);
+    BOOST_CHECK_EQUAL_COLLECTIONS(imbnum.begin(), imbnum.end(),
+                                  expected.begin(), expected.end());
+}
+
 BOOST_AUTO_TEST_CASE(SigmaFillsTheCellsSigmavLeavesUnset) {
     // SIGMAV set for some cells by BOX ... ENDBOX and by EQUALS keeps those values;
     // the scalar SIGMA fills the other cells.
