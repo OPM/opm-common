@@ -39,6 +39,8 @@
 
 #include <external/resinsight/LibGeometry/cvfBoundingBox.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <map>
 
@@ -46,10 +48,12 @@ namespace external {
 
  RigEclipseWellLogExtractor::RigEclipseWellLogExtractor( const RigWellPath* wellpath,
                                                          const Opm::EclipseGrid& grid,
-                                                         cvf::ref<cvf::BoundingBoxTree>& cellSearchTree )
+                                                         cvf::ref<cvf::BoundingBoxTree>& cellSearchTree,
+                                                         double lengthThreshold )
     : RigWellLogExtractor( wellpath, "" )
       ,m_grid(grid)
       ,m_cellSearchTree(cellSearchTree)
+      ,m_lengthThreshold(lengthThreshold)
 {
     calculateIntersection();
 }
@@ -62,6 +66,8 @@ void RigEclipseWellLogExtractor::calculateIntersection()
     if ( m_wellPathGeometry->wellPathPoints().empty() ) return;
 
     buildCellSearchTree();
+
+    const double tolerance = m_lengthThreshold;
 
     for ( std::size_t wpp = 0; wpp < m_wellPathGeometry->wellPathPoints().size() - 1; ++wpp )
     {
@@ -92,7 +98,7 @@ void RigEclipseWellLogExtractor::calculateIntersection()
         double md1 = m_wellPathGeometry->measuredDepths()[wpp];
         double md2 = m_wellPathGeometry->measuredDepths()[wpp + 1];
 
-        insertIntersectionsInMap( intersections, p1, md1, p2, md2, &uniqueIntersections );
+        insertIntersectionsInMap( intersections, p1, md1, p2, md2, tolerance, &uniqueIntersections );
     }
 
     this->populateReturnArrays( uniqueIntersections );
