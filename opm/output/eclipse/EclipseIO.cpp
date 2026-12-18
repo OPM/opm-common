@@ -731,13 +731,22 @@ Opm::EclipseIO::Impl::Impl(const EclipseState&  eclipseState,
 
     // A limit of zero computes the size without allocating REGRPT.
     using RegionData = RestartIO::Helpers::AggregateRegionData;
+    if (! this->output_enabled_) {
+        return;
+    }
+
     if (const auto size = RegionData { eclipseState, 0 }.requiredRegRptSize();
-        this->output_enabled_ && (size > RegionData::defaultMaxRegRptSize))
+        size > RegionData::defaultMaxRegRptSize)
     {
+        // The size saturates at the largest std::size_t.
+        const auto count = (size == std::numeric_limits<std::size_t>::max())
+            ? fmt::format("more than {}", size)
+            : fmt::format("{}", size);
+
         OpmLog::warning(fmt::format("Region data (REGRPT) not written to restart files: "
                                     "{} values exceed the limit of {}. "
                                     "Region totals are not restored on restart.",
-                                    size, RegionData::defaultMaxRegRptSize));
+                                    count, RegionData::defaultMaxRegRptSize));
     }
 }
 

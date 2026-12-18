@@ -72,7 +72,8 @@ public:
 
     /// Constructor.
     ///
-    /// Sizes the arrays and forms REGDIMS and FIPFAMNA.
+    /// Forms REGDIMS, and sizes REGRPT and forms FIPFAMNA unless REGRPT
+    /// would exceed \p maxRegRptSize.
     ///
     /// \param[in] es Run's static description.
     ///
