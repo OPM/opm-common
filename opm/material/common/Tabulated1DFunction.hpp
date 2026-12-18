@@ -79,6 +79,7 @@ public:
      */
     OPM_HOST_DEVICE Tabulated1DFunction() = default;
 
+    OPM_NO_EXEC_CHECK
     OPM_HOST_DEVICE Tabulated1DFunction(ValueVector xValues,
                                          ValueVector yValues)
         : xValues_(std::move(xValues))

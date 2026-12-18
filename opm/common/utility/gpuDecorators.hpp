@@ -38,6 +38,15 @@
   #pragma nv_diag_suppress 20011,20014
   #endif
 
+  // Put before a __host__ __device__ function that may be instantiated with
+  // host-only types: nvcc checks those instantiations late, where the
+  // suppression above does not reach.
+  #if defined(__CUDACC__) && !defined(__clang__)
+  #define OPM_NO_EXEC_CHECK _Pragma("nv_exec_check_disable")
+  #else
+  #define OPM_NO_EXEC_CHECK
+  #endif
+
   //TODO Should probably include config.h if config.h becomes installable
 
   // true if using nvcc/hipcc gpu compiler
