@@ -896,6 +896,81 @@ BOOST_AUTO_TEST_CASE(DewPointReachedFromTheBubbleBoundary)
     }
 }
 
+BOOST_AUTO_TEST_CASE(SinglePrecisionSupercriticalDewScans)
+{
+    // Without a bracket the lower scan kept increasing the pressure until
+    // the single-precision cubic EOS could no longer distinguish Z from B.
+    using Eos = Opm::CompositionalConfig::EOSType;
+    using Composition = FloatSatP::CompVec;
+    struct RestoreFloatEos
+    {
+        const Eos saved = FloatFluidSystem::eosRegion(0).eosType();
+        ~RestoreFloatEos() { FloatFluidSystem::setEosType(saved); }
+    } restoreEos;
+
+    const Composition methane{0.0f, 1.0f, 0.0f};
+    const Composition co2{1.0f, 0.0f, 0.0f};
+    const Composition sentinel{-1.0f, -2.0f, -3.0f};
+    for (const auto eos : {Eos::PR, Eos::PRCORR, Eos::RK, Eos::SRK}) {
+        FloatFluidSystem::setEosType(eos);
+        for (const auto& vapor : {methane, co2}) {
+            for (const float temp : {320.0f, 373.15f, 500.0f, 614.0f}) {
+                BOOST_TEST_INFO("EOS " << static_cast<int>(eos) << ", T " << temp
+                                << ", CO2 fraction " << vapor[0]);
+                auto liquid = sentinel;
+                float press = -123.0f;
+                BOOST_CHECK(!FloatSatP::dewPressure(vapor, temp, 0, press, liquid));
+                BOOST_CHECK_EQUAL(press, -123.0f);
+                BOOST_CHECK(liquid == sentinel);
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(SinglePrecisionDewPointFromBubbleBoundary)
+{
+    // Both direct dew scans miss this narrow CO2/decane envelope. A failed
+    // lower scan must leave the bubble-boundary continuation available.
+    constexpr float temp = 612.0f;
+    const FloatSatP::CompVec vapor{0.08f, 0.0f, 0.92f};
+    float press = -123.0f;
+    FloatSatP::CompVec liquid{};
+    BOOST_REQUIRE(FloatSatP::dewPressure(vapor, temp, /*eosRegionIdx=*/0, press, liquid));
+    BOOST_CHECK_CLOSE(press / 1.e5f, 24.2564f, 0.1f);
+    BOOST_CHECK_GT(liquid[2], vapor[2]);
+
+    const auto res = equilibriumResidualFor<FloatFluidSystem>(
+        vapor, FloatFluidSystem::gasPhaseIdx, liquid, FloatFluidSystem::oilPhaseIdx, press, temp);
+    BOOST_CHECK_SMALL(res.closure, 2.0e-5);
+    BOOST_CHECK_SMALL(res.fugacity, 1.0e-3);
+}
+
+BOOST_AUTO_TEST_CASE(SinglePrecisionLowPressureTrials)
+{
+    // In these scans a liquid root can round onto the covolume below
+    // 300 Pa, during a bubble search and a dew trace respectively.
+    const float co2 = 29.0f / 30.0f;
+    const FloatSatP::CompVec liquid{co2, 0.0f, 1.0f - co2};
+    const FloatSatP::CompVec vapor{0.123241477f, 0.277648777f, 0.599109769f};
+    const FloatSatP::CompVec sentinel{-1.0f, -2.0f, -3.0f};
+    auto incipient = sentinel;
+    float press = -123.0f;
+    BOOST_CHECK(!FloatSatP::bubblePressure(liquid, 393.15f, 0, press, incipient));
+    BOOST_CHECK_EQUAL(press, -123.0f);
+    BOOST_CHECK(incipient == sentinel);
+
+    // The double-precision dew point is around 17 Pa. The float trace
+    // may fail to resolve it, but must leave both outputs alone on failure.
+    if (FloatSatP::dewPressure(vapor, 260.0f, 0, press, incipient)) {
+        BOOST_CHECK_GT(press, 0.0f);
+        BOOST_CHECK_LT(press, 100.0f);
+    }
+    else {
+        BOOST_CHECK_EQUAL(press, -123.0f);
+        BOOST_CHECK(incipient == sentinel);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(DewPointAtTheTopOfATracedEnvelope)
 {
     // At 195 K, stability scans find a decane-rich liquid envelope from 0.1025

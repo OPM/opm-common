@@ -105,8 +105,8 @@ public:
      * \param[in] start Initial trial amounts, positive for every present
      *                  component.
      * \param[in] substitutions Substitution passes before Newton steps.
-     * \return Failed if substitution reaches a non-finite value; otherwise the
-     *         last iterate, Converged once
+     * \return Failed for an unresolved EOS root or a non-finite substitution,
+     *         otherwise the last iterate, Converged once
      *         \f$\lVert R\rVert_\infty<\f$ nonlinearTolerance. An unconverged
      *         trial returns where substitution stopped.
      */
@@ -118,7 +118,10 @@ public:
                         const int substitutions)
     {
         const Result failed{Status::Failed, start, Scalar{0}};
-        Residual residual(fs, z, knownPhase, trialPhase);
+        Residual residual(fs, z, trialPhase);
+        if (!residual.setKnownPhase(knownPhase)) {
+            return failed;
+        }
         Vector u(0.0);
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
@@ -196,24 +199,31 @@ private:
     public:
         Residual(const FluidState& fs,
                  const CompVec& z,
-                 const unsigned knownPhase,
                  const unsigned trialPhase)
             : z_(z)
             , trial_(fs)
             , trialPhase_(trialPhase)
             , cache_(fs.eosRegionIndex())
             , target_(0.0)
+        {}
+
+        // Cache the known fugacities before the first trial changes the composition.
+        bool setKnownPhase(const unsigned knownPhase)
         {
-            cache_.updatePhase(fs, knownPhase);
+            cache_.updatePhase(trial_, knownPhase);
+            if (!resolvableRoot(trial_, cache_, knownPhase)) {
+                return false;
+            }
             for (int c = 0; c < numComponents; ++c) {
-                if (z[c] > 0.0) {
-                    target_[c] = std::log(z[c])
-                        + std::log(FluidSystem::fugacityCoefficient(fs, cache_, knownPhase, c));
+                if (z_[c] > 0.0) {
+                    target_[c] = std::log(z_[c])
+                        + std::log(FluidSystem::fugacityCoefficient(trial_, cache_, knownPhase, c));
                 }
             }
+            return true;
         }
 
-        // False when an amount, their sum or a residual is not finite.
+        // False for an unresolved root or a non-finite amount, sum or residual.
         bool operator()(const Vector& u, Vector& r)
         {
             CompVec amounts{};
@@ -235,6 +245,9 @@ private:
                 ? ParameterCache::Temperature | ParameterCache::Pressure : ParameterCache::None;
             cache_.updatePhase(trial_, trialPhase_, unchanged);
             cacheInitialized_ = true;
+            if (!resolvableRoot(trial_, cache_, trialPhase_)) {
+                return false;
+            }
             for (int c = 0; c < numComponents; ++c) {
                 if (z_[c] > 0.0) {
                     const Scalar phi
