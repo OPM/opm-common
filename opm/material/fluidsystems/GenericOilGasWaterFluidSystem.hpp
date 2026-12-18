@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <stdexcept>
@@ -286,6 +287,54 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         }
 
         /*!
+         * \brief Set the input of the Soreide-Whitson variant of Peng-Robinson,
+         *        for a fluid system that is configured without a deck.
+         *
+         * The aqueous interaction coefficients are evaluated from the
+         * components and interaction coefficients set at the time of the call,
+         * so call it after addComponent() and setInteractionCoefficients().
+         * The equation of state is set with setEosType().
+         *
+         * \throw std::logic_error if the fluid system has a water phase
+         * \throw std::invalid_argument if the water component is not one of
+         *        the components, or a BICAQ vector is neither empty nor of size
+         *        numComponents * (numComponents - 1) / 2
+         * \throw std::runtime_error as aqueousInteractionCoefficient() describes
+         */
+        static void setGasWat(const CompositionalConfig::GasWatProps& props)
+        {
+            if constexpr (enableWater) {
+                throw std::logic_error("The GASWAT input needs a fluid system without "
+                                       "a separate water phase.");
+            }
+            if (!isConsistent()) {
+                throw std::logic_error("The GASWAT input can only be set once all "
+                                       "components are added.");
+            }
+            if (props.water_component < 0 || props.water_component >= numComponents) {
+                throw std::invalid_argument {
+                    fmt::format("The water component {} is not one of the {} components.",
+                                props.water_component, NumComp)
+                };
+            }
+            const auto expected = static_cast<std::size_t>(numComponents) * (numComponents - 1) / 2;
+            for (const auto& coefficients : props.aqueous_interaction) {
+                if (!coefficients.empty() && coefficients.size() != expected) {
+                    throw std::invalid_argument {
+                        fmt::format("Expected {} aqueous interaction coefficients for {} "
+                                    "components, or none, got {}.",
+                                    expected, NumComp, coefficients.size())
+                    };
+                }
+            }
+
+            auto& region = eos_regions_.front();
+            region.aqueous_interactions = aqueousInteractions_(props, region, /*eosRegionIdx=*/0);
+            water_component_ = props.water_component;
+            water_alpha_coefficients_ = waterAlphaCoefficients_(props);
+        }
+
+        /*!
          * \brief Initialize the fluid system using an ECL deck object
          */
         static void initFromState(const EclipseState& eclState, const Schedule& schedule)
@@ -339,9 +388,28 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 eos_region.eos_type = comp_config.eosType(region);
             }
 
+            int water_component = -1;
+            std::array<Scalar, 3> water_alpha_coefficients{};
+            if (eclState.runspec().gasWat()) {
+                if constexpr (enableWater) {
+                    throw std::runtime_error("GASWAT makes water a component of the equation "
+                                             "of state, so it needs a fluid system without "
+                                             "a separate water phase.");
+                }
+                const auto& props = comp_config.gasWatProps();
+                for (std::size_t region = 0; region < eos_regions.size(); ++region) {
+                    auto& eos_region = eos_regions[region];
+                    eos_region.aqueous_interactions = aqueousInteractions_(props, eos_region, region);
+                }
+                water_component = props.water_component;
+                water_alpha_coefficients = waterAlphaCoefficients_(props);
+            }
+
             FluidSystem::init();
             surfaceTemperature = eclState.getTableManager().stCond().temperature;
             eos_regions_ = std::move(eos_regions);
+            water_component_ = water_component;
+            water_alpha_coefficients_ = water_alpha_coefficients;
             eos_type_from_deck_ = true;
             std::ranges::copy(comp_config.lbcCoefficients(), lbc_coefficients_.begin());
 
@@ -363,6 +431,8 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             eos_type_from_deck_ = false;
             surfaceTemperature = defaultSurfaceTemperature();
             lbc_coefficients_ = ViscosityModel::defaultLBCCoefficients();
+            water_component_ = -1;
+            water_alpha_coefficients_ = {};
         }
 
         /*!
@@ -464,6 +534,75 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 return interaction_coefficients[index];
             }
 
+            /*!
+             * \brief The interaction coefficient of two components in the aqueous
+             *        phase of the Soreide-Whitson variant of Peng-Robinson,
+             *        \f$k = b_1 + b_2 T_r + b_3 T_r^2\f$.
+             *
+             * The coefficients \f$b_1\f$, \f$b_2\f$ and \f$b_3\f$ of a component
+             * pair are those of BICAQ1, BICAQ2 and BICAQ3 when given.  The
+             * defaults, with the salinity \f$c_s\f$ as the molality of NaCl in
+             * mol/kg of water, are:
+             *
+             * - between H2O and N2,
+             *   \f$b_1 = -1.70235 (1 + 0.025587 c_s^{0.75})\f$,
+             *   \f$b_2 = 0.44338 (1 + 0.08126 c_s^{0.75})\f$ and \f$b_3 = 0\f$;
+             * - between H2O and CO2,
+             *   \f$b_1 = -0.31092 (1 + 0.15587 c_s^{0.7505})
+             *          - 21.2566 \exp(-6.7222 T_r - c_s)\f$,
+             *   \f$b_2 = 0.23580 (1 + 0.17837 c_s^{0.979})\f$ and \f$b_3 = 0\f$,
+             *   where a given \f$b_1\f$ replaces the exponential term as well;
+             * - between H2O and H2S, \f$b_1 = -0.20441\f$, \f$b_2 = 0.23426\f$ and
+             *   \f$b_3 = 0\f$;
+             * - between H2O and any other component, with acentric factor
+             *   \f$\omega > 0\f$,
+             *   \f$b_1 = (1.1120 - 1.7369 \omega^{-0.1}) (1 + 0.017407 c_s)\f$,
+             *   \f$b_2 = (1.1001 + 0.8360 \omega) (1 + 0.033516 c_s)\f$ and
+             *   \f$b_3 = (-0.15742 - 1.0988 \omega) (1 + 0.011478 c_s)\f$;
+             *   initFromState() and setGasWat() throw a std::runtime_error when
+             *   such a component needs the default but has \f$\omega \le 0\f$;
+             * - between two components other than H2O, \f$b_1\f$ is
+             *   interactionCoefficient(), and \f$b_2 = b_3 = 0\f$.
+             *
+             * \f$T_r\f$ is the reduced temperature of the component other than
+             * H2O, or, for a pair without H2O, of the component with the lower
+             * index.
+             *
+             * \param comp1Idx Component 1 index
+             * \param comp2Idx Component 2 index
+             * \param temperature The temperature [K].
+             *
+             * \throw std::logic_error for two different components without the
+             *        GASWAT input
+             */
+            template <class Evaluation>
+            Evaluation aqueousInteractionCoefficient(unsigned comp1Idx, unsigned comp2Idx,
+                                                     const Evaluation& temperature) const
+            {
+                using std::exp;
+
+                assert(isConsistent());
+                assert(comp1Idx < numComponents);
+                assert(comp2Idx < numComponents);
+                if (comp1Idx == comp2Idx) {
+                    return Evaluation(0.0);
+                }
+                const auto& coefficients = aqueous_interactions;
+                if (coefficients.empty()) {
+                    throw std::logic_error("The aqueous interaction coefficients need the "
+                                           "GASWAT input of the fluid system.");
+                }
+
+                const auto [column, row] = std::minmax(comp1Idx, comp2Idx);
+                const auto& pair = coefficients[row * (row - 1) / 2 + column];
+                const Evaluation Tr = temperature / pair.critical_temperature;
+                Evaluation k = Tr * (pair.b2 + Tr * pair.b3) + pair.b1;
+                if (pair.exponential_b1 != 0.0) {
+                    k += pair.exponential_b1 * exp(-6.7222 * Tr);
+                }
+                return k;
+            }
+
         private:
             friend GenericOilGasWaterFluidSystem;
 
@@ -474,9 +613,22 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 return components[compIdx];
             }
 
+            // The coefficients of the aqueous interaction coefficient of a
+            // component pair, k = b1 + exponential_b1 exp(-6.7222 Tr) + b2 Tr
+            // + b3 Tr^2, with Tr = T / critical_temperature.
+            struct AqueousInteraction {
+                Scalar b1 = 0.0;
+                Scalar b2 = 0.0;
+                Scalar b3 = 0.0;
+                Scalar exponential_b1 = 0.0;
+                Scalar critical_temperature = 1.0;
+            };
+
             std::vector<ComponentParam> components;
             std::vector<Scalar> interaction_coefficients;
             EOSType eos_type = EOSType::PR;
+            // Empty without the GASWAT input.
+            std::vector<AqueousInteraction> aqueous_interactions;
         };
 
         /*!
@@ -532,6 +684,36 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
         static const std::array<Scalar, 5>& lbcCoefficients()
         { return lbc_coefficients_; }
 
+        /*!
+         * \brief Whether the fluid system has the GASWAT input.
+         *
+         * The liquid phase of the equation of state, oilPhaseIdx, is then the
+         * aqueous phase, and H2O is one of the components.
+         */
+        static bool isGasWat()
+        {
+            return water_component_ >= 0;
+        }
+
+        //! \copydoc BaseFluidSystem::isWaterComponent
+        static bool isWaterComponent(unsigned compIdx)
+        {
+            return static_cast<int>(compIdx) == water_component_;
+        }
+
+        /*!
+         * \brief The coefficients \f$a_1\f$, \f$a_2\f$ and \f$a_3\f$ of the
+         *        Soreide-Whitson alpha function of H2O.
+         *
+         * Those AQCOEF does not give are \f$a_1 = 0.4530\f$,
+         * \f$a_2 = 1 - 0.0103 c_s^{1.1}\f$ and \f$a_3 = 0.0034\f$, where
+         * \f$c_s\f$ is the salinity, the molality of NaCl in mol/kg of water.
+         */
+        static const std::array<Scalar, 3>& waterAlphaCoefficients()
+        {
+            return water_alpha_coefficients_;
+        }
+
         //! \copydoc BaseFluidSystem::phaseName
         static std::string_view phaseName(unsigned phaseIdx)
         {
@@ -540,6 +722,12 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                                                         "w"};  // aqueous phase
 
                 assert(phaseIdx < numPhases);
+
+                // With GASWAT, the liquid phase of the equation of state is aqueous
+                if (isGasWat() && phaseIdx == oilPhaseIdx) {
+                    return name[waterPhaseIdx];
+                }
+
                 return name[phaseIdx];
         }
 
@@ -745,11 +933,104 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             return eos_regions_.front().components.size() == NumComp;
         }
 
+        static std::array<Scalar, 3>
+        waterAlphaCoefficients_(const CompositionalConfig::GasWatProps& props)
+        {
+            // A1 and A3 always have values; the default of A2 depends on the
+            // salinity.
+            const auto& given = props.alpha_coefficients;
+            return {
+                static_cast<Scalar>(given[0].value()),
+                static_cast<Scalar>(given[1].value_or(1.0 - 0.0103 * std::pow(props.salinity, 1.1))),
+                static_cast<Scalar>(given[2].value()),
+            };
+        }
+
+        // The aqueous interaction coefficients of every component pair of an
+        // EOS region; see aqueousInteractionCoefficient().
+        static std::vector<typename EosRegion::AqueousInteraction>
+        aqueousInteractions_(const CompositionalConfig::GasWatProps& props,
+                             const EosRegion& region,
+                             const std::size_t eosRegionIdx)
+        {
+            const double cs = props.salinity;
+            const int water = props.water_component;
+
+            std::vector<typename EosRegion::AqueousInteraction> interactions;
+            interactions.reserve(static_cast<std::size_t>(numComponents) * (numComponents - 1) / 2);
+            for (unsigned row = 1; row < numComponents; ++row) {
+                for (unsigned column = 0; column < row; ++column) {
+                    const std::size_t pair = row * (row - 1) / 2 + column;
+                    const auto given = [&props, pair](const std::size_t n) -> std::optional<double> {
+                        const auto& coefficients = props.aqueous_interaction[n];
+                        return coefficients.empty() ? std::nullopt : coefficients[pair];
+                    };
+                    const std::array b {given(0), given(1), given(2)};
+
+                    const bool with_water = static_cast<int>(row) == water
+                        || static_cast<int>(column) == water;
+                    const unsigned other = static_cast<int>(column) == water ? row : column;
+                    const auto& component = region.components[other];
+
+                    // Default b1, b2, b3 and exponential factor: own forms for H2O
+                    // with N2, CO2 or H2S, omega-based with others, gas BIC without H2O.
+                    std::array<double, 4> d {0.0, 0.0, 0.0, 0.0};
+                    if (b[0] && b[1] && b[2]) {
+                        // All given; the defaults are not needed.
+                    }
+                    else if (!with_water) {
+                        d[0] = region.interaction_coefficients.empty()
+                            ? 0.0 : region.interaction_coefficients[pair];
+                    }
+                    else if (static_cast<int>(other) == props.nitrogen_component) {
+                        const double scale = std::pow(cs, 0.75);
+                        d[0] = -1.70235 * (1 + 0.025587 * scale);
+                        d[1] = 0.44338 * (1 + 0.08126 * scale);
+                    }
+                    else if (static_cast<int>(other) == props.carbon_dioxide_component) {
+                        d[0] = -0.31092 * (1 + 0.15587 * std::pow(cs, 0.7505));
+                        d[1] = 0.23580 * (1 + 0.17837 * std::pow(cs, 0.979));
+                        d[3] = -21.2566 * std::exp(-cs);
+                    }
+                    else if (static_cast<int>(other) == props.hydrogen_sulfide_component) {
+                        d[0] = -0.20441;
+                        d[1] = 0.23426;
+                    }
+                    else {
+                        const double omega = component.acentric_factor;
+                        if (!(omega > 0.0)) {
+                            throw std::runtime_error {
+                                fmt::format("The default aqueous interaction coefficient "
+                                            "between H2O and {} in EOS region {} needs a "
+                                            "positive acentric factor, but it is {}. Give "
+                                            "the coefficients with BICAQ1, BICAQ2 and BICAQ3.",
+                                            component.name, eosRegionIdx + 1, omega)
+                            };
+                        }
+                        d[0] = (1.1120 - 1.7369 * std::pow(omega, -0.1)) * (1 + 0.017407 * cs);
+                        d[1] = (1.1001 + 0.8360 * omega) * (1 + 0.033516 * cs);
+                        d[2] = (-0.15742 - 1.0988 * omega) * (1 + 0.011478 * cs);
+                    }
+
+                    interactions.push_back({
+                        .b1 = static_cast<Scalar>(b[0].value_or(d[0])),
+                        .b2 = static_cast<Scalar>(b[1].value_or(d[1])),
+                        .b3 = static_cast<Scalar>(b[2].value_or(d[2])),
+                        .exponential_b1 = static_cast<Scalar>(b[0] ? 0.0 : d[3]),
+                        .critical_temperature = component.critic_temp,
+                    });
+                }
+            }
+            return interactions;
+        }
+
         // Every reservoir EOS region; a fluid system set up without a deck has one.
         static std::vector<EosRegion> eos_regions_;
         static bool eos_type_from_deck_;
         static std::array<Scalar, 5> lbc_coefficients_;
         static std::shared_ptr<WaterPvt> waterPvt_;
+        static int water_component_;
+        static std::array<Scalar, 3> water_alpha_coefficients_;
 
     public:
         static std::string printComponentParams() {
@@ -788,6 +1069,13 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
     template <class Scalar, int NumComp, bool enableWater>
     std::shared_ptr<WaterPvtMultiplexer<Scalar> >
     GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::waterPvt_;
+
+    template <class Scalar, int NumComp, bool enableWater>
+    int GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::water_component_ = -1;
+
+    template <class Scalar, int NumComp, bool enableWater>
+    std::array<Scalar, 3>
+    GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::water_alpha_coefficients_{};
 
 }
 #endif // OPM_GENERIC_OIL_GAS_WATER_FLUIDSYSTEM_HPP
