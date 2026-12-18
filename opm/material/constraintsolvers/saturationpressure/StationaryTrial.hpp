@@ -164,16 +164,14 @@ public:
      * \param[in] z Composition of the phase being tested.
      * \param[in] knownPhaseIdx EOS phase/root used by the known phase and trial.
      * \param[in] K Wilson equilibrium-ratio estimate at the trial pressure.
-     * \param[in] knownIsLiquid Selects the heavy or light Wilson trial direction.
      */
     static Stability knownPhaseStability(const FluidState& fs,
                                          const CompVec& z,
                                          const unsigned knownPhaseIdx,
-                                         const CompVec& K,
-                                         const bool knownIsLiquid)
+                                         const CompVec& K)
     {
         const auto trial = solve(fs, z, knownPhaseIdx, knownPhaseIdx,
-                                 trialAmounts(K, z, !knownIsLiquid), maxSubstitutions);
+                                 trialAmounts(K, z, knownPhaseIdx), maxSubstitutions);
         if (trial.status != Status::Converged) {
             return Stability::Indeterminate;
         }

@@ -65,7 +65,8 @@ class EnvelopeTracer : private Common<Scalar, FluidSystem>
     using Base::setPressure;
     using Base::trialAmounts;
     using Base::compositionDistance;
-    using Base::isVapourLike;
+    using Base::boundaryKind;
+    using Base::phases;
     using Base::physicalRoots;
     using Base::wilsonKp;
     using Base::wilsonK;
@@ -101,14 +102,14 @@ public:
      * boundary.
      *
      * \param[in] seed The known boundary and its equilibrium composition.
-     * \param[in] fromBubble Whether the seed is a bubble rather than dew point.
+     * \param[in] seedKind Kind of the known boundary.
      * \return the dew point with its incipient liquid, if continuation found
      *         and certified one.
      */
     std::optional<SaturationPoint> dewPoint(const SaturationPoint& seed,
-                                            const bool fromBubble) const
+                                            const BoundaryKind seedKind) const
     {
-        const Scalar dir = fromBubble ? Scalar{-1} : Scalar{1};
+        const Scalar dir = seedKind == BoundaryKind::Bubble ? Scalar{-1} : Scalar{1};
         Scalar step = initialWalkStep_;
         const auto entry = enterEnvelope_(seed, dir, step);
         if (!entry) {
@@ -122,7 +123,7 @@ public:
         auto outside = walk_(dir, budget, inside, step);
         while (!outside && step < boundaryPressureTolerance) {
             if (std::abs(inside.f) < boundaryResidualTolerance) {
-                if (auto point = dewPointAt_(inside, seed, fromBubble)) {
+                if (auto point = dewPointAt_(inside, seed, seedKind)) {
                     return point;
                 }
             }
@@ -143,7 +144,7 @@ public:
             return std::nullopt;
         }
         const auto end = refineBracket_(inside, *outside);
-        return end ? dewPointAt_(*end, seed, fromBubble) : std::nullopt;
+        return end ? dewPointAt_(*end, seed, seedKind) : std::nullopt;
     }
 
 private:
@@ -160,7 +161,7 @@ private:
     struct EnvelopeBoundary
     {
         SaturationPoint point;
-        bool bubble;
+        BoundaryKind kind;
     };
 
     // The phase whose EOS root has the lower molar Gibbs energy for z, from
@@ -222,7 +223,7 @@ private:
             for (const bool wilsonStart : {false, true}) {
                 CompVec candidate = Y;
                 if (wilsonStart) {
-                    candidate = trialAmounts(wilsonK(Kp_, p), z, trialPhase == gasPhaseIdx);
+                    candidate = trialAmounts(wilsonK(Kp_, p), z, trialPhase);
                 }
                 const auto trial = Trial::solve(fs, z, *knownPhase, trialPhase, candidate,
                                                 traceSubstitutions);
@@ -248,7 +249,7 @@ private:
     /*!
      * \brief Certify the end of an envelope trace as a boundary of z.
      *
-     * A vapour-like incipient phase (isVapourLike()) makes the end a bubble
+     * A vapour-like incipient phase (boundaryKind()) makes the end a bubble
      * point, a liquid-like one a dew point. Fugacity equality on the liquid
      * and vapour roots this implies, physical EOS roots, and known-phase
      * stability are checked before returning the boundary. The roots are not
@@ -264,13 +265,11 @@ private:
         for (int c = 0; c < numComponents; ++c) {
             w[c] /= std::exp(end.f);
         }
-        const auto vapourLike = isVapourLike(w, z, K);
-        if (!vapourLike) {
+        const auto kind = boundaryKind(w, z, K);
+        if (!kind) {
             return std::nullopt;
         }
-        const bool bubble = *vapourLike;
-        const unsigned knownPhase = bubble ? oilPhaseIdx : gasPhaseIdx;
-        const unsigned trialPhase = bubble ? gasPhaseIdx : oilPhaseIdx;
+        const auto [knownPhase, trialPhase] = phases(*kind);
         auto fs = feed_;
         setPressure(fs, p);
         for (int c = 0; c < numComponents; ++c) {
@@ -293,10 +292,10 @@ private:
                 }
             }
         }
-        if (Trial::knownPhaseStability(fs, z, knownPhase, K, bubble) != Stability::Stable) {
+        if (Trial::knownPhaseStability(fs, z, knownPhase, K) != Stability::Stable) {
             return std::nullopt;
         }
-        return EnvelopeBoundary{SaturationPoint{p, w}, bubble};
+        return EnvelopeBoundary{SaturationPoint{p, w}, *kind};
     }
 
     // A fixed-pressure trial can fail over a finite interval even though the
@@ -432,13 +431,20 @@ private:
     // is a certified boundary.
     std::optional<SaturationPoint> dewPointAt_(const TracePoint& end,
                                                const SaturationPoint& seed,
-                                               const bool fromBubble) const
+                                               const BoundaryKind seedKind) const
     {
         const auto boundary = certifyBoundary_(end);
-        if (!boundary || (boundary->bubble && fromBubble)) {
+        if (!boundary) {
             return std::nullopt;
         }
-        return boundary->bubble ? seed : boundary->point;
+        if (boundary->kind == BoundaryKind::Dew) {
+            return boundary->point;
+        }
+        // A bubble boundary confirms the original dew point, if there was one.
+        if (seedKind == BoundaryKind::Dew) {
+            return seed;
+        }
+        return std::nullopt;
     }
 
     // The feed state with both phases at z, z itself, and the Wilson

@@ -169,7 +169,8 @@ BOOST_GLOBAL_FIXTURE(Fixture);
 BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
 {
     using Search = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
-    Search search(/*fromAbove=*/true);
+    using Direction = Opm::SaturationPressureDetail::ScanDirection;
+    Search search(Direction::FromAbove);
 
     // Equal and opposite residuals give the midpoint in log pressure.
     search.advance(144.0, -1.0);
@@ -186,8 +187,9 @@ BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
 BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
 {
     using Search = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
-    Search down(/*fromAbove=*/true);
-    Search up(/*fromAbove=*/false);
+    using Direction = Opm::SaturationPressureDetail::ScanDirection;
+    Search down(Direction::FromAbove);
+    Search up(Direction::FromBelow);
     BOOST_CHECK_CLOSE(down.reject(100.0), 90.0, 1.e-10);
     BOOST_CHECK_CLOSE(up.reject(90.0), 100.0, 1.e-10);
 

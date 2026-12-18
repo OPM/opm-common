@@ -45,6 +45,9 @@
 
 namespace Opm::SaturationPressureDetail {
 
+enum class BoundaryKind { Bubble, Dew };
+enum class ScanDirection { FromAbove, FromBelow };
+
 // Tolerances and scalar helpers.
 template <class Scalar>
 struct Numerics
@@ -108,6 +111,18 @@ struct Common : Numerics<Scalar>
         CompVec incipient;
     };
 
+    struct PhaseIndices
+    {
+        unsigned known;
+        unsigned incipient;
+    };
+
+    static constexpr PhaseIndices phases(const BoundaryKind kind)
+    {
+        return kind == BoundaryKind::Bubble ? PhaseIndices{oilPhaseIdx, gasPhaseIdx}
+                                            : PhaseIndices{gasPhaseIdx, oilPhaseIdx};
+    }
+
     enum class Stability { Stable, Unstable, Indeterminate };
 
     // Rescale a composition to sum to one. The boundary test compares S with
@@ -147,11 +162,11 @@ struct Common : Numerics<Scalar>
 
     // Unnormalised trial amounts from equilibrium ratios: K z for a
     // vapour-like trial and z / K for a liquid-like one.
-    static CompVec trialAmounts(const CompVec& K, const CompVec& z, const bool vapourLike)
+    static CompVec trialAmounts(const CompVec& K, const CompVec& z, const unsigned trialPhase)
     {
         CompVec Y;
         for (int c = 0; c < numComponents; ++c) {
-            Y[c] = vapourLike ? K[c] * z[c] : z[c] / K[c];
+            Y[c] = trialPhase == gasPhaseIdx ? K[c] * z[c] : z[c] / K[c];
         }
         return Y;
     }
@@ -177,13 +192,13 @@ struct Common : Numerics<Scalar>
         return distance;
     }
 
-    // Whether w is vapour-like relative to z, from its enrichment along the
-    // Wilson volatility direction D = sum_i (w_i - z_i) ln K_i: the incipient
-    // phase of a bubble point has D > 0 and that of a dew point D < 0. No
-    // answer when |D| is below directionTolerance.
-    static std::optional<bool> isVapourLike(const CompVec& w,
-                                            const CompVec& z,
-                                            const CompVec& K)
+    // Classify the boundary by the enrichment of w relative to z along the
+    // Wilson volatility direction D = sum_i (w_i - z_i) ln K_i. The incipient
+    // phase is vapour-like at a bubble point (D > 0) and liquid-like at a dew
+    // point (D < 0). No answer when |D| is below directionTolerance.
+    static std::optional<BoundaryKind> boundaryKind(const CompVec& w,
+                                                    const CompVec& z,
+                                                    const CompVec& K)
     {
         Scalar direction = 0.0;
         for (int c = 0; c < numComponents; ++c) {
@@ -192,7 +207,7 @@ struct Common : Numerics<Scalar>
         if (std::abs(direction) < directionTolerance) {
             return std::nullopt;
         }
-        return direction > 0.0;
+        return direction > 0.0 ? BoundaryKind::Bubble : BoundaryKind::Dew;
     }
 
     // Both molar volumes are finite and clear of the EOS floor, so neither

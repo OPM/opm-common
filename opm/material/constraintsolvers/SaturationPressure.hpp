@@ -89,8 +89,9 @@ class SaturationPressure : private SaturationPressureDetail::Common<Scalar, Flui
     using typename Base::SaturationPoint;
     using typename Base::Stability;
     using Base::numComponents;
-    using Base::oilPhaseIdx;
-    using Base::gasPhaseIdx;
+    using BoundaryKind = SaturationPressureDetail::BoundaryKind;
+    using ScanDirection = SaturationPressureDetail::ScanDirection;
+    using Base::phases;
     using Base::boundaryResidualTolerance;
     using Base::distinctCompositionDistance;
     using Base::positiveFinite;
@@ -100,7 +101,7 @@ class SaturationPressure : private SaturationPressureDetail::Common<Scalar, Flui
     using Base::trialAmounts;
     using Base::isTrivial;
     using Base::compositionDistance;
-    using Base::isVapourLike;
+    using Base::boundaryKind;
     using Base::rootsDistinctAtComposition;
     using Base::wilsonKp;
     using Base::wilsonK;
@@ -121,7 +122,7 @@ public:
                                              Scalar& press,
                                              CompVec& vapor)
     {
-        return publish_(solve_(normalized(liquid), temp, eosRegionIdx, Mode::Bubble),
+        return publish_(solve_(normalized(liquid), temp, eosRegionIdx, bubbleBranch),
                         press, vapor);
     }
 
@@ -160,19 +161,19 @@ private:
                                                     const Scalar temp,
                                                     const unsigned eosRegionIdx)
     {
-        if (auto upper = solve_(z, temp, eosRegionIdx, Mode::DewUpper)) {
+        if (auto upper = solve_(z, temp, eosRegionIdx, upperDewBranch)) {
             return upper;
         }
 
         // A pure fluid has the same bubble and dew pressure.
-        const auto lower = solve_(z, temp, eosRegionIdx, Mode::DewLower);
+        const auto lower = solve_(z, temp, eosRegionIdx, lowerDewBranch);
         if (lower && std::ranges::count_if(z, [](const Scalar zi) { return zi > 0.0; }) == 1) {
             return lower;
         }
 
         // An independently located bubble boundary identifies an ordinary
         // envelope without needing to trace it from the lower dew point.
-        const auto bubble = solve_(z, temp, eosRegionIdx, Mode::Bubble);
+        const auto bubble = solve_(z, temp, eosRegionIdx, bubbleBranch);
         if (lower && bubble && bubble->pressure >= lower->pressure) {
             return lower;
         }
@@ -181,18 +182,29 @@ private:
         // envelope up to its upper dew or bubble boundary. When both dew scans
         // miss a narrow envelope, trace down from its bubble boundary instead.
         if (lower) {
-            return Tracer(z, temp, eosRegionIdx).dewPoint(*lower, /*fromBubble=*/false);
+            return Tracer(z, temp, eosRegionIdx).dewPoint(*lower, BoundaryKind::Dew);
         }
         if (bubble) {
-            return Tracer(z, temp, eosRegionIdx).dewPoint(*bubble, /*fromBubble=*/true);
+            return Tracer(z, temp, eosRegionIdx).dewPoint(*bubble, BoundaryKind::Bubble);
         }
         return std::nullopt;
     }
 
-    // The saturation-pressure branch being searched.  The bubble point and the
-    // upper (retrograde) dew point are approached from the high-pressure side,
-    // the lower dew point from the low-pressure side.
-    enum class Mode { Bubble, DewUpper, DewLower };
+    struct Branch
+    {
+        BoundaryKind kind;
+        ScanDirection direction;
+
+        // The upper dew search also starts at the Wilson bubble estimate.
+        BoundaryKind initialEstimate() const
+        {
+            return direction == ScanDirection::FromAbove ? BoundaryKind::Bubble : BoundaryKind::Dew;
+        }
+    };
+
+    static constexpr Branch bubbleBranch{BoundaryKind::Bubble, ScanDirection::FromAbove};
+    static constexpr Branch upperDewBranch{BoundaryKind::Dew, ScanDirection::FromAbove};
+    static constexpr Branch lowerDewBranch{BoundaryKind::Dew, ScanDirection::FromBelow};
 
     /*!
      * \brief The pressure at which Wilson's \f$K_i^W=Kp_i/p\f$ has a
@@ -203,10 +215,11 @@ private:
      *     p_0^d=\left(\sum_i\frac{z_i}{Kp_i}\right)^{-1}.
      * \f]
      */
-    static Scalar wilsonPressure_(const CompVec& z, const CompVec& Kp, const bool dew)
+    static Scalar wilsonPressure_(const CompVec& z, const CompVec& Kp,
+                                  const BoundaryKind estimate)
     {
         Scalar p = 0.0;
-        if (dew) {
+        if (estimate == BoundaryKind::Dew) {
             for (int c = 0; c < numComponents; ++c) {
                 p += z[c] / Kp[c];
             }
@@ -235,11 +248,11 @@ private:
     static bool isBranchRoot_(const CompVec& z,
                               const CompVec& w,
                               const CompVec& K,
-                              const bool bubble,
+                              const BoundaryKind kind,
                               const bool rootsDistinct)
     {
-        const auto vapourLike = isVapourLike(w, z, K);
-        const bool branchMatches = vapourLike ? *vapourLike == bubble : rootsDistinct;
+        const auto candidate = boundaryKind(w, z, K);
+        const bool branchMatches = candidate ? *candidate == kind : rootsDistinct;
         const bool distinct = compositionDistance(w, z) > distinctCompositionDistance
             || rootsDistinct;
         return distinct && branchMatches;
@@ -266,33 +279,29 @@ private:
      *              composition for either dew mode.
      * \param[in] temp Absolute temperature.
      * \param[in] eosRegionIdx Reservoir EOS region of the equation of state.
-     * \param[in] mode Branch and scan direction.
+     * \param[in] branch Boundary kind and scan direction.
      * \return the certified boundary with the equilibrium composition of its
      *         incipient phase, if the search found one.
      */
     static std::optional<SaturationPoint> solve_(const CompVec& z,
                                                  const Scalar temp,
                                                  const unsigned eosRegionIdx,
-                                                 const Mode mode)
+                                                 const Branch branch)
     {
         if (!positiveFinite(temp)) {
             return std::nullopt;
         }
         const CompVec Kp = wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx));
-        const bool bubble = (mode == Mode::Bubble);
-        const bool fromAbove = (mode != Mode::DewLower);
-
-        Scalar p = wilsonPressure_(z, Kp, mode == Mode::DewLower);
-        const auto knownPhaseIdx = bubble ? oilPhaseIdx : gasPhaseIdx;
-        const auto incipientPhaseIdx = bubble ? gasPhaseIdx : oilPhaseIdx;
+        const auto [knownPhaseIdx, incipientPhaseIdx] = phases(branch.kind);
+        Scalar p = wilsonPressure_(z, Kp, branch.initialEstimate());
         // The incipient amounts carry over to the next pressure.
-        CompVec Y = trialAmounts(wilsonK(Kp, p), z, bubble);
+        CompVec Y = trialAmounts(wilsonK(Kp, p), z, incipientPhaseIdx);
         auto fs = feedState(z, temp, eosRegionIdx);
-        PressureSearch search(fromAbove);
+        PressureSearch search(branch.direction);
         // A trivial trial and a rejected root are outside without a residual.
         const auto rejectPressure = [&] {
             p = search.reject(p);
-            Y = trialAmounts(wilsonK(Kp, p), z, bubble);
+            Y = trialAmounts(wilsonK(Kp, p), z, incipientPhaseIdx);
         };
         constexpr int maxPressureIterations = 200;
         for (int outer = 0; outer < maxPressureIterations; ++outer) {
@@ -325,8 +334,8 @@ private:
                     incipient[c] = Y[c] / sum;
                 }
                 const CompVec K = wilsonK(Kp, p);
-                if (isBranchRoot_(z, incipient, K, bubble, rootsDistinct)) {
-                    switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K, bubble)) {
+                if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
+                    switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K)) {
                     case Stability::Stable:
                         return SaturationPoint{p, incipient};
                     case Stability::Indeterminate:

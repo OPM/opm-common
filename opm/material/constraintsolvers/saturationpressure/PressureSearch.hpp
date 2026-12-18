@@ -61,8 +61,8 @@ class PressureSearch : private Numerics<Scalar>
     using Numerics<Scalar>::nonlinearTolerance;
 
 public:
-    explicit PressureSearch(const bool fromAbove)
-        : fromAbove_(fromAbove)
+    explicit PressureSearch(const ScanDirection direction)
+        : fromAbove_(direction == ScanDirection::FromAbove)
     {}
 
     // A converged, nontrivial trial updates the bracket and the secant history.
