@@ -291,7 +291,8 @@ public:
         if (!params.config().enableHysteresis() || params.config().krHysteresisModel() < 0)
             return EffectiveLaw::template twoPhaseSatKrw<Evaluation, Args...>(params.drainageParams(), Sw);
 
-        if (params.config().krHysteresisModel() == 0 || params.config().krHysteresisModel() == 2)
+        if (params.config().krHysteresisModel() == 0 || params.config().krHysteresisModel() == 2
+            || params.config().krHysteresisModel() == 10)
             // use drainage curve for wetting phase
             return EffectiveLaw::template twoPhaseSatKrw<Evaluation, Args...>(params.drainageParams(), Sw);
 
@@ -491,6 +492,58 @@ public:
         if (params.config().krHysteresisModel() <= 1) { //Carlson
             return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.imbibitionParams(),
                                                                               Sw + params.deltaSwImbKrn());
+        }
+        // Spiteri (krHysteresisModel = 10, ShiftSP = 0)
+        if (params.config().krHysteresisModel() == 10 && params.spiteriShift() == 0) {
+            // For primary drainage
+            if (params.Snhy() < 0.0 || (1.0 - Sw) >= params.Snhy() - 1e-10) {
+                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
+            }
+
+            // Spiteri hysteresis model - parameters from SPHYST
+            const Scalar epsilon = 1e-12;
+            const Evaluation SnFree = max(1.0 - Sw - params.Sncrt(), epsilon);
+            const Evaluation SnHist = 1.0 - Sw - params.Snhy();
+            const Evaluation X = SnFree + params.spiteriGamma() * SnFree * SnHist;
+
+            // Early exit for near-zero X or if Sn below trapped saturation
+            if (abs(X) < epsilon || (1.0 - Sw) < params.Sncrt()) {
+                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), 1.0);
+            }
+
+            const Evaluation a = params.spiteriAlpha() - 1.0;
+            const Evaluation disc = max(a * a + 4.0 * params.spiteriBeta() * X, epsilon);
+            const Evaluation denom = sqrt(disc) - a;
+
+            // Calculate Snf
+            Evaluation Snf = (abs(denom) < epsilon) ? Evaluation(0.0) : (2.0 * X) / denom;
+
+            if (Snf >= params.Snhy()) {
+                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
+            }
+
+            Snf = max(0.0, min(1.0 - Sw, Snf));
+            return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), 1.0 - Snf);
+        } else if (params.config().krHysteresisModel() == 10 && params.spiteriShift() != 0) {
+            // Carlson, flowing saturation formulation (krHysteresisModel = 10, ShiftSP = Land C > 0)
+            // For primary drainage
+            if (params.Snhy() < 0.0 || (1.0 - Sw) >= params.Snhy() - 1e-10) {
+                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
+            }
+            const Scalar epsilon = 1e-12;
+            const Evaluation SnFree = max(1.0 - Sw - params.Sncrt(), epsilon);
+
+            // Calculate Snf
+            Evaluation Snf = 0.5 * (SnFree + sqrt(SnFree * SnFree + 4.0 * SnFree / params.spiteriShift()));
+            // Alternative used in CMG IMEX:
+            // Snf = SnFree * params.Snhy() / (params.Snhy() - params.Sncrt());
+            Snf = max(0.0, min(1.0 - Sw, Snf));
+
+            if (Snf >= params.Snhy()) {
+                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), Sw);
+            } else {
+                return EffectiveLaw::template twoPhaseSatKrn<Evaluation, Args...>(params.drainageParams(), 1.0 - Snf);
+            }
         }
 
         // Killough

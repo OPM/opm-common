@@ -84,12 +84,15 @@ public:
      *    phase and the drainage curve for the relperm of the wetting phase
      * 3: use the Killough model for relative permeability hysteresis of the non-wetting
      *    phase and the imbibition curve for the relperm of the wetting phase
+     * 10: use the Spiteri et al. (2005) trapping and hysteresis model (ShiftSP = 0) or the
+     *    Carlson model in flowing saturation form (ShiftSP > 0) for the non-wetting phase,
+     *    with parameters from the SPHYST keyword, and the drainage curve for the wetting phase
      */
     void setKrHysteresisModel(int value)
     { krHysteresisModel_ = value; }
 
     bool enableWettingHysteresis() const
-    { return enableHysteresis() && krHysteresisModel_ >= 4; }
+    { return enableHysteresis() && krHysteresisModel_ >= 4 && krHysteresisModel_ != 10; }
 
     bool enableNonWettingHysteresis() const
     { return enableHysteresis() && krHysteresisModel_ >= 0; }
@@ -100,6 +103,7 @@ public:
      * -1: relperm hysteresis is disabled
      * 0/1: use the Carlson model for relative permeability hysteresis
      * 2/3: use the Killough model for relative permeability hysteresis
+     * 10: use the Spiteri/Carlson model with parameters from the SPHYST keyword
      */
     int krHysteresisModel() const
     { return krHysteresisModel_; }
