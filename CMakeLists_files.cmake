@@ -1651,6 +1651,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/output/eclipse/VectorItems/logihead.hpp
   opm/output/eclipse/VectorItems/msw.hpp
   opm/output/eclipse/VectorItems/network.hpp
+  opm/output/eclipse/VectorItems/regrpt.hpp
   opm/output/eclipse/VectorItems/tabdims.hpp
   opm/output/eclipse/VectorItems/udq.hpp
   opm/output/eclipse/VectorItems/well.hpp

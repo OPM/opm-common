@@ -22,6 +22,7 @@
 
 #include <opm/io/eclipse/PaddedOutputString.hpp>
 
+#include <opm/output/eclipse/VectorItems/regrpt.hpp>
 #include <opm/output/eclipse/WindowedArray.hpp>
 
 #include <cstddef>
@@ -41,31 +42,14 @@ namespace Opm { namespace RestartIO { namespace Helpers {
 /// Restart file representation of per-region quantities.
 ///
 /// Forms the REGDIMS, FIPFAMNA, and REGRPT arrays.  REGRPT has one block for
-/// each fluid-in-place region set.  A block is a sequence of tables, one for
-/// each quantity, and a table has one record for the field (record zero) and
-/// one for each region.  The items (columns) of a record are mostly the
-/// phases.  Items whose meaning is unknown are zero.
+/// each fluid-in-place region set.  A block is a sequence of quantities (see
+/// VectorItems::RegRpt), and a quantity has one record for the field (record
+/// zero) and one for each region.  The items (columns) of a record are
+/// mostly the phases.  Items whose meaning is unknown are zero.
 class AggregateRegionData
 {
 public:
-    /// Zero-based table indices within a region set's block.
-    enum Table : std::size_t {
-        InjectionTotal   =  7,
-        ProductionTotal  =  8,
-        InjectionRate    =  9,
-        ProductionRate   = 10,
-        CurrentInPlace   = 13,
-        InitialInPlace   = 14,
-
-        /// Cumulative net flow out of each region.
-        NetOutflowTotal  = 17,
-
-        /// Cumulative net flow between pairs of regions.  There is one
-        /// table for each region, the first of which is this one.  Record i
-        /// of table InterRegionTotal + (j - 1) is the flow from region i to
-        /// region j.
-        InterRegionTotal = 18,
-    };
+    using Quantity = VectorItems::RegRpt::Quantity;
 
     /// Zero-based item indices within a record.  Dissolved gas and
     /// vaporized oil are absent (-1) unless active in the run, as are the
@@ -124,14 +108,14 @@ public:
     /// std::bad_optional_access if REGRPT exceeds the size limit.
     ///
     /// \param[in] regionSet Zero-based region set index.
-    /// \param[in] table Zero-based table index.
+    /// \param[in] quantity Quantity within the region set.
     /// \param[in] region Region ID.  Zero for the field.
     WindowedMatrix<double>::ReadWindow
     record(const std::size_t regionSet,
-           const std::size_t table,
+           const std::size_t quantity,
            const std::size_t region) const
     {
-        return this->regRpt_.value()(this->row(regionSet, table), region);
+        return this->regRpt_.value()(this->row(regionSet, quantity), region);
     }
 
     const std::vector<int>& getRegDims() const { return this->regDims_; }
@@ -162,29 +146,32 @@ private:
     std::vector<EclIO::PaddedOutputString<8>> fipFamNa_{};
     std::size_t requiredRegRptSize_{};
 
-    /// One window per record.  Rows are the tables of all region sets,
+    /// One window per record.  Rows are the quantities of all region sets,
     /// columns the field and the regions.
     std::optional<WindowedMatrix<double>> regRpt_{};
 
-    std::size_t numTables() const { return this->numRegions_ + 18; }
-
-    std::size_t row(const std::size_t regionSet, const std::size_t table) const
+    std::size_t numQuantities() const
     {
-        return table + this->numTables()*regionSet;
+        return VectorItems::RegRpt::numQuantities(this->numRegions_);
+    }
+
+    std::size_t row(const std::size_t regionSet, const std::size_t quantity) const
+    {
+        return VectorItems::RegRpt::row(this->numRegions_, regionSet, quantity);
     }
 
     double& item(const std::size_t regionSet,
-                 const std::size_t table,
+                 const std::size_t quantity,
                  const std::size_t region,
                  const int         column)
     {
-        return (*this->regRpt_)(this->row(regionSet, table), region)[column];
+        return (*this->regRpt_)(this->row(regionSet, quantity), region)[column];
     }
 
     void captureWellFlows(const std::size_t regionSet, const SummaryState& sumState);
 
     void captureInplace(const std::size_t regionSet,
-                        const Table       table,
+                        const Quantity    quantity,
                         const Inplace&    inplace,
                         const UnitSystem& usys);
 
@@ -192,7 +179,7 @@ private:
 
     /// Assign region value and add it to the field level value.
     void assign(const std::size_t regionSet,
-                const std::size_t table,
+                const std::size_t quantity,
                 const std::size_t region,
                 const int         column,
                 const double      value);

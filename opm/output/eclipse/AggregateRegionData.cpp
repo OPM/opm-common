@@ -20,6 +20,7 @@
 #include <opm/output/eclipse/AggregateRegionData.hpp>
 
 #include <opm/output/eclipse/Inplace.hpp>
+#include <opm/output/eclipse/VectorItems/regrpt.hpp>
 
 #include <opm/io/eclipse/EclUtil.hpp>
 
@@ -44,6 +45,8 @@ namespace {
 
     using Columns = Opm::RestartIO::Helpers::AggregateRegionData::Columns;
 
+    namespace RegDims = Opm::RestartIO::Helpers::VectorItems::RegDims;
+
     // Item 16 of REGDIMS, by number of active phase columns.  Two less than
     // the number of columns in REGRPT.
     int regDimsItem16(const Columns& columns)
@@ -61,10 +64,10 @@ namespace {
 
         const auto item16 = regDimsItem16(columns);
 
-        regDims[0] = item16 + 2;
-        regDims[1] = static_cast<int>(numRegions);
+        regDims[RegDims::NumItems] = item16 + 2;
+        regDims[RegDims::NumRegions] = static_cast<int>(numRegions);
         regDims[2] = -17;
-        regDims[3] = static_cast<int>(numRegionSets);
+        regDims[RegDims::NumRegionSets] = static_cast<int>(numRegionSets);
         regDims[4] = 29;
         regDims[5] = 1;
 
@@ -143,13 +146,13 @@ AggregateRegionData(const EclipseState& es, const std::size_t maxRegRptSize)
     std::ranges::copy(this->regionSets_, this->fipFamNa_.begin());
 
     this->requiredRegRptSize_ = this->numColumns_ * (this->numRegions_ + 1)
-        * this->numTables() * this->numRegionSets_;
+        * this->numQuantities() * this->numRegionSets_;
     if (this->requiredRegRptSize_ > maxRegRptSize) {
         return;
     }
 
     using WM = WindowedMatrix<double>;
-    this->regRpt_.emplace(WM::NumRows    { this->numTables() * this->numRegionSets_ },
+    this->regRpt_.emplace(WM::NumRows    { this->numQuantities() * this->numRegionSets_ },
                           WM::NumCols    { this->numRegions_ + 1 },
                           WM::WindowSize { this->numColumns_ });
 
@@ -192,8 +195,8 @@ captureDynamicRegionData(const SummaryState& sumState,
          regionSet < this->regionSets_.size(); ++regionSet)
     {
         this->captureWellFlows(regionSet, sumState);
-        this->captureInplace(regionSet, Table::CurrentInPlace, inplace, usys);
-        this->captureInplace(regionSet, Table::InitialInPlace, initialInplace, usys);
+        this->captureInplace(regionSet, Quantity::CurrentInPlace, inplace, usys);
+        this->captureInplace(regionSet, Quantity::InitialInPlace, initialInplace, usys);
         this->captureInterRegionFlows(regionSet, sumState);
     }
 }
@@ -230,34 +233,34 @@ captureWellFlows(const std::size_t regionSet, const SummaryState& sumState)
     struct Vector
     {
         const char* keyword;
-        Table table;
+        Quantity quantity;
         int column;
     };
 
     const auto vectors = std::array {
-        Vector { "RWIT", Table::InjectionTotal , this->columns_.water },
-        Vector { "RGIT", Table::InjectionTotal , this->columns_.gas   },
-        Vector { "ROIT", Table::InjectionTotal , this->columns_.oil   },
-        Vector { "RWPT", Table::ProductionTotal, this->columns_.water },
-        Vector { "RGPT", Table::ProductionTotal, this->columns_.gas   },
-        Vector { "RGPTS", Table::ProductionTotal, this->columns_.dissolvedGas },
-        Vector { "ROPT", Table::ProductionTotal, this->columns_.oil   },
-        Vector { "RWIR", Table::InjectionRate  , this->columns_.water },
-        Vector { "RGIR", Table::InjectionRate  , this->columns_.gas   },
-        Vector { "ROIR", Table::InjectionRate  , this->columns_.oil   },
-        Vector { "RWPR", Table::ProductionRate , this->columns_.water },
-        Vector { "RGPR", Table::ProductionRate , this->columns_.gas   },
-        Vector { "RGPRS", Table::ProductionRate, this->columns_.dissolvedGas },
-        Vector { "ROPR", Table::ProductionRate , this->columns_.oil   },
+        Vector { "RWIT", Quantity::InjectionTotal , this->columns_.water },
+        Vector { "RGIT", Quantity::InjectionTotal , this->columns_.gas   },
+        Vector { "ROIT", Quantity::InjectionTotal , this->columns_.oil   },
+        Vector { "RWPT", Quantity::ProductionTotal, this->columns_.water },
+        Vector { "RGPT", Quantity::ProductionTotal, this->columns_.gas   },
+        Vector { "RGPTS", Quantity::ProductionTotal, this->columns_.dissolvedGas },
+        Vector { "ROPT", Quantity::ProductionTotal, this->columns_.oil   },
+        Vector { "RWIR", Quantity::InjectionRate  , this->columns_.water },
+        Vector { "RGIR", Quantity::InjectionRate  , this->columns_.gas   },
+        Vector { "ROIR", Quantity::InjectionRate  , this->columns_.oil   },
+        Vector { "RWPR", Quantity::ProductionRate , this->columns_.water },
+        Vector { "RGPR", Quantity::ProductionRate , this->columns_.gas   },
+        Vector { "RGPRS", Quantity::ProductionRate, this->columns_.dissolvedGas },
+        Vector { "ROPR", Quantity::ProductionRate , this->columns_.oil   },
     };
 
     const auto& name = this->regionSets_[regionSet];
 
-    for (const auto& [keyword, table, column] : vectors) {
+    for (const auto& [keyword, quantity, column] : vectors) {
         // Regions without well connections have no values.
         for (const auto region : sumState.region_ids(name, keyword)) {
             if ((region >= 1) && (region <= this->numRegions_)) {
-                this->assign(regionSet, table, region, column,
+                this->assign(regionSet, quantity, region, column,
                              sumState.get_region_var(name, keyword, region));
             }
         }
@@ -266,34 +269,34 @@ captureWellFlows(const std::size_t regionSet, const SummaryState& sumState)
 
 void Opm::RestartIO::Helpers::AggregateRegionData::
 captureInplace(const std::size_t regionSet,
-               const Table       table,
+               const Quantity    quantity,
                const Inplace&    inplace,
                const UnitSystem& usys)
 {
     using M = UnitSystem::measure;
     using Phase = Inplace::Phase;
 
-    struct Quantity
+    struct Item
     {
         Phase phase;
         M measure;
         int column;
     };
 
-    const auto quantities = std::array {
-        Quantity { Phase::WATER           , M::liquid_surface_volume, this->columns_.water        },
-        Quantity { Phase::GAS             , M::gas_surface_volume   , this->columns_.gas          },
-        Quantity { Phase::GasInLiquidPhase, M::gas_surface_volume   , this->columns_.dissolvedGas },
-        Quantity { Phase::OilInGasPhase   , M::liquid_surface_volume, this->columns_.vaporizedOil },
-        Quantity { Phase::OIL             , M::liquid_surface_volume, this->columns_.oil          },
+    const auto items = std::array {
+        Item { Phase::WATER           , M::liquid_surface_volume, this->columns_.water        },
+        Item { Phase::GAS             , M::gas_surface_volume   , this->columns_.gas          },
+        Item { Phase::GasInLiquidPhase, M::gas_surface_volume   , this->columns_.dissolvedGas },
+        Item { Phase::OilInGasPhase   , M::liquid_surface_volume, this->columns_.vaporizedOil },
+        Item { Phase::OIL             , M::liquid_surface_volume, this->columns_.oil          },
     };
 
     const auto& name = this->regionSets_[regionSet];
 
-    for (const auto& [phase, measure, column] : quantities) {
+    for (const auto& [phase, measure, column] : items) {
         for (auto region = std::size_t{1}; region <= this->numRegions_; ++region) {
             if (inplace.has(name, phase, region)) {
-                this->assign(regionSet, table, region, column,
+                this->assign(regionSet, quantity, region, column,
                              usys.from_si(measure, inplace.get(name, phase, region)));
             }
         }
@@ -338,9 +341,9 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
         for (const auto& [regions, flow] : flows) {
             const auto& [r1, r2] = regions;
 
-            const auto table = static_cast<std::size_t>(Table::InterRegionTotal);
-            this->item(regionSet, table + r2 - 1, r1, column) =  flow;
-            this->item(regionSet, table + r1 - 1, r2, column) = -flow;
+            const auto first = static_cast<std::size_t>(Quantity::InterRegionTotal);
+            this->item(regionSet, first + r2 - 1, r1, column) =  flow;
+            this->item(regionSet, first + r1 - 1, r2, column) = -flow;
 
             if (exists(r1) && exists(r2)) {
                 outflow[r1] += flow;    ++numPairs[r1];
@@ -352,7 +355,7 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
         // other regions of the set are.
         for (const auto r : ids) {
             if ((r <= numRegions) && (numPairs[r] + 1 == ids.size())) {
-                this->item(regionSet, Table::NetOutflowTotal, r, column) = outflow[r];
+                this->item(regionSet, Quantity::NetOutflowTotal, r, column) = outflow[r];
             }
         }
     }
@@ -360,7 +363,7 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
 
 void Opm::RestartIO::Helpers::AggregateRegionData::
 assign(const std::size_t regionSet,
-       const std::size_t table,
+       const std::size_t quantity,
        const std::size_t region,
        const int         column,
        const double      value)
@@ -370,6 +373,6 @@ assign(const std::size_t regionSet,
         return;
     }
 
-    this->item(regionSet, table, region, column)  = value;
-    this->item(regionSet, table,      0, column) += value;
+    this->item(regionSet, quantity, region, column)  = value;
+    this->item(regionSet, quantity,      0, column) += value;
 }

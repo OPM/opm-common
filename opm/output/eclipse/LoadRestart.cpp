@@ -39,6 +39,7 @@
 #include <opm/output/eclipse/VectorItems/group.hpp>
 #include <opm/output/eclipse/VectorItems/intehead.hpp>
 #include <opm/output/eclipse/VectorItems/msw.hpp>
+#include <opm/output/eclipse/VectorItems/regrpt.hpp>
 #include <opm/output/eclipse/VectorItems/well.hpp>
 
 #include <opm/output/eclipse/AggregateRegionData.hpp>
@@ -1714,35 +1715,39 @@ namespace {
         }
 
         using RegionData = Opm::RestartIO::Helpers::AggregateRegionData;
+        using Quantity   = VI::RegRpt::Quantity;
 
         const auto& regDims    = rst_view.getKeyword<int>("REGDIMS");
         const auto& regionSets = rst_view.getKeyword<std::string>("FIPFAMNA");
         const auto& regRpt     = rst_view.getKeyword<double>("REGRPT");
 
-        if ((regDims.size() < 2) || (regDims[0] <= 0) || (regDims[1] <= 0)) {
+        if ((regDims.size() <= VI::RegDims::NumRegions) ||
+            (regDims[VI::RegDims::NumItems] <= 0) ||
+            (regDims[VI::RegDims::NumRegions] <= 0))
+        {
             return;
         }
 
-        const auto numColumns = static_cast<std::size_t>(regDims[0]);
-        const auto numRegions = static_cast<std::size_t>(regDims[1]);
-        const auto numTables  = RegionData::InterRegionTotal + numRegions;
+        const auto numColumns    = static_cast<std::size_t>(regDims[VI::RegDims::NumItems]);
+        const auto numRegions    = static_cast<std::size_t>(regDims[VI::RegDims::NumRegions]);
+        const auto numQuantities = VI::RegRpt::numQuantities(numRegions);
 
         // Skip a file whose REGRPT does not hold the blocks that REGDIMS
         // and FIPFAMNA describe.  Divided, so that a damaged REGDIMS cannot
         // overflow the product.
-        if (regRpt.size() / numColumns / (numRegions + 1) / numTables < regionSets.size()) {
+        if (regRpt.size() / numColumns / (numRegions + 1) / numQuantities < regionSets.size()) {
             return;
         }
 
         const auto columns = RegionData::phaseColumns(es);
         const auto vectors = std::array {
-            std::tuple { "RWIT", RegionData::InjectionTotal , columns.water },
-            std::tuple { "RGIT", RegionData::InjectionTotal , columns.gas   },
-            std::tuple { "ROIT", RegionData::InjectionTotal , columns.oil   },
-            std::tuple { "RWPT", RegionData::ProductionTotal, columns.water },
-            std::tuple { "RGPT", RegionData::ProductionTotal, columns.gas   },
-            std::tuple { "RGPTS", RegionData::ProductionTotal, columns.dissolvedGas },
-            std::tuple { "ROPT", RegionData::ProductionTotal, columns.oil   },
+            std::tuple { "RWIT", Quantity::InjectionTotal , columns.water },
+            std::tuple { "RGIT", Quantity::InjectionTotal , columns.gas   },
+            std::tuple { "ROIT", Quantity::InjectionTotal , columns.oil   },
+            std::tuple { "RWPT", Quantity::ProductionTotal, columns.water },
+            std::tuple { "RGPT", Quantity::ProductionTotal, columns.gas   },
+            std::tuple { "RGPTS", Quantity::ProductionTotal, columns.dissolvedGas },
+            std::tuple { "ROPT", Quantity::ProductionTotal, columns.oil   },
         };
 
         for (auto regionSet = 0*regionSets.size(); regionSet < regionSets.size(); ++regionSet) {
@@ -1752,12 +1757,12 @@ namespace {
                 continue;
             }
 
-            for (const auto& [keyword, table, column] : vectors) {
+            for (const auto& [keyword, quantity, column] : vectors) {
                 if ((column < 0) || (static_cast<std::size_t>(column) >= numColumns)) {
                     continue;
                 }
 
-                const auto row = table + numTables*regionSet;
+                const auto row = VI::RegRpt::row(numRegions, regionSet, quantity);
                 for (auto region = std::size_t{1}; region <= numRegions; ++region) {
                     const auto value = getDataWindow(regRpt, numColumns, row,
                                                      region, numRegions + 1)[column];
