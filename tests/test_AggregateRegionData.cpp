@@ -393,6 +393,7 @@ BOOST_AUTO_TEST_CASE(Size_Limit)
     BOOST_CHECK(data.getRegRpt().empty());
 
     BOOST_CHECK(! AggregateRegionData(es, size).regRptTooLarge());
+    BOOST_CHECK(data.getFipFamNa().empty());
 }
 
 BOOST_AUTO_TEST_SUITE_END() // Dynamic_Values

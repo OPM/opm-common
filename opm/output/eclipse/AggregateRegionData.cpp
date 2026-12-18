@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <map>
 #include <string>
 #include <utility>
@@ -82,6 +83,24 @@ namespace {
         regDims[17] = 1;
 
         return regDims;
+    }
+
+    // Product of the factors, or the largest std::size_t if it would
+    // overflow.
+    std::size_t saturatingProduct(const std::array<std::size_t, 4>& factors)
+    {
+        constexpr auto max = std::numeric_limits<std::size_t>::max();
+
+        auto product = std::size_t{1};
+        for (const auto factor : factors) {
+            if ((factor != 0) && (product > max / factor)) {
+                return max;
+            }
+
+            product *= factor;
+        }
+
+        return product;
     }
 
     std::size_t maximumRegionID(const Opm::EclipseState&        es,
@@ -184,14 +203,16 @@ AggregateRegionData(const EclipseState& es, const std::size_t maxRegRptSize)
 
     this->regDims_ = makeRegDims(this->columns_, this->numRegions_, this->numRegionSets_);
 
-    this->fipFamNa_.resize(this->numRegionSets_);
-    std::ranges::copy(this->regionSets_, this->fipFamNa_.begin());
-
-    this->requiredRegRptSize_ = this->numColumns_ * (this->numRegions_ + 1)
-        * this->numQuantities() * this->numRegionSets_;
+    this->requiredRegRptSize_ = saturatingProduct({
+        this->numColumns_, this->numRegions_ + 1,
+        this->numQuantities(), this->numRegionSets_
+    });
     if (this->requiredRegRptSize_ > maxRegRptSize) {
         return;
     }
+
+    this->fipFamNa_.resize(this->numRegionSets_);
+    std::ranges::copy(this->regionSets_, this->fipFamNa_.begin());
 
     using WM = WindowedMatrix<double>;
     this->regRpt_.emplace(WM::NumRows    { this->numQuantities() * this->numRegionSets_ },
