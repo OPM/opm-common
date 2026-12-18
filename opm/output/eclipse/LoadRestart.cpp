@@ -1757,13 +1757,13 @@ namespace {
                     continue;
                 }
 
+                const auto row = table + numTables*regionSet;
                 for (auto region = std::size_t{1}; region <= numRegions; ++region) {
-                    const auto ix = column + numColumns *
-                        (region + (numRegions + 1)*(table + numTables*regionSet));
-
-                    if (regRpt[ix] != 0.0) {
+                    const auto value = getDataWindow(regRpt, numColumns, row,
+                                                     region, numRegions + 1)[column];
+                    if (value != 0.0) {
                         smry.update_region_var(name.substr(0, end + 1), keyword,
-                                               region, regRpt[ix]);
+                                               region, value);
                     }
                 }
             }

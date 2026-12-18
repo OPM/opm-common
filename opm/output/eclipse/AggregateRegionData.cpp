@@ -134,20 +134,24 @@ AggregateRegionData(const EclipseState& es, const std::size_t maxRegRptSize)
 {
     this->numRegions_ = maximumRegionID(es, this->regionSets_);
 
-    const auto numRegionSets = std::max(es.runspec().regdims().getNMFIPR(),
-                                        this->regionSets_.size());
+    this->numRegionSets_ = std::max(es.runspec().regdims().getNMFIPR(),
+                                    this->regionSets_.size());
 
-    this->regDims_ = makeRegDims(this->columns_, this->numRegions_, numRegionSets);
+    this->regDims_ = makeRegDims(this->columns_, this->numRegions_, this->numRegionSets_);
 
-    this->fipFamNa_.resize(numRegionSets);
+    this->fipFamNa_.resize(this->numRegionSets_);
     std::ranges::copy(this->regionSets_, this->fipFamNa_.begin());
 
-    this->requiredRegRptSize_ = this->index(numRegionSets, 0, 0, 0);
+    this->requiredRegRptSize_ = this->numColumns_ * (this->numRegions_ + 1)
+        * this->numTables() * this->numRegionSets_;
     if (this->requiredRegRptSize_ > maxRegRptSize) {
         return;
     }
 
-    this->regRpt_.assign(this->requiredRegRptSize_, 0.0);
+    using WM = WindowedMatrix<double>;
+    this->regRpt_.emplace(WM::NumRows    { this->numTables() * this->numRegionSets_ },
+                          WM::NumCols    { this->numRegions_ + 1 },
+                          WM::WindowSize { this->numColumns_ });
 
     for (const auto& regionSet : this->regionSets_) {
         auto present = std::vector<bool>(this->numRegions_ + 1, false);
@@ -176,7 +180,13 @@ captureDynamicRegionData(const SummaryState& sumState,
         return;
     }
 
-    std::ranges::fill(this->regRpt_, 0.0);
+    auto& regRpt = *this->regRpt_;
+    for (auto i = 0*regRpt.numRows(); i < regRpt.numRows(); ++i) {
+        for (auto j = 0*regRpt.numCols(); j < regRpt.numCols(); ++j) {
+            auto window = regRpt(i, j);
+            std::fill(window.begin(), window.end(), 0.0);
+        }
+    }
 
     for (auto regionSet = 0*this->regionSets_.size();
          regionSet < this->regionSets_.size(); ++regionSet)
@@ -186,6 +196,14 @@ captureDynamicRegionData(const SummaryState& sumState,
         this->captureInplace(regionSet, Table::InitialInPlace, initialInplace, usys);
         this->captureInterRegionFlows(regionSet, sumState);
     }
+}
+
+const std::vector<double>&
+Opm::RestartIO::Helpers::AggregateRegionData::getRegRpt() const
+{
+    static const auto empty = std::vector<double>{};
+
+    return this->regRpt_.has_value() ? this->regRpt_->data() : empty;
 }
 
 std::vector<std::string>
@@ -321,8 +339,8 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
             const auto& [r1, r2] = regions;
 
             const auto table = static_cast<std::size_t>(Table::InterRegionTotal);
-            this->regRpt_[this->index(regionSet, table + r2 - 1, r1, column)] =  flow;
-            this->regRpt_[this->index(regionSet, table + r1 - 1, r2, column)] = -flow;
+            this->item(regionSet, table + r2 - 1, r1, column) =  flow;
+            this->item(regionSet, table + r1 - 1, r2, column) = -flow;
 
             if (exists(r1) && exists(r2)) {
                 outflow[r1] += flow;    ++numPairs[r1];
@@ -334,7 +352,7 @@ captureInterRegionFlows(const std::size_t regionSet, const SummaryState& sumStat
         // other regions of the set are.
         for (const auto r : ids) {
             if ((r <= numRegions) && (numPairs[r] + 1 == ids.size())) {
-                this->regRpt_[this->index(regionSet, Table::NetOutflowTotal, r, column)] = outflow[r];
+                this->item(regionSet, Table::NetOutflowTotal, r, column) = outflow[r];
             }
         }
     }
@@ -352,6 +370,6 @@ assign(const std::size_t regionSet,
         return;
     }
 
-    this->regRpt_[this->index(regionSet, table, region, column)]  = value;
-    this->regRpt_[this->index(regionSet, table,      0, column)] += value;
+    this->item(regionSet, table, region, column)  = value;
+    this->item(regionSet, table,      0, column) += value;
 }

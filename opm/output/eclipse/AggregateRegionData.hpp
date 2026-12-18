@@ -22,7 +22,10 @@
 
 #include <opm/io/eclipse/PaddedOutputString.hpp>
 
+#include <opm/output/eclipse/WindowedArray.hpp>
+
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -117,20 +120,18 @@ public:
 
     const Columns& columns() const { return this->columns_; }
 
-    /// Linear index into REGRPT.
+    /// REGRPT record of a region, or of the field (region zero).  Throws
+    /// std::bad_optional_access if REGRPT exceeds the size limit.
     ///
     /// \param[in] regionSet Zero-based region set index.
     /// \param[in] table Zero-based table index.
     /// \param[in] region Region ID.  Zero for the field.
-    /// \param[in] column Zero-based item index.
-    std::size_t index(const std::size_t regionSet,
-                      const std::size_t table,
-                      const std::size_t region,
-                      const std::size_t column) const
+    WindowedMatrix<double>::ReadWindow
+    record(const std::size_t regionSet,
+           const std::size_t table,
+           const std::size_t region) const
     {
-        return column + this->numColumns_*
-            (region + (this->numRegions_ + 1)*
-             (table + this->numTables()*regionSet));
+        return this->regRpt_.value()(this->row(regionSet, table), region);
     }
 
     const std::vector<int>& getRegDims() const { return this->regDims_; }
@@ -138,18 +139,20 @@ public:
     const std::vector<EclIO::PaddedOutputString<8>>& getFipFamNa() const
     { return this->fipFamNa_; }
 
-    const std::vector<double>& getRegRpt() const { return this->regRpt_; }
+    /// REGRPT values.  Empty if REGRPT exceeds the size limit.
+    const std::vector<double>& getRegRpt() const;
 
     /// Number of REGRPT values the run needs, whether allocated or not.
     std::size_t requiredRegRptSize() const { return this->requiredRegRptSize_; }
 
     /// Whether REGRPT exceeds the size limit and is left empty.
-    bool regRptTooLarge() const { return this->regRpt_.size() != this->requiredRegRptSize_; }
+    bool regRptTooLarge() const { return ! this->regRpt_.has_value(); }
 
 private:
     Columns columns_{};
     std::size_t numColumns_{};
     std::size_t numRegions_{};
+    std::size_t numRegionSets_{};
     std::vector<std::string> regionSets_{};
 
     /// Region IDs that occur in each region set, sorted.
@@ -157,10 +160,26 @@ private:
 
     std::vector<int> regDims_{};
     std::vector<EclIO::PaddedOutputString<8>> fipFamNa_{};
-    std::vector<double> regRpt_{};
     std::size_t requiredRegRptSize_{};
 
+    /// One window per record.  Rows are the tables of all region sets,
+    /// columns the field and the regions.
+    std::optional<WindowedMatrix<double>> regRpt_{};
+
     std::size_t numTables() const { return this->numRegions_ + 18; }
+
+    std::size_t row(const std::size_t regionSet, const std::size_t table) const
+    {
+        return table + this->numTables()*regionSet;
+    }
+
+    double& item(const std::size_t regionSet,
+                 const std::size_t table,
+                 const std::size_t region,
+                 const int         column)
+    {
+        return (*this->regRpt_)(this->row(regionSet, table), region)[column];
+    }
 
     void captureWellFlows(const std::size_t regionSet, const SummaryState& sumState);
 

@@ -37,6 +37,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -211,21 +212,25 @@ BOOST_AUTO_TEST_CASE(Well_Flows)
     data.captureDynamicRegionData(st, {}, {}, Opm::UnitSystem::newMETRIC());
 
     const auto& x = data.getRegRpt();
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionTotal, 0, 4)], 15.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionTotal, 1, 4)], 10.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionTotal, 3, 4)],  5.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::InjectionTotal , 2, 1)],  7.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionRate , 2, 2)],  3.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::InjectionRate  , 1, 2)],  4.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(1, Table::ProductionTotal, 1, 4)], 10.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::ProductionTotal, 0)[4], 15.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::ProductionTotal, 1)[4], 10.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::ProductionTotal, 3)[4],  5.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::InjectionTotal , 2)[1],  7.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::ProductionRate , 2)[2],  3.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::InjectionRate  , 1)[2],  4.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(1, Table::ProductionTotal, 1)[4], 10.0, 1.0e-10);
 
     // Oil injection.
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::InjectionTotal , 2, 4)],  8.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::InjectionRate  , 3, 4)],  1.5, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::InjectionTotal , 2)[4],  8.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::InjectionRate  , 3)[4],  1.5, 1.0e-10);
 
     // Dissolved gas.
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionTotal, 1, 3)],  6.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::ProductionRate , 2, 3)],  2.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::ProductionTotal, 1)[3],  6.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::ProductionRate , 2)[3],  2.0, 1.0e-10);
+
+    // FIPCOL region 1 oil production total, by position in the array:
+    // 4 + 9*(1 + 4*(8 + 21*1)), with 9 items, 4 records and 21 tables.
+    BOOST_CHECK_CLOSE(x[1057], 10.0, 1.0e-10);
 
     // Ten region values, and nine field values.
     BOOST_CHECK_EQUAL(std::ranges::count_if(x, [](const double v) { return v != 0.0; }), 19);
@@ -255,15 +260,14 @@ BOOST_AUTO_TEST_CASE(In_Place)
     const auto stb  = 0.158987294928;     // [m^3]
     const auto mscf = 28.316846592;       // [m^3]
 
-    const auto& x = data.getRegRpt();
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::InitialInPlace, 0, 5)], 300.0 / stb, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::InitialInPlace, 2, 5)], 200.0 / stb, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::CurrentInPlace, 1, 1)],  11.0 / stb, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::CurrentInPlace, 1, 2)],  12.0 / mscf, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::CurrentInPlace, 1, 3)],  13.0 / mscf, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::CurrentInPlace, 1, 4)],  14.0 / stb, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::CurrentInPlace, 1, 5)],  90.0 / stb, 1.0e-6);
-    BOOST_CHECK_CLOSE(x[data.index(1, Table::CurrentInPlace, 2, 5)],  30.0 / stb, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::InitialInPlace, 0)[5], 300.0 / stb, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::InitialInPlace, 2)[5], 200.0 / stb, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::CurrentInPlace, 1)[1],  11.0 / stb, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::CurrentInPlace, 1)[2],  12.0 / mscf, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::CurrentInPlace, 1)[3],  13.0 / mscf, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::CurrentInPlace, 1)[4],  14.0 / stb, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(0, Table::CurrentInPlace, 1)[5],  90.0 / stb, 1.0e-6);
+    BOOST_CHECK_CLOSE(data.record(1, Table::CurrentInPlace, 2)[5],  30.0 / stb, 1.0e-6);
 }
 
 BOOST_AUTO_TEST_CASE(Inter_Region_Flows)
@@ -277,18 +281,17 @@ BOOST_AUTO_TEST_CASE(Inter_Region_Flows)
 
     data.captureDynamicRegionData(st, {}, {}, Opm::UnitSystem::newMETRIC());
 
-    const auto& x = data.getRegRpt();
     const auto first = static_cast<std::size_t>(Table::InterRegionTotal);
 
-    BOOST_CHECK_CLOSE(x[data.index(0, first + 1, 1, 2)],  5.0, 1.0e-10); // 1 -> 2
-    BOOST_CHECK_CLOSE(x[data.index(0, first + 0, 2, 2)], -5.0, 1.0e-10); // 2 -> 1
-    BOOST_CHECK_CLOSE(x[data.index(0, first + 1, 3, 2)], -2.0, 1.0e-10); // 3 -> 2
-    BOOST_CHECK_CLOSE(x[data.index(0, first + 2, 2, 2)],  2.0, 1.0e-10); // 2 -> 3
+    BOOST_CHECK_CLOSE(data.record(0, first + 1, 1)[2],  5.0, 1.0e-10); // 1 -> 2
+    BOOST_CHECK_CLOSE(data.record(0, first + 0, 2)[2], -5.0, 1.0e-10); // 2 -> 1
+    BOOST_CHECK_CLOSE(data.record(0, first + 1, 3)[2], -2.0, 1.0e-10); // 3 -> 2
+    BOOST_CHECK_CLOSE(data.record(0, first + 2, 2)[2],  2.0, 1.0e-10); // 2 -> 3
 
     // Known for region 2 only.
-    BOOST_CHECK_EQUAL(x[data.index(0, Table::NetOutflowTotal, 1, 2)],  0.0);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 2, 2)], -3.0, 1.0e-10);
-    BOOST_CHECK_EQUAL(x[data.index(0, Table::NetOutflowTotal, 3, 2)],  0.0);
+    BOOST_CHECK_EQUAL(data.record(0, Table::NetOutflowTotal, 1)[2],  0.0);
+    BOOST_CHECK_CLOSE(data.record(0, Table::NetOutflowTotal, 2)[2], -3.0, 1.0e-10);
+    BOOST_CHECK_EQUAL(data.record(0, Table::NetOutflowTotal, 3)[2],  0.0);
 }
 
 BOOST_AUTO_TEST_CASE(Net_Outflow_Own_Regions)
@@ -304,14 +307,25 @@ BOOST_AUTO_TEST_CASE(Net_Outflow_Own_Regions)
 
     data.captureDynamicRegionData(st, {}, {}, Opm::UnitSystem::newMETRIC());
 
-    const auto& x = data.getRegRpt();
+    BOOST_CHECK_CLOSE(data.record(0, Table::NetOutflowTotal, 1)[2],  6.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::NetOutflowTotal, 2)[2], -5.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(0, Table::NetOutflowTotal, 3)[2], -1.0, 1.0e-10);
 
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 1, 2)],  6.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 2, 2)], -5.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(0, Table::NetOutflowTotal, 3, 2)], -1.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(1, Table::NetOutflowTotal, 1)[2], -4.0, 1.0e-10);
+    BOOST_CHECK_CLOSE(data.record(1, Table::NetOutflowTotal, 2)[2],  4.0, 1.0e-10);
+}
 
-    BOOST_CHECK_CLOSE(x[data.index(1, Table::NetOutflowTotal, 1, 2)], -4.0, 1.0e-10);
-    BOOST_CHECK_CLOSE(x[data.index(1, Table::NetOutflowTotal, 2, 2)],  4.0, 1.0e-10);
+BOOST_AUTO_TEST_CASE(Repeated_Capture)
+{
+    auto data = AggregateRegionData { makeState("OIL\nWATER") };
+
+    auto st = makeSummaryState();
+    st.update_region_var("FIPNUM", "ROPT", 1, 10.0);
+    data.captureDynamicRegionData(st, {}, {}, Opm::UnitSystem::newMETRIC());
+
+    // No values remain from the first capture.
+    data.captureDynamicRegionData(makeSummaryState(), {}, {}, Opm::UnitSystem::newMETRIC());
+    BOOST_CHECK(std::ranges::all_of(data.getRegRpt(), [](const double v) { return v == 0.0; }));
 }
 
 BOOST_AUTO_TEST_CASE(Size_Limit)
@@ -323,6 +337,7 @@ BOOST_AUTO_TEST_CASE(Size_Limit)
     BOOST_CHECK(data.regRptTooLarge());
     BOOST_CHECK(data.getRegRpt().empty());
     BOOST_CHECK_EQUAL(data.requiredRegRptSize(), size);
+    BOOST_CHECK_THROW(data.record(0, Table::ProductionTotal, 1), std::bad_optional_access);
 
     auto st = makeSummaryState();
     st.update_region_var("FIPNUM", "ROPT", 1, 10.0);
