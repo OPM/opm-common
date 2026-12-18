@@ -52,6 +52,10 @@ namespace Opm { namespace out {
         // A well is assigned to the region_id of its first connection.
         std::vector<std::string> wells(const std::string& region_name, int region_id) const;
 
+        /// Sorted IDs of those regions in a region set which have at least
+        /// one well connection.
+        std::vector<int> regionIDs(const std::string& region_name) const;
+
     private:
         using RegID = std::pair<std::string, int>;            // { Region set, region ID }
         using WellConn = std::pair<std::string, std::size_t>; // { Well name, cell ID }

@@ -71,6 +71,7 @@
 #include <opm/output/data/RegionVariableView.hpp>
 #include <opm/output/data/Wells.hpp>
 
+#include <opm/output/eclipse/AggregateRegionData.hpp>
 #include <opm/output/eclipse/Inplace.hpp>
 #include <opm/output/eclipse/RegionCache.hpp>
 #include <opm/output/eclipse/RegionVariableCollection.hpp>
@@ -95,8 +96,10 @@
 #include <optional>
 #include <queue>
 #include <regex>
+#include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -437,6 +440,67 @@ namespace {
         // omitted here since those are not needed at the field level for
         // simulation restart.
         makeTracerEntities('F', Cat::Field, required_tracer_vectors, "FIELD");
+
+        return entities;
+    }
+
+    // Region level vectors needed to form the restart file's REGRPT array.
+    //
+    // Only for those regions which have well connections.  The values of
+    // all other regions are always zero.  Furthermore, excludes those
+    // vectors which are requested in the SUMMARY section, irrespective of
+    // how the region set is named there (e.g., ROPT and ROPT_NUM), because
+    // a second evaluation would count the cumulative quantities twice.
+    std::vector<Opm::EclIO::SummaryNode>
+    requiredRegionVectors(const std::set<std::string>&   regionSets,
+                          const bool                     dissolvedGas,
+                          const ::Opm::SummaryConfig&    sumcfg,
+                          const ::Opm::out::RegionCache& regionCache)
+    {
+        using Cat  = Opm::EclIO::SummaryNode::Category;
+        using Type = Opm::EclIO::SummaryNode::Type;
+
+        auto vectors = std::vector<ParamCTorArgs> {
+            { "ROPR", Type::Rate }, { "ROPT", Type::Total },
+            { "RGPR", Type::Rate }, { "RGPT", Type::Total },
+            { "RWPR", Type::Rate }, { "RWPT", Type::Total },
+            { "RGIR", Type::Rate }, { "RGIT", Type::Total },
+            { "RWIR", Type::Rate }, { "RWIT", Type::Total },
+            { "ROIR", Type::Rate }, { "ROIT", Type::Total },
+        };
+
+        if (dissolvedGas) {
+            vectors.push_back({ "RGPRS", Type::Rate });
+            vectors.push_back({ "RGPTS", Type::Total });
+        }
+
+        auto requested = std::set<std::tuple<std::string, std::string, int>>{};
+        for (const auto& node : sumcfg) {
+            if (node.category() == Cat::Region) {
+                requested.emplace(Opm::EclIO::SummaryNode::normalise_region_keyword(node.keyword()),
+                                  node.fip_region(), node.number());
+            }
+        }
+
+        auto entities = std::vector<Opm::EclIO::SummaryNode> {};
+
+        for (const auto& regionSet : regionSets) {
+            for (const auto& region : regionCache.regionIDs(regionSet)) {
+                for (const auto& vector : vectors) {
+                    if (requested.find({ vector.kw, regionSet, region }) != requested.end()) {
+                        continue;
+                    }
+
+                    // Plain keyword: the evaluator takes the region set from
+                    // fip_region, and a set name such as FIP-A would not form
+                    // a valid region keyword.
+                    entities.push_back({
+                        vector.kw, Cat::Region, vector.type,
+                        "", region, regionSet, {}
+                    });
+                }
+            }
+        }
 
         return entities;
     }
@@ -3978,12 +4042,14 @@ static const auto funs = std::unordered_map<std::string, ofun> {
     { "RWIR"  , region_rate< rt::wat, injector > },
     { "ROPR"  , region_rate< rt::oil, producer > },
     { "RGPR"  , region_rate< rt::gas, producer > },
+    { "RGPRS" , region_rate< rt::dissolved_gas, producer > },
     { "RWPR"  , region_rate< rt::wat, producer > },
     { "ROIT"  , mul( region_rate< rt::oil, injector >, duration ) },
     { "RGIT"  , mul( region_rate< rt::gas, injector >, duration ) },
     { "RWIT"  , mul( region_rate< rt::wat, injector >, duration ) },
     { "ROPT"  , mul( region_rate< rt::oil, producer >, duration ) },
     { "RGPT"  , mul( region_rate< rt::gas, producer >, duration ) },
+    { "RGPTS" , mul( region_rate< rt::dissolved_gas, producer >, duration ) },
     { "RWPT"  , mul( region_rate< rt::wat, producer >, duration ) },
     { "RHPV"  , rhpv },
     { "ROE"   , region_efficiency<Opm::Inplace::Phase::OIL> },
@@ -4581,7 +4647,7 @@ find_wells(const Opm::Schedule&           schedule,
 bool need_wells(const Opm::EclIO::SummaryNode& node)
 {
     static const std::regex region_keyword_regex {
-        "R[OGW][IP][RT](_[A-Z0-9_]{1,3})?"
+        "(R[OGW][IP][RT]|RGP[RT]S)(_{0,2}[A-Z0-9_]{1,3})?"
     };
     static const std::regex group_guiderate_regex { "G[OGWV][IP]GR" };
 
@@ -5199,8 +5265,11 @@ namespace Evaluator {
                 return;
             }
 
+            // No flow between regions that share no connection.  Stored
+            // anyway: the restart file's net outflow needs every pair.
             auto flow = flows->second.getInterRegFlows(this->r1_, this->r2_);
             if (! flow.has_value()) {
+                updateValue(this->node_, 0.0, st);
                 return;
             }
 
@@ -6537,6 +6606,8 @@ private:
                                             const AquiferConfig& aqConfig,
                                             const TracerConfig&  trConfig,
                                             const Schedule&      sched,
+                                            const std::set<std::string>& regionSets,
+                                            const bool           dissolvedGas,
                                             Evaluator::Factory&  evaluatorFactory);
 
     void configureUDQ(const EclipseState& es,
@@ -6594,14 +6665,27 @@ SummaryImplementation(SummaryConfig&      sumcfg,
     this->configureSummaryInput(sumcfg,
                                 isGeomechWithFracturingRun,
                                 evaluatorFactory);
-    this->configureRequiredRestartParameters(sumcfg, es.aquifer(), es.tracer(),
-                                             sched, evaluatorFactory);
 
+    // All region sets, not only those mentioned in the SUMMARY section, since
+    // the restart file holds region level values of every region set.
+    auto regionSets = sumcfg.fip_regions();
+    regionSets.insert("FIPNUM");
+    for (const auto& regionSet : es.globalFieldProps().fip_regions()) {
+        regionSets.insert(regionSet);
+    }
+
+    this->regCache_.buildCache(regionSets, es.globalFieldProps(), grid, sched);
+
+    // Before the restart vectors: configureUDQ() adds the UDQ and ACTIONX
+    // vectors to sumcfg, which the restart vectors skip.  A region total
+    // evaluated twice, e.g. as ROPT and ROPT_NUM, would be counted twice.
     this->configureUDQ(es, sched, evaluatorFactory, sumcfg);
 
-    this->regCache_.buildCache(sumcfg.fip_regions(),
-                               es.globalFieldProps(),
-                               grid, sched);
+    this->configureRequiredRestartParameters(sumcfg, es.aquifer(), es.tracer(),
+                                             sched, regionSets,
+                                             RestartIO::Helpers::AggregateRegionData::
+                                             phaseColumns(es).dissolvedGas >= 0,
+                                             evaluatorFactory);
 
     if (const auto esmryFileName = EclIO::OutputStream::outputFilePath(this->rset_, "ESMRY");
         std::filesystem::exists(esmryFileName))
@@ -7093,6 +7177,17 @@ configureUDQ(const EclipseState& es,
         return std::ranges::find(this->valueKeys_, key) != this->valueKeys_.end();
     };
 
+    // Region vectors that name the same quantity, such as ROPT and ROPT_NUM,
+    // update the same value in the summary state.  Evaluate it once.
+    using RegionVector = std::tuple<std::string, std::string, int>;
+    auto regionVectors = std::set<RegionVector>{};
+    for (const auto& node : summary_config) {
+        if (node.category() == SummaryConfigNode::Category::Region) {
+            regionVectors.emplace(EclIO::SummaryNode::normalise_region_keyword(node.keyword()),
+                                  node.fip_region(), node.number());
+        }
+    }
+
     for (const auto& node : requisite_udq_and_action_summary_nodes(es, sched, summary_config)) {
         // Time related vectors are special cased in the valueKeys_ vector
         // and must be checked explicitly.
@@ -7105,19 +7200,14 @@ configureUDQ(const EclipseState& es,
         }
 
         if (has_evaluator(node.unique_key())) {
-            // Handler already registered in the summary evaluator in some
-            // other way--e.g., the required restart vectors.
-
+            // Handler already registered in the summary evaluator.
             continue;
         }
 
-        // A restart-only vector that a UDQ or an action needs is evaluated
-        // at every step.
-        if (auto pos = this->restart_only_parameters_.find(node.unique_key());
-            pos != this->restart_only_parameters_.end())
+        if ((node.category == EclIO::SummaryNode::Category::Region) &&
+            ! regionVectors.emplace(EclIO::SummaryNode::normalise_region_keyword(node.keyword),
+                                    node.fip_region.value_or("FIPNUM"), node.number).second)
         {
-            this->extra_parameters.emplace(pos->first, std::move(pos->second));
-            this->restart_only_parameters_.erase(pos);
             continue;
         }
 
@@ -7145,6 +7235,8 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
                                    const AquiferConfig& aqConfig,
                                    const TracerConfig&  trConfig,
                                    const Schedule&      sched,
+                                   const std::set<std::string>& regionSets,
+                                   const bool           dissolvedGas,
                                    Evaluator::Factory&  evaluatorFactory)
 {
     auto makeEvaluator = [&sumcfg, &evaluatorFactory, this]
@@ -7175,6 +7267,20 @@ configureRequiredRestartParameters(const SummaryConfig& sumcfg,
 
     for (const auto& node : requiredSegmentVectors(sched)) {
         makeEvaluator(node);
+    }
+
+    // Keyed by region set too, since the nodes use the plain keyword.
+    for (const auto& node : requiredRegionVectors(regionSets, dissolvedGas, sumcfg, this->regCache_)) {
+        auto descriptor = evaluatorFactory.create(node);
+        if (descriptor.evaluator == nullptr) {
+            throw std::logic_error {
+                fmt::format("Evaluation function for:{} not found", node.keyword)
+            };
+        }
+
+        this->extra_parameters
+            .emplace(fmt::format("{}:{}", node.fip_region.value(), node.unique_key()),
+                     std::move(descriptor.evaluator));
     }
 
     if (aqConfig.hasAnalyticalAquifer()) {
