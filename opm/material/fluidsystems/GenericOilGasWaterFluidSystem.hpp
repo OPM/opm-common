@@ -188,9 +188,6 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
     class GenericOilGasWaterFluidSystem
         : public BaseFluidSystem<Scalar, GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater> > {
     public:
-        // A derived system may supply its own per-component coefficients.
-        using BatchFugacitySystem = GenericOilGasWaterFluidSystem;
-
         // TODO: I do not think these should be constant in fluidsystem, will try to make it non-constant later
         static constexpr bool waterEnabled = enableWater;
         static constexpr int numPhases = enableWater ? 3 : 2;
@@ -636,6 +633,11 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 CubicEOS::computeFugacityCoefficient(fluidState, paramCache, phaseIdx, compIdx);
             return decay<LhsEval>(translate_(fugCoeff, paramCache, phaseIdx, compIdx));
         }
+
+        // PTFlash uses fugacityCoefficients() only for the named system.
+        // A derived system can redeclare this alias with its own type if
+        // the batch method agrees with its fugacityCoefficient().
+        using BatchFugacitySystem = GenericOilGasWaterFluidSystem;
 
         /*!
          * \brief The fugacity coefficients of all components in the oil or

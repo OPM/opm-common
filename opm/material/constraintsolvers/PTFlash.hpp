@@ -52,16 +52,37 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
-#include <type_traits>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
+
+namespace Opm::PTFlashConcepts {
+
+// Inheriting a batch method must not bypass a derived type's per-component
+// customization. Only the type named by the alias opts in.
+template <class System, class State, class Cache>
+concept SupportsBatchFugacity =
+    std::same_as<System, typename System::BatchFugacitySystem>
+    && requires (State& state, const Cache& cache, const unsigned phaseIdx,
+                 std::array<typename State::ValueType, System::numComponents>& coefficients) {
+        System::fugacityCoefficients(state, cache, phaseIdx, coefficients);
+    };
+
+template <class State, class Composition>
+concept SupportsBatchComposition =
+    std::same_as<State, typename State::BatchCompositionState>
+    && requires (State& state, const unsigned phaseIdx, const Composition& composition) {
+        state.setMoleFractions(phaseIdx, composition);
+    };
+
+} // namespace Opm::PTFlashConcepts
 
 namespace Opm {
 
@@ -1150,25 +1171,14 @@ protected:
     /*!
      * \brief Sets the fugacity coefficients of a phase in \p fluid_state from
      *        a parameter cache updated for that phase.
-     *
-     * Only use the batch operation if the fluid system opts in by naming
-     * itself as BatchFugacitySystem. A derived system may have changed
-     * fugacityCoefficient() alone.
      */
     template <class FlashFluidState, class ParamCache>
     static void updateFugacityCoefficients_(FlashFluidState& fluid_state,
                                             const ParamCache& param_cache,
                                             const unsigned phase_idx)
     {
-        using Eval = typename FlashFluidState::ValueType;
-        using Coefficients = std::array<Eval, numComponents>;
-        if constexpr (requires(Coefficients& coefficients) {
-                          requires std::is_same_v<FluidSystem,
-                                                  typename FluidSystem::BatchFugacitySystem>;
-                          FluidSystem::fugacityCoefficients(
-                              fluid_state, param_cache, phase_idx, coefficients);
-                      }) {
-            Coefficients coefficients;
+        if constexpr (PTFlashConcepts::SupportsBatchFugacity<FluidSystem, FlashFluidState, ParamCache>) {
+            std::array<typename FlashFluidState::ValueType, numComponents> coefficients;
             FluidSystem::fugacityCoefficients(fluid_state, param_cache, phase_idx, coefficients);
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
                 fluid_state.setFugacityCoefficient(phase_idx, comp_idx, coefficients[comp_idx]);
@@ -1486,20 +1496,14 @@ protected:
     } //end updateDerivativesSinglePhase
 
     /*!
-     * \brief Sets the mole fractions of a phase in \p fluid_state, all at once
-     *        when the state names itself as BatchCompositionState. A derived
-     *        state may do extra work in setMoleFraction().
+     * \brief Set all mole fractions of a phase together when the state opts in.
      */
     template <class FluidState, class Composition>
     static void setPhaseMoleFractions_(FluidState& fluid_state,
                                        const unsigned phase_idx,
                                        const Composition& composition)
     {
-        if constexpr (requires {
-                          requires std::is_same_v<FluidState,
-                                                  typename FluidState::BatchCompositionState>;
-                          fluid_state.setMoleFractions(phase_idx, composition);
-                      }) {
+        if constexpr (PTFlashConcepts::SupportsBatchComposition<FluidState, Composition>) {
             fluid_state.setMoleFractions(phase_idx, composition);
         } else {
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {

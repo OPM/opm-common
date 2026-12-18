@@ -49,9 +49,6 @@ class FluidStateExplicitCompositionModule
     enum { numComponents = FluidSystem::numComponents };
 
 public:
-    // A derived state may maintain extra data in setMoleFraction().
-    using BatchCompositionState = Implementation;
-
     FluidStateExplicitCompositionModule()
     {
         for (int phaseIdx = 0; phaseIdx < numPhases; ++phaseIdx)
@@ -135,6 +132,11 @@ public:
             averageMolarMass_[phaseIdx] += moleFraction_[phaseIdx][compJIdx]*FluidSystem::molarMass(compJIdx);
         }
     }
+
+    // PTFlash uses setMoleFractions() only for the named state.
+    // A derived state can redeclare this alias with its own type if
+    // the batch method preserves any extra work in setMoleFraction().
+    using BatchCompositionState = Implementation;
 
     /*!
      * \brief Set the mole fractions of all components in a phase []
