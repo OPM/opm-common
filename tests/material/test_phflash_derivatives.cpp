@@ -44,6 +44,7 @@
 #include <array>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 using Scalar = double;
@@ -196,6 +197,39 @@ BOOST_AUTO_TEST_CASE(SinglePhaseDerivatives)
                                                       << " is not single-phase, L = " << L);
         checkDerivatives(p, h, z0);
     }
+}
+
+// stableRootPhase gives the cubic root of lower Gibbs energy of a single phase at (T, p, z): the vapour root (gas) of the
+// heavy-rich feed above its dew point, the liquid root (oil) below its bubble point. It is the root on which phaseEnthalpy takes
+// the residual enthalpy of the phase of a single-phase state, whatever the label of that phase. Where the cubic has a single
+// root the two roots coincide and the answer is oil: the vapour point has three roots.
+BOOST_AUTO_TEST_CASE(StableRootPhaseOfASinglePhaseState)
+{
+    const auto cfg = makeConfig(EnthalpyModel::eos_departure);
+    for (const auto& [p, z0, T, expected] : {std::tuple{1e5, 0.1, 480.0, gas}, std::tuple{50e5, 0.1, 280.0, oil}}) {
+        BOOST_CHECK_EQUAL(PhFlashAD::stableRootPhase(T, p, {z0, 1.0 - z0}, 0), static_cast<unsigned>(expected));
+
+        // the phase enthalpy of the single phase of the flashed state is the departure enthalpy on that root
+        const double h = enthalpyAt(p, T, {z0, 1.0 - z0}, EnthalpyModel::eos_departure);
+        const auto out = solveWithDerivatives(p, h, z0, false, -1.0, EnthalpyModel::eos_departure);
+        BOOST_REQUIRE(out.ok);
+        const double L = Opm::getValue(out.state.L());
+        BOOST_REQUIRE_MESSAGE(!(L > 0.0 && L < 1.0), "the test point z0 = " << z0 << ", T = " << T << " is not single-phase");
+        const unsigned present = L > 0.5 ? oil : gas;
+        BOOST_CHECK_CLOSE(Opm::getValue(PhFlashAD::phaseEnthalpy(out.state, present, cfg)),
+                          Opm::getValue(Enthalpy::departurePhaseEnthalpy(out.state, present, static_cast<unsigned>(expected),
+                                                                         cfg.cpTable)), 1e-8);
+    }
+}
+
+// A pure component is what the simulator needs stableRootPhase for. In the mixture above the roots coincide at 280 K and
+// 50 bar, so the answer is oil there anyway. Pure nC10 at 480 K has distinct roots at both pressures, so only the pressure
+// changes the answer: the vapour root (gas) at 1 bar, the liquid root (oil) at 5 bar.
+BOOST_AUTO_TEST_CASE(StableRootPhaseOfAPureComponent)
+{
+    const std::array<double, 2> decane{0.0, 1.0};
+    BOOST_CHECK_EQUAL(PhFlashAD::stableRootPhase(480.0, 1e5, decane, 0), static_cast<unsigned>(gas));
+    BOOST_CHECK_EQUAL(PhFlashAD::stableRootPhase(480.0, 5e5, decane, 0), static_cast<unsigned>(oil));
 }
 
 BOOST_AUTO_TEST_CASE(StartValuesDoNotChangeTheResult)
