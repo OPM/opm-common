@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <optional>
 
 namespace Opm::SaturationPressureDetail {
 
@@ -54,93 +55,109 @@ namespace Opm::SaturationPressureDetail {
  * pressure and kept inside the bracket.
  */
 template <class Scalar>
-class PressureSearch : private Numerics<Scalar>
+class PressureSearch
 {
-    using Numerics<Scalar>::limitLogStep;
-    using Numerics<Scalar>::nonlinearTolerance;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
 
 public:
-    explicit PressureSearch(const bool fromAbove)
-        : fromAbove_(fromAbove)
+    explicit PressureSearch(const ScanDirection direction)
+        : fromAbove_(direction == ScanDirection::FromAbove)
     {}
 
-    void markInside(const Scalar p, const Scalar f)
+    // A converged, nontrivial trial updates the bracket and the secant history.
+    Scalar advance(const Scalar p, const Scalar f)
     {
-        // Illinois: replacing the same end twice in a row halves the
-        // value kept at the other end, so regula falsi cannot stall
-        // against it.
-        if (haveIn_ && lastSide_ > 0 && haveFOut_) {
-            fOut_ *= 0.5;
+        if (f > 0.0) {
+            markInside_(p, f);
         }
-        pIn_ = p;
-        fIn_ = f;
-        haveIn_ = true;
-        lastSide_ = 1;
-    }
-
-    void markOutside(const Scalar p, const Scalar f)
-    {
-        if (haveOut_ && haveFOut_ && lastSide_ < 0 && haveIn_) {
-            fIn_ *= 0.5;
+        else {
+            markOutside_(p, f);
         }
-        pOut_ = p;
-        fOut_ = f;
-        haveOut_ = true;
-        haveFOut_ = true;
-        lastSide_ = -1;
+
+        const Scalar lnp = std::log(p);
+        Scalar lnpNext{};
+        if (!regulaFalsi_(lnpNext) && !secant_(lnp, f, lnpNext)) {
+            lnpNext = lnp + (fromAbove_ ? f : -f);
+        }
+        previous_ = SecantPoint{lnp, f};
+        return limited_(p, lnp, lnpNext);
     }
 
-    // A trivial or rejected trial moves the outside end without a residual.
-    void markOutside(const Scalar p)
+    // A trivial or rejected root moves the outside end without a residual.
+    // Keep the last valued trial for the secant step.
+    Scalar reject(const Scalar p)
     {
-        pOut_ = p;
-        haveOut_ = true;
-        haveFOut_ = false;
-        lastSide_ = 0;
-    }
-
-    // After a trial that marked p outside without a residual: bisect the
-    // bracket if there is one, otherwise continue the scan.
-    Scalar bisectOrScan(const Scalar p) const
-    {
-        return haveIn_ ? std::sqrt(pOut_ * pIn_)
+        outside_ = OutsidePoint{p, std::nullopt};
+        lastSide_ = Side::None;
+        return inside_ ? std::sqrt(p * inside_->pressure)
                        : p * (fromAbove_ ? scanStep_ : Scalar{1} / scanStep_);
     }
 
-    // The fixed-point step p S towards the root that K ~ 1/p implies.
+    // An unconverged trial steers the pressure without changing the bracket or history.
     Scalar fixedPointStep(const Scalar p, const Scalar f) const
     {
         const Scalar lnp = std::log(p);
         return limited_(p, lnp, lnp + (fromAbove_ ? f : -f));
     }
 
-    // The next pressure after a classified trial (p, f).
-    Scalar next(const Scalar p, const Scalar f)
-    {
-        const Scalar lnp = std::log(p);
-        Scalar lnpNext{};
-        if (!regulaFalsi_(lnpNext) && !secant_(lnp, f, lnpNext)) {
-            lnpNext = lnp + (fromAbove_ ? f : -f);
-        }
-        lnpPrev_ = lnp;
-        fPrev_ = f;
-        havePrev_ = true;
-        return limited_(p, lnp, lnpNext);
-    }
-
 private:
+    struct InsidePoint
+    {
+        Scalar pressure;
+        Scalar residual;
+    };
+
+    struct OutsidePoint
+    {
+        Scalar pressure;
+        std::optional<Scalar> residual;
+    };
+
+    struct SecantPoint
+    {
+        Scalar lnp;
+        Scalar residual;
+    };
+
+    enum class Side { None, Inside, Outside };
+
     // This scan step can skip a narrow envelope; the dew-point search tries
     // continuation from another boundary if the scan fails.
     static constexpr Scalar scanStep_ = 0.9;
 
+    // Illinois: replacing the same end twice in a row halves the residual
+    // kept at the other end, so regula falsi cannot stall against it.
+    void markInside_(const Scalar p, const Scalar f)
+    {
+        if (lastSide_ == Side::Inside && outside_ && outside_->residual) {
+            *outside_->residual *= 0.5;
+        }
+        inside_ = InsidePoint{p, f};
+        lastSide_ = Side::Inside;
+    }
+
+    void markOutside_(const Scalar p, const Scalar f)
+    {
+        if (lastSide_ == Side::Outside && inside_) {
+            inside_->residual *= 0.5;
+        }
+        outside_ = OutsidePoint{p, f};
+        lastSide_ = Side::Outside;
+    }
+
     bool regulaFalsi_(Scalar& lnpNext) const
     {
-        if (!haveIn_ || !haveOut_ || !haveFOut_ || fIn_ == fOut_) {
+        if (!inside_ || !outside_ || !outside_->residual) {
             return false;
         }
-        const Scalar lnpIn = std::log(pIn_);
-        const Scalar lnpOut = std::log(pOut_);
-        lnpNext = lnpOut - fOut_ * (lnpIn - lnpOut) / (fIn_ - fOut_);
+        const Scalar fIn = inside_->residual;
+        const Scalar fOut = *outside_->residual;
+        if (fIn == fOut) {
+            return false;
+        }
+        const Scalar lnpIn = std::log(inside_->pressure);
+        const Scalar lnpOut = std::log(outside_->pressure);
+        lnpNext = lnpOut - fOut * (lnpIn - lnpOut) / (fIn - fOut);
         return true;
     }
 
@@ -148,12 +165,12 @@ private:
     // from below. Only a slope of that sign gives a secant step.
     bool secant_(const Scalar lnp, const Scalar f, Scalar& lnpNext) const
     {
-        if (!havePrev_ || lnp == lnpPrev_) {
+        if (!previous_ || lnp == previous_->lnp) {
             return false;
         }
-        const Scalar slope = (f - fPrev_) / (lnp - lnpPrev_);
-        const bool slopeOk = fromAbove_ ? (slope < -nonlinearTolerance)
-                                        : (slope > nonlinearTolerance);
+        const Scalar slope = (f - previous_->residual) / (lnp - previous_->lnp);
+        const bool slopeOk = fromAbove_ ? (slope < -Numerics::nonlinearTolerance)
+                                        : (slope > Numerics::nonlinearTolerance);
         if (slopeOk) {
             lnpNext = lnp - f / slope;
         }
@@ -164,39 +181,27 @@ private:
     // outside the bracket back inside it without changing either end.
     Scalar limited_(const Scalar p, const Scalar lnp, const Scalar lnpNext) const
     {
-        Scalar pNext = std::exp(lnp + limitLogStep(lnpNext - lnp));
-        if (haveIn_ && haveOut_) {
-            const Scalar lo = std::min(pIn_, pOut_);
-            const Scalar hi = std::max(pIn_, pOut_);
+        Scalar pNext = std::exp(lnp + Numerics::limitLogStep(lnpNext - lnp));
+        if (inside_ && outside_) {
+            const Scalar lo = std::min(inside_->pressure, outside_->pressure);
+            const Scalar hi = std::max(inside_->pressure, outside_->pressure);
             if (!(pNext > lo && pNext < hi)) {
                 pNext = std::sqrt(lo * hi);
             }
         }
-        else if (haveOut_ && ((fromAbove_ && pNext >= pOut_) ||
-                              (!fromAbove_ && pNext <= pOut_)))
+        else if (outside_ && ((fromAbove_ && pNext >= outside_->pressure) ||
+                               (!fromAbove_ && pNext <= outside_->pressure)))
         {
-            pNext = std::sqrt(p * pOut_);
+            pNext = std::sqrt(p * outside_->pressure);
         }
         return pNext;
     }
 
     bool fromAbove_;
-    // The latest inside trial, where F > 0.
-    bool haveIn_ = false;
-    Scalar pIn_{};
-    Scalar fIn_{};
-    // The latest outside trial. It carries F only after a nontrivial
-    // converged trial.
-    bool haveOut_ = false;
-    bool haveFOut_ = false;
-    Scalar pOut_{};
-    Scalar fOut_{};
-    // The end the latest valued trial replaced: 1 inside, -1 outside.
-    int lastSide_ = 0;
-    // The previous classified trial, for the secant step.
-    bool havePrev_ = false;
-    Scalar lnpPrev_{};
-    Scalar fPrev_{};
+    std::optional<InsidePoint> inside_;
+    std::optional<OutsidePoint> outside_;
+    Side lastSide_ = Side::None;
+    std::optional<SecantPoint> previous_;
 };
 
 } // namespace Opm::SaturationPressureDetail

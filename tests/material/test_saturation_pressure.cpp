@@ -40,6 +40,9 @@
 #include <boost/test/unit_test.hpp>
 
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
+#include <opm/material/constraintsolvers/saturationpressure/Common.hpp>
+#include <opm/material/constraintsolvers/saturationpressure/PressureSearch.hpp>
+#include <opm/material/constraintsolvers/saturationpressure/StationaryTrial.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
 
@@ -53,6 +56,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <random>
 #include <tuple>
 #include <utility>
@@ -66,6 +70,8 @@ constexpr int numComponents = 3;
 using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, numComponents, false>;
 using SatP = Opm::SaturationPressure<Scalar, FluidSystem>;
 using CompVec = SatP::CompVec;
+using PressureSearch = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
+using ScanDirection = Opm::SaturationPressureDetail::ScanDirection;
 
 using FloatFluidSystem = Opm::GenericOilGasWaterFluidSystem<float, numComponents, false>;
 using FloatSatP = Opm::SaturationPressure<float, FloatFluidSystem>;
@@ -73,25 +79,33 @@ using FloatSatP = Opm::SaturationPressure<float, FloatFluidSystem>;
 // The constant reservoir temperature (RTEMP) of the test case, 100 degC.
 constexpr Scalar temperature = 373.15;
 
-// Initialize the component properties from the test deck once for all tests.
+template <class FS>
+void initComponents()
+{
+    using CompParam = typename FS::ComponentParam;
+    FS::init();
+    FS::addComponent(CompParam{"CO2", 44.0, 304.128, 73.773e5, 0.09412, 0.22394});
+    FS::addComponent(CompParam{"C1", 16.04, 190.564, 45.992e5, 0.09863, 0.01142});
+    FS::addComponent(CompParam{"C10", 142.28, 617.7, 21.03e5, 0.60980, 0.4884});
+}
+
 struct Fixture
 {
     Fixture()
     {
-        using CompParam = FluidSystem::ComponentParam;
-        FluidSystem::init();
-        FluidSystem::addComponent(CompParam{"CO2", 44.0, 304.128, 73.773e5, 0.09412, 0.22394});
-        FluidSystem::addComponent(CompParam{"C1", 16.04, 190.564, 45.992e5, 0.09863, 0.01142});
-        FluidSystem::addComponent(CompParam{"C10", 142.28, 617.7, 21.03e5, 0.60980, 0.4884});
+        initComponents<FluidSystem>();
+        initComponents<FloatFluidSystem>();
+    }
+};
 
-        using FloatCompParam = FloatFluidSystem::ComponentParam;
-        FloatFluidSystem::init();
-        FloatFluidSystem::addComponent(
-            FloatCompParam{"CO2", 44.0, 304.128, 73.773e5, 0.09412, 0.22394});
-        FloatFluidSystem::addComponent(
-            FloatCompParam{"C1", 16.04, 190.564, 45.992e5, 0.09863, 0.01142});
-        FloatFluidSystem::addComponent(
-            FloatCompParam{"C10", 142.28, 617.7, 21.03e5, 0.60980, 0.4884});
+// Tests share the fluid system. Restore its EOS even when a requirement fails.
+struct RestoreEos
+{
+    const FluidSystem::EOSType saved = FluidSystem::eosRegion(0).eosType();
+
+    ~RestoreEos()
+    {
+        FluidSystem::setEosType(saved);
     }
 };
 
@@ -161,6 +175,69 @@ EquilibriumResidual equilibriumResidual(const CompVec& known,
 } // anonymous namespace
 
 BOOST_GLOBAL_FIXTURE(Fixture);
+
+BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
+{
+    PressureSearch search(ScanDirection::FromAbove);
+
+    // Equal and opposite residuals give the midpoint in log pressure.
+    search.advance(144.0, -1.0);
+    BOOST_CHECK_CLOSE(search.advance(64.0, 1.0), 96.0, 1.e-10);
+
+    // Updating the inside twice halves the outside residual to -0.5.
+    BOOST_CHECK_CLOSE(search.advance(81.0, 0.5), 108.0, 1.e-10);
+
+    // The same weighting applies when the outside is updated twice.
+    BOOST_CHECK_CLOSE(search.advance(100.0, -0.5), 90.0, 1.e-10);
+    BOOST_CHECK_CLOSE(search.advance(90.0, -0.25), std::sqrt(81.0 * 90.0), 1.e-10);
+}
+
+BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
+{
+    PressureSearch down(ScanDirection::FromAbove);
+    PressureSearch up(ScanDirection::FromBelow);
+    BOOST_CHECK_CLOSE(down.reject(100.0), 90.0, 1.e-10);
+    BOOST_CHECK_CLOSE(up.reject(90.0), 100.0, 1.e-10);
+
+    // Rejection within the bracket bisects it and discards the previous
+    // outside residual. A flat secant then leaves only the fixed-point step.
+    down.advance(90.0, -1.0);
+    down.advance(64.0, 0.1);
+    BOOST_CHECK_CLOSE(down.reject(81.0), 72.0, 1.e-10);
+    BOOST_CHECK_CLOSE(down.advance(72.0, 0.1), 72.0 * std::exp(0.1), 1.e-10);
+
+    // An unconverged trial can move the pressure but cannot move the bracket.
+    BOOST_CHECK_CLOSE(down.fixedPointStep(76.0, 2.0), std::sqrt(72.0 * 81.0), 1.e-10);
+    BOOST_CHECK_CLOSE(down.fixedPointStep(74.0, -2.0), std::sqrt(72.0 * 81.0), 1.e-10);
+}
+
+BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
+{
+    using Common = Opm::SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Trial = Opm::SaturationPressureDetail::StationaryTrial<Scalar, FluidSystem>;
+    const CompVec z{0.0, 0.5, 0.5};
+    auto fs = Common::feedState(z, temperature, /*eosRegionIdx=*/0);
+    Common::setPressure(fs, 160.56010e5);
+
+    const auto solve = [&](const CompVec& start) {
+        return Trial::solve(fs, z, FluidSystem::oilPhaseIdx, FluidSystem::gasPhaseIdx,
+                            start, Trial::maxSubstitutions);
+    };
+
+    const auto trial = solve({0.0, 0.99, 0.01});
+    BOOST_REQUIRE(trial.status == Trial::Status::Converged);
+    BOOST_CHECK_EQUAL(trial.Y[0], 0.0);
+    BOOST_CHECK_CLOSE(trial.sum, 1.0, 1.e-3);
+    BOOST_CHECK_CLOSE(trial.Y[1] / trial.sum, 0.987784, 1.e-2);
+    for (int c = 0; c < numComponents; ++c) {
+        BOOST_CHECK_EQUAL(fs.moleFraction(FluidSystem::gasPhaseIdx, c), z[c]);
+    }
+
+    // A present component needs a finite, positive initial amount.
+    BOOST_CHECK(solve({0.0, 0.99, 0.0}).status == Trial::Status::Failed);
+    BOOST_CHECK(solve({0.0, 0.99, std::numeric_limits<Scalar>::infinity()}).status
+                == Trial::Status::Failed);
+}
 
 BOOST_AUTO_TEST_CASE(BubblePressureOilZone)
 {
@@ -903,11 +980,7 @@ BOOST_AUTO_TEST_CASE(DewPointAtTheTopOfATracedEnvelope)
     // 48.1 bar. The search must not stop at the lower dew point; the dew scans
     // miss the narrow envelope, so it currently returns 43.07 bar, but the
     // dew point at 44.6 bar would pass as well.
-    struct RestorePengRobinson
-    {
-        ~RestorePengRobinson()
-        { FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::PR); }
-    } restorePengRobinson;
+    const RestoreEos restoreEos;
     FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::SRK);
 
     const CompVec vapor{0.0352554, 0.964744466634, 1.33366e-7};
@@ -971,12 +1044,7 @@ BOOST_AUTO_TEST_CASE(PropertyProbeOverEosVariantsAndStates)
     constexpr Scalar pressSentinel = -12345.0;
     const CompVec compSentinel{-1.0, -2.0, -3.0};
 
-    // The other tests use the default Peng-Robinson, also when this one stops early.
-    struct RestorePengRobinson
-    {
-        ~RestorePengRobinson()
-        { FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::PR); }
-    } restorePengRobinson;
+    const RestoreEos restoreEos;
 
     constexpr unsigned eosRegionIdx = 0;
     std::size_t calls = 0, converged = 0;
