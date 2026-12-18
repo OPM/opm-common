@@ -70,6 +70,8 @@ constexpr int numComponents = 3;
 using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, numComponents, false>;
 using SatP = Opm::SaturationPressure<Scalar, FluidSystem>;
 using CompVec = SatP::CompVec;
+using PressureSearch = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
+using ScanDirection = Opm::SaturationPressureDetail::ScanDirection;
 
 using FloatFluidSystem = Opm::GenericOilGasWaterFluidSystem<float, numComponents, false>;
 using FloatSatP = Opm::SaturationPressure<float, FloatFluidSystem>;
@@ -77,25 +79,33 @@ using FloatSatP = Opm::SaturationPressure<float, FloatFluidSystem>;
 // The constant reservoir temperature (RTEMP) of the test case, 100 degC.
 constexpr Scalar temperature = 373.15;
 
-// Initialize the component properties from the test deck once for all tests.
+template <class FS>
+void initComponents()
+{
+    using CompParam = typename FS::ComponentParam;
+    FS::init();
+    FS::addComponent(CompParam{"CO2", 44.0, 304.128, 73.773e5, 0.09412, 0.22394});
+    FS::addComponent(CompParam{"C1", 16.04, 190.564, 45.992e5, 0.09863, 0.01142});
+    FS::addComponent(CompParam{"C10", 142.28, 617.7, 21.03e5, 0.60980, 0.4884});
+}
+
 struct Fixture
 {
     Fixture()
     {
-        using CompParam = FluidSystem::ComponentParam;
-        FluidSystem::init();
-        FluidSystem::addComponent(CompParam{"CO2", 44.0, 304.128, 73.773e5, 0.09412, 0.22394});
-        FluidSystem::addComponent(CompParam{"C1", 16.04, 190.564, 45.992e5, 0.09863, 0.01142});
-        FluidSystem::addComponent(CompParam{"C10", 142.28, 617.7, 21.03e5, 0.60980, 0.4884});
+        initComponents<FluidSystem>();
+        initComponents<FloatFluidSystem>();
+    }
+};
 
-        using FloatCompParam = FloatFluidSystem::ComponentParam;
-        FloatFluidSystem::init();
-        FloatFluidSystem::addComponent(
-            FloatCompParam{"CO2", 44.0, 304.128, 73.773e5, 0.09412, 0.22394});
-        FloatFluidSystem::addComponent(
-            FloatCompParam{"C1", 16.04, 190.564, 45.992e5, 0.09863, 0.01142});
-        FloatFluidSystem::addComponent(
-            FloatCompParam{"C10", 142.28, 617.7, 21.03e5, 0.60980, 0.4884});
+// Tests share the fluid system. Restore its EOS even when a requirement fails.
+struct RestoreEos
+{
+    const FluidSystem::EOSType saved = FluidSystem::eosRegion(0).eosType();
+
+    ~RestoreEos()
+    {
+        FluidSystem::setEosType(saved);
     }
 };
 
@@ -168,9 +178,7 @@ BOOST_GLOBAL_FIXTURE(Fixture);
 
 BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
 {
-    using Search = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
-    using Direction = Opm::SaturationPressureDetail::ScanDirection;
-    Search search(Direction::FromAbove);
+    PressureSearch search(ScanDirection::FromAbove);
 
     // Equal and opposite residuals give the midpoint in log pressure.
     search.advance(144.0, -1.0);
@@ -186,10 +194,8 @@ BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
 
 BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
 {
-    using Search = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
-    using Direction = Opm::SaturationPressureDetail::ScanDirection;
-    Search down(Direction::FromAbove);
-    Search up(Direction::FromBelow);
+    PressureSearch down(ScanDirection::FromAbove);
+    PressureSearch up(ScanDirection::FromBelow);
     BOOST_CHECK_CLOSE(down.reject(100.0), 90.0, 1.e-10);
     BOOST_CHECK_CLOSE(up.reject(90.0), 100.0, 1.e-10);
 
@@ -974,11 +980,7 @@ BOOST_AUTO_TEST_CASE(DewPointAtTheTopOfATracedEnvelope)
     // 48.1 bar. The search must not stop at the lower dew point; the dew scans
     // miss the narrow envelope, so it currently returns 43.07 bar, but the
     // dew point at 44.6 bar would pass as well.
-    struct RestorePengRobinson
-    {
-        ~RestorePengRobinson()
-        { FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::PR); }
-    } restorePengRobinson;
+    const RestoreEos restoreEos;
     FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::SRK);
 
     const CompVec vapor{0.0352554, 0.964744466634, 1.33366e-7};
@@ -1042,12 +1044,7 @@ BOOST_AUTO_TEST_CASE(PropertyProbeOverEosVariantsAndStates)
     constexpr Scalar pressSentinel = -12345.0;
     const CompVec compSentinel{-1.0, -2.0, -3.0};
 
-    // The other tests use the default Peng-Robinson, also when this one stops early.
-    struct RestorePengRobinson
-    {
-        ~RestorePengRobinson()
-        { FluidSystem::setEosType(Opm::CompositionalConfig::EOSType::PR); }
-    } restorePengRobinson;
+    const RestoreEos restoreEos;
 
     constexpr unsigned eosRegionIdx = 0;
     std::size_t calls = 0, converged = 0;
