@@ -102,6 +102,22 @@ public:
     /// Item indices of the run's active phases.
     static Columns phaseColumns(const EclipseState& es);
 
+    /// Whether REGDIMS, FIPFAMNA and REGRPT of a restart file can be read
+    /// with the item indices of a run: the sizes agree with REGDIMS, and the
+    /// records have the width that the run's phases give.
+    ///
+    /// \param[in] regDims REGDIMS of the file.
+    ///
+    /// \param[in] numRegionSetNames Number of FIPFAMNA entries.
+    ///
+    /// \param[in] regRptSize Number of REGRPT values.
+    ///
+    /// \param[in] columns Item indices of the run's active phases.
+    static bool readableRegRpt(const std::vector<int>& regDims,
+                               std::size_t             numRegionSetNames,
+                               std::size_t             regRptSize,
+                               const Columns&          columns);
+
     const Columns& columns() const { return this->columns_; }
 
     /// REGRPT record of a region, or of the field (region zero).  Throws

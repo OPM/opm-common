@@ -1721,25 +1721,14 @@ namespace {
         const auto& regionSets = rst_view.getKeyword<std::string>("FIPFAMNA");
         const auto& regRpt     = rst_view.getKeyword<double>("REGRPT");
 
-        if ((regDims.size() <= VI::RegDims::NumRegions) ||
-            (regDims[VI::RegDims::NumItems] <= 0) ||
-            (regDims[VI::RegDims::NumRegions] <= 0))
-        {
-            return;
-        }
-
-        const auto numColumns    = static_cast<std::size_t>(regDims[VI::RegDims::NumItems]);
-        const auto numRegions    = static_cast<std::size_t>(regDims[VI::RegDims::NumRegions]);
-        const auto numQuantities = VI::RegRpt::numQuantities(numRegions);
-
-        // Skip a file whose REGRPT does not hold the blocks that REGDIMS
-        // and FIPFAMNA describe.  Divided, so that a damaged REGDIMS cannot
-        // overflow the product.
-        if (regRpt.size() / numColumns / (numRegions + 1) / numQuantities < regionSets.size()) {
-            return;
-        }
-
         const auto columns = RegionData::phaseColumns(es);
+        if (! RegionData::readableRegRpt(regDims, regionSets.size(), regRpt.size(), columns)) {
+            return;
+        }
+
+        const auto numColumns = static_cast<std::size_t>(regDims[VI::RegDims::NumItems]);
+        const auto numRegions = static_cast<std::size_t>(regDims[VI::RegDims::NumRegions]);
+
         const auto vectors = std::array {
             std::tuple { "RWIT", Quantity::InjectionTotal , columns.water },
             std::tuple { "RGIT", Quantity::InjectionTotal , columns.gas   },

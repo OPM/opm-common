@@ -39,6 +39,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -187,6 +188,51 @@ BOOST_AUTO_TEST_CASE(More_Regions_Than_Declared)
 
     BOOST_CHECK_EQUAL(data.getRegDims()[1], 3);
     BOOST_CHECK_EQUAL(data.getRegDims()[3], 2);
+}
+
+BOOST_AUTO_TEST_CASE(Readable_RegRpt)
+{
+    const auto data = AggregateRegionData { makeState("OIL\nGAS\nWATER\nDISGAS") };
+    const auto& dims = data.getRegDims();
+    const auto& cols = data.columns();
+    const auto names = data.getFipFamNa().size();
+    const auto size  = data.getRegRpt().size();
+
+    BOOST_CHECK(AggregateRegionData::readableRegRpt(dims, names, size, cols));
+
+    // Fewer names than declared region sets.
+    BOOST_CHECK(AggregateRegionData::readableRegRpt(dims, names - 1, size, cols));
+
+    // REGRPT not of the size that REGDIMS gives.
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(dims, names, size - 1, cols));
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(dims, names, size + dims[0], cols));
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(dims, names + 1, size, cols));
+
+    // REGDIMS without the number of region sets.
+    const auto shortDims = std::vector<int>(dims.begin(), dims.begin() + 3);
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(shortDims, names, size, cols));
+
+    auto narrow = dims;
+    --narrow[0];
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(narrow, names, size, cols));
+
+    auto large = dims;
+    large[1] = std::numeric_limits<int>::max();
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(large, names, size, cols));
+
+    // Written without GAS: two columns, same record width as three.
+    const auto oilWater = AggregateRegionData { makeState("OIL\nWATER") };
+    const auto& owDims = oilWater.getRegDims();
+    const auto ogw = AggregateRegionData { makeState("OIL\nGAS\nWATER") };
+    BOOST_CHECK_EQUAL(owDims[0], ogw.getRegDims()[0]);
+    BOOST_CHECK(AggregateRegionData::readableRegRpt(ogw.getRegDims(), ogw.getFipFamNa().size(),
+                                                    ogw.getRegRpt().size(), ogw.columns()));
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(owDims, oilWater.getFipFamNa().size(),
+                                                      oilWater.getRegRpt().size(), ogw.columns()));
+
+    // Restarted with DISGAS off: three items, not four.
+    const auto other = AggregateRegionData { makeState("OIL\nGAS\nWATER") }.columns();
+    BOOST_CHECK(! AggregateRegionData::readableRegRpt(dims, names, size, other));
 }
 
 BOOST_AUTO_TEST_SUITE_END() // Static_Arrays

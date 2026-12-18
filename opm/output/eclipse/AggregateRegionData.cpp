@@ -129,6 +129,48 @@ Opm::RestartIO::Helpers::AggregateRegionData::phaseColumns(const EclipseState& e
     return columns;
 }
 
+bool Opm::RestartIO::Helpers::AggregateRegionData::
+readableRegRpt(const std::vector<int>& regDims,
+               const std::size_t       numRegionSetNames,
+               const std::size_t       regRptSize,
+               const Columns&          columns)
+{
+    if (regDims.size() <= 10) {
+        return false;
+    }
+
+    const auto numItems      = regDims[RegDims::NumItems];
+    const auto numRegions    = regDims[RegDims::NumRegions];
+    const auto numRegionSets = regDims[RegDims::NumRegionSets];
+
+    // Item 11 is the number of active phase columns plus one.  Layouts with
+    // the same number of columns, such as DISGAS against VAPOIL, are not
+    // told apart.
+    if ((regDims[10] != columns.numActive + 1) ||
+        (numItems != regDimsItem16(columns) + 2) || (numRegions <= 0) ||
+        (numRegionSets <= 0) ||
+        (numRegionSetNames > static_cast<std::size_t>(numRegionSets)))
+    {
+        return false;
+    }
+
+    // Divided, so that a damaged REGDIMS cannot overflow the product.
+    const auto nreg = static_cast<std::size_t>(numRegions);
+    auto size = regRptSize;
+    for (const auto factor : std::array { static_cast<std::size_t>(numItems), nreg + 1,
+                                          VectorItems::RegRpt::numQuantities(nreg),
+                                          static_cast<std::size_t>(numRegionSets) })
+    {
+        if (size % factor != 0) {
+            return false;
+        }
+
+        size /= factor;
+    }
+
+    return size == 1;
+}
+
 Opm::RestartIO::Helpers::AggregateRegionData::
 AggregateRegionData(const EclipseState& es, const std::size_t maxRegRptSize)
     : columns_    { phaseColumns(es) }
