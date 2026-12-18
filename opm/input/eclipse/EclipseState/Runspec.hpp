@@ -354,6 +354,17 @@ public:
      */
     bool extendImbibitionKrw() const;
 
+    /*!
+     * \brief Narrowest saturation interval on which a capillary pressure scanning
+     *        curve is followed (OPM only).
+     *
+     * A cell with a narrower one stays on the drainage curve. With zero or a
+     * negative value the scanning curve is always followed.
+     *
+     * default: 1e-4
+     */
+    double minPcScanningWidth() const;
+
     bool operator==(const EclHysterConfig& data) const;
 
     template<class Serializer>
@@ -368,6 +379,7 @@ public:
         serializer(enablePcScaling);
         serializer(enableKilloughWettingFix);
         serializer(enableImbibitionKrwExtension);
+        serializer(minPcScanningWidthValue);
     }
 
 private:
@@ -393,6 +405,9 @@ private:
 
     // flag to extend the imbibition water relperm beyond the imbibition table
     bool enableImbibitionKrwExtension { true };
+
+    // narrowest saturation interval of a Pc scanning curve
+    double minPcScanningWidthValue { 1.0e-4 };
 };
 
 class SatFuncControls {

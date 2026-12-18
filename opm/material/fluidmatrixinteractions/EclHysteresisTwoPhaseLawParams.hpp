@@ -684,6 +684,32 @@ public:
     Scalar curvatureCapPrs() const
     { return curvatureCapPrs_;}
 
+    /*!
+     * \brief Whether there is a capillary pressure scanning curve from the
+     *        reversal point (pcSwMdc) to the trapped saturation (Sncrt).
+     *
+     * If the cell has only held a trace of the non-wetting phase, this interval
+     * is so narrow that the capillary pressure in practice jumps from the
+     * drainage to the imbibition curve, and the nonlinear solver may not
+     * converge. If nothing is trapped, the interval is empty. In both cases the
+     * cell stays on the drainage curve.
+     *
+     * The smallest width is item 16 of EHYSTR. With zero or a negative value the
+     * scanning curve is always followed.
+     *
+     * Sncrt comes from krnSwMdc and the reversal point is pcSwMdc. The width is
+     * that of the scanning curve only if update() gets the same saturation for
+     * both. In three-phase runs they differ for gas and oil where the water is
+     * above its connate saturation, and the interval is then wider.
+     *
+     * \return True if the interval is wide enough, or if it is always followed.
+     */
+    bool hasPcScanningCurve() const
+    {
+        const Scalar minWidth = config().minPcScanningWidth();
+        return minWidth <= 0.0 || 1.0 - Sncrt() - pcSwMdc() > minWidth;
+    }
+
     bool gasOilHysteresisWAG() const
     { return (config().enableWagHysteresis() && gasOilSystem_ && wagConfig().wagGasFlag()) ; }
 

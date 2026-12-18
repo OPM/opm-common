@@ -147,6 +147,14 @@ public:
     { return enableImbibitionKrwExtension_; }
 
     /*!
+     * \brief Returns the narrowest saturation interval on which a capillary pressure
+     *        scanning curve is followed. With zero or a negative value it is always
+     *        followed.
+     */
+    double minPcScanningWidth() const
+    { return minPcScanningWidth_; }
+
+    /*!
      * \brief Reads all relevant material parameters form a cell of a parsed ECL deck.
      *
      * This requires that the opm-parser module is available.
@@ -174,6 +182,9 @@ private:
 
     // Extend the imbibition water relperm beyond the imbibition table
     bool enableImbibitionKrwExtension_{false};
+
+    // Narrowest saturation interval of a capillary pressure scanning curve
+    double minPcScanningWidth_{};
 };
 
 } // namespace Opm

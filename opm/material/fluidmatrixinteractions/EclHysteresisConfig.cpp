@@ -45,6 +45,7 @@ void EclHysteresisConfig::initFromState(const Runspec& runspec)
     enablePcScalingHyst_ = runspec.hysterPar().doPcScaling();
     enableWettingPhaseKilloughFix_ = runspec.hysterPar().fixWettingPhaseKillough();
     enableImbibitionKrwExtension_ = runspec.hysterPar().extendImbibitionKrw();
+    minPcScanningWidth_ = runspec.hysterPar().minPcScanningWidth();
 
 }
 

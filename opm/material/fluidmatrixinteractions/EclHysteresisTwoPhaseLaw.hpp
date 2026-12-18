@@ -163,6 +163,19 @@ public:
                                                                                              Sw);
     }
 
+    /*!
+     * \brief Capillary pressure with hysteresis (Killough).
+     *
+     * A cell follows the drainage curve until its wetting saturation rises again.
+     * From there it goes on a scanning curve to the imbibition curve, which it
+     * reaches at the trapped non-wetting saturation. Without such a scanning curve,
+     * see EclHysteresisTwoPhaseLawParams::hasPcScanningCurve(), it stays on the
+     * drainage curve.
+     *
+     * \param params Parameters and saturation history of the cell
+     * \param Sw Saturation of the wetting phase
+     * \return Pressure of the non-wetting phase minus that of the wetting phase
+     */
     template <class Evaluation, class ...Args>
     static Evaluation twoPhaseSatPcnw(const Params& params, const Evaluation& Sw)
     {
@@ -188,8 +201,8 @@ public:
             }
         }
 
-        // Initial drainage process
-        if (Sw <= params.pcSwMdc())
+        // Initial drainage process, or no scanning curve to return on
+        if (Sw <= params.pcSwMdc() || !params.hasPcScanningCurve())
             return EffectiveLaw::template twoPhaseSatPcnw<Evaluation, Args...>(params.drainageParams(), Sw);
 
         // Reversal

@@ -1661,3 +1661,33 @@ EHYSTR
     // the item is part of the comparison
     BOOST_CHECK(!(EclHysterConfig { deck("0") } == EclHysterConfig { deck("1") }));
 }
+
+BOOST_AUTO_TEST_CASE(EHYSTR_MinPcScanningWidth)
+{
+    const auto deck = [](const std::string& item16)
+    {
+        return Parser{}.parseString(R"(
+RUNSPEC
+OIL
+WATER
+GAS
+SATOPTS
+  HYSTER /
+PROPS
+EHYSTR
+  1* 4 1* 1* BOTH 10* )" + item16 + R"( /
+)");
+    };
+
+    // item 16 is OPM only
+    BOOST_CHECK_EQUAL(EclHysterConfig { deck("1*") }.minPcScanningWidth(), 1.0e-4);
+    BOOST_CHECK_EQUAL(EclHysterConfig { deck("0") }.minPcScanningWidth(), 0.0);
+    BOOST_CHECK_EQUAL(EclHysterConfig { deck("0.01") }.minPcScanningWidth(), 0.01);
+
+    // hysteresis without an EHYSTR keyword uses the default as well
+    const EclHysterConfig noEhystr { Parser{}.parseString("RUNSPEC\nOIL\nWATER\nGAS\nSATOPTS\n  HYSTER /\n") };
+    BOOST_CHECK_EQUAL(noEhystr.minPcScanningWidth(), 1.0e-4);
+
+    // the item is part of the comparison
+    BOOST_CHECK(!(EclHysterConfig { deck("0") } == EclHysterConfig { deck("0.01") }));
+}

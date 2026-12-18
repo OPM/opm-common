@@ -53,6 +53,7 @@
 #include <cmath>
 #include <cstddef>
 #include <functional>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -5017,3 +5018,296 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(WagTinyFreeGasAtReversal, Scalar, Types)
     }
 }
 
+// ---------------------------------------------------------------------------
+// Capillary pressure hysteresis (Killough).
+//
+// Two-phase cell with the same linear curves for each pair of phases, as
+// functions of the non-wetting saturation Sn:
+//   Drainage:    0.1 bar at Sn = 0 (Sncrd = 0), 2 bar at Sn = Snmax = 0.8
+//   Imbibition: -1 bar at Sn = Sncri = 0.3,     1 bar at Sn = Snmax = 0.8
+// ---------------------------------------------------------------------------
+namespace {
+
+struct PcHysteresisSystem
+{
+    std::string name;
+    std::string phases;
+    std::string tables;
+    int wettingPhaseIdx;
+    int nonWettingPhaseIdx;
+};
+
+const std::vector<PcHysteresisSystem>& pcHysteresisSystems()
+{
+    static const std::vector<PcHysteresisSystem> systems {
+        {"gas-water", "WATER\nGAS", R"(
+SGFN
+  0.0  0.0  0.0
+  0.8  1.0  0.0 /
+  0.3  0.0  0.0
+  0.8  1.0  0.0 /
+SWFN
+  0.2  0.0  2.0
+  1.0  1.0  0.1 /
+  0.2  0.0  1.0
+  0.7  0.4 -1.0 /
+)", Fixture<double>::waterPhaseIdx, Fixture<double>::gasPhaseIdx},
+        {"oil-water", "OIL\nWATER", R"(
+SWOF
+  0.2  0.0  1.0  2.0
+  1.0  1.0  0.0  0.1 /
+  0.2  0.0  1.0  1.0
+  0.7  0.4  0.0 -1.0 /
+)", Fixture<double>::waterPhaseIdx, Fixture<double>::oilPhaseIdx},
+        {"gas-oil", "OIL\nGAS", R"(
+SGOF
+  0.0  0.0  1.0  0.1
+  0.8  1.0  0.0  2.0 /
+  0.3  0.0  0.4 -1.0
+  0.8  1.0  0.0  1.0 /
+)", Fixture<double>::oilPhaseIdx, Fixture<double>::gasPhaseIdx},
+    };
+    return systems;
+}
+
+// Deck with the drainage table as region 1 and the imbibition table as region 2.
+// minWidth is item 16 of EHYSTR, the narrowest interval of a scanning curve.
+std::string pcHysteresisDeck(const std::string& phases, const std::string& tables, const bool pcScaling,
+                             const std::string& minWidth = "1*")
+{
+    return R"(
+RUNSPEC
+DIMENS
+   1 1 1 /
+TABDIMS
+   2 /
+)" + phases + R"(
+SATOPTS
+  HYSTER /
+GRID
+DX
+   1*1000 /
+DY
+   1*1000 /
+DZ
+   1*50 /
+TOPS
+   1*0 /
+PORO
+  1*0.15 /
+PROPS
+)" + tables + R"(
+EHYSTR
+  0.1 2 1* 0.1 BOTH 8* )" + (pcScaling ? "1" : "0") + " 1* " + minWidth + R"( /
+REGIONS
+SATNUM
+  1 /
+IMBNUM
+  2 /
+)";
+}
+
+template <class Scalar>
+struct PcHysteresisCell
+{
+    using MaterialLaw = typename Fixture<Scalar>::MaterialLaw;
+    using MaterialLawManager = typename Fixture<Scalar>::MaterialLawManager;
+
+    PcHysteresisCell(const PcHysteresisSystem& system, const std::string& deckString)
+        : wettingPhaseIdx(system.wettingPhaseIdx)
+        , nonWettingPhaseIdx(system.nonWettingPhaseIdx)
+        , eclState(Opm::Parser{}.parseString(deckString))
+    {
+        manager.initFromState(eclState);
+        manager.initParamsForElements(eclState, 1, doOldLookup, doNothing);
+    }
+
+    typename Fixture<Scalar>::FluidState fluidState(const double sn) const
+    {
+        typename Fixture<Scalar>::FluidState fs;
+        for (int phaseIdx = 0; phaseIdx < Fixture<Scalar>::numPhases; ++phaseIdx) {
+            fs.setSaturation(phaseIdx, 0.0);
+        }
+        fs.setSaturation(wettingPhaseIdx, 1.0 - sn);
+        fs.setSaturation(nonWettingPhaseIdx, sn);
+        return fs;
+    }
+
+    // Capillary pressure [bar] at Sn with the current hysteresis state.
+    double pc(const double sn) const
+    {
+        std::array<Scalar, Fixture<Scalar>::numPhases> values{};
+        MaterialLaw::capillaryPressures(values, manager.materialLawParams(0), fluidState(sn));
+        return (values[nonWettingPhaseIdx] - values[wettingPhaseIdx]) / 1.0e5;
+    }
+
+    // A time step that ends at Sn.
+    void step(const double sn)
+    {
+        MaterialLaw::updateHysteresis(manager.materialLawParams(0), fluidState(sn));
+    }
+
+    int wettingPhaseIdx;
+    int nonWettingPhaseIdx;
+    Opm::EclipseState eclState;
+    MaterialLawManager manager;
+};
+
+double pcDrainage(const double sn) { return 0.1 + sn * 1.9/0.8; }
+double pcImbibition(const double sn) { return std::max(-1.0, -1.0 + (sn - 0.3) * 2.0/0.5); }
+
+// Trapped saturation for the largest non-wetting saturation snhy (EHYSTR item 4 = 0.1).
+double pcTrapped(const double snhy)
+{
+    return snhy / (1.0 + 0.1*(0.8 - snhy) + (1.0/0.3 - 1.0/0.8)*snhy);
+}
+
+// Scanning curve between the trapped saturation and snhy (EHYSTR item 1 = 0.1). The
+// imbibition curve is scaled to meet the drainage curve at Snmax.
+double pcScanning(const double sn, const double snhy, const bool pcScaling)
+{
+    const double snr = pcTrapped(snhy);
+    const double F = (1.0/(snhy - sn + 0.1) - 1.0/0.1) / (1.0/(snhy - snr + 0.1) - 1.0/0.1);
+    const double s = pcScaling ? 0.3 + (0.8 - 0.3)*(sn - snr)/(snhy - snr) : sn;
+    return pcDrainage(sn) + F*(2.0*pcImbibition(s) - pcDrainage(s));
+}
+
+template <class Scalar>
+constexpr double pcTol() { return std::is_same_v<Scalar, float> ? 5.0e-3 : 1.0e-9; }
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(PcHysteresisScanningCurve, Scalar, Types)
+{
+    for (const auto& system : pcHysteresisSystems()) {
+        for (const bool pcScaling : { false, true }) {
+            for (const double snhy : { 0.02, 0.1, 0.4, 0.8 }) {
+                BOOST_TEST_CONTEXT(system.name << ", pcScaling = " << pcScaling << ", snhy = " << snhy) {
+                    PcHysteresisCell<Scalar> cell(system, pcHysteresisDeck(system.phases, system.tables, pcScaling));
+                    cell.step(0.0);
+                    cell.step(snhy);
+
+                    const double snr = pcTrapped(snhy);
+                    for (const double part : { 0.1, 0.5, 0.9 }) {
+                        const double sn = snhy - part*(snhy - snr);
+                        BOOST_CHECK_SMALL(cell.pc(sn) - pcScanning(sn, snhy, pcScaling), pcTol<Scalar>());
+                        BOOST_CHECK_SMALL(cell.pc((1.0 - part)*snr) - pcImbibition((1.0 - part)*snr), pcTol<Scalar>());
+                    }
+                }
+            }
+        }
+    }
+}
+
+// After a trace of the non-wetting phase the scanning curve would be so narrow
+// that the capillary pressure in practice jumps from the drainage to the
+// imbibition curve (here by 1.1 bar). The cell stays on the drainage curve instead.
+BOOST_AUTO_TEST_CASE_TEMPLATE(PcHysteresisTraceStaysOnDrainageCurve, Scalar, Types)
+{
+    for (const auto& system : pcHysteresisSystems()) {
+        for (const bool pcScaling : { false, true }) {
+            BOOST_TEST_CONTEXT(system.name << ", pcScaling = " << pcScaling) {
+                PcHysteresisCell<Scalar> cell(system, pcHysteresisDeck(system.phases, system.tables, pcScaling));
+                cell.step(0.0);
+
+                // Scanning curves with a width of 7e-8, 7e-6 and 9e-5 in saturation.
+                for (const double snhy : { 1.0e-6, 1.0e-4, 1.2e-3 }) {
+                    cell.step(snhy);
+                    for (const double part : { 0.0, 0.05, 0.5, 1.0 }) {
+                        const double sn = (1.0 - part)*snhy;
+                        BOOST_CHECK_SMALL(cell.pc(sn) - pcDrainage(sn), pcTol<Scalar>());
+                    }
+                }
+
+                // With a width of 1.2e-4 the scanning curve is back. It starts at
+                // the current state, so the capillary pressure does not jump when
+                // the saturation history is updated.
+                const double snhy = 1.5e-3;
+                const double pcBefore = cell.pc(snhy);
+                cell.step(snhy);
+                BOOST_CHECK_EQUAL(cell.pc(snhy), pcBefore);
+
+                // Also not just after the reversal, where the scanning curve is used.
+                const double snReversed = snhy - 4*std::numeric_limits<Scalar>::epsilon();
+                BOOST_CHECK_SMALL(cell.pc(snReversed) - pcBefore, 10*pcTol<Scalar>());
+
+                const double snr = pcTrapped(snhy);
+                const double sn = 0.5*(snhy + snr);
+                BOOST_CHECK_SMALL(cell.pc(sn) - pcScanning(sn, snhy, pcScaling), 10*pcTol<Scalar>());
+                BOOST_CHECK_SMALL(cell.pc(0.5*snr) - pcImbibition(0.5*snr), pcTol<Scalar>());
+            }
+        }
+    }
+}
+
+// Item 16 of EHYSTR is the narrowest scanning curve that is followed.
+BOOST_AUTO_TEST_CASE_TEMPLATE(PcHysteresisMinScanningWidth, Scalar, Types)
+{
+    for (const auto& system : pcHysteresisSystems()) {
+        for (const bool pcScaling : { false, true }) {
+            BOOST_TEST_CONTEXT(system.name << ", pcScaling = " << pcScaling) {
+                // Zero: the capillary pressure goes to the imbibition curve also after a trace.
+                PcHysteresisCell<Scalar> always(system, pcHysteresisDeck(system.phases, system.tables, pcScaling, "0"));
+                always.step(0.0);
+                for (const double snhy : { 1.0e-4, 1.2e-3 }) {
+                    always.step(snhy);
+                    const double sn = 0.5*pcTrapped(snhy);
+                    BOOST_CHECK_SMALL(always.pc(sn) - pcImbibition(sn), pcTol<Scalar>());
+                }
+
+                // 1e-3: a width of 1.2e-4 and 9.1e-4 is too narrow, 1.1e-3 is not.
+                PcHysteresisCell<Scalar> wide(system, pcHysteresisDeck(system.phases, system.tables, pcScaling, "1e-3"));
+                wide.step(0.0);
+                for (const double snhy : { 1.5e-3, 0.01 }) {
+                    wide.step(snhy);
+                    for (const double part : { 0.05, 0.5, 1.0 }) {
+                        const double sn = (1.0 - part)*snhy;
+                        BOOST_CHECK_SMALL(wide.pc(sn) - pcDrainage(sn), pcTol<Scalar>());
+                    }
+                }
+                wide.step(0.012);
+                const double sn = 0.5*(0.012 + pcTrapped(0.012));
+                BOOST_CHECK_SMALL(wide.pc(sn) - pcScanning(sn, 0.012, pcScaling), 10*pcTol<Scalar>());
+            }
+        }
+    }
+}
+
+// Nothing is trapped if the non-wetting saturation has not exceeded the critical
+// saturation of the drainage curve (here Sncrd = 0.1): there is no scanning curve,
+// and the capillary pressure must not jump to the imbibition curve at the reversal.
+BOOST_AUTO_TEST_CASE_TEMPLATE(PcHysteresisNothingTrapped, Scalar, Types)
+{
+    const PcHysteresisSystem system {
+        "gas-water, Sgcr = 0.1", "WATER\nGAS", R"(
+SGFN
+  0.0  0.0  0.0
+  0.1  0.0  0.0
+  0.8  1.0  0.0 /
+  0.3  0.0  0.0
+  0.8  1.0  0.0 /
+SWFN
+  0.2  0.0  2.0
+  1.0  1.0  0.1 /
+  0.2  0.0  1.0
+  0.7  0.4 -1.0 /
+)", Fixture<double>::waterPhaseIdx, Fixture<double>::gasPhaseIdx};
+
+    for (const bool pcScaling : { false, true }) {
+        PcHysteresisCell<Scalar> cell(system, pcHysteresisDeck(system.phases, system.tables, pcScaling));
+        cell.step(0.0);
+        for (const double snhy : { 0.05, 0.1 }) {
+            cell.step(snhy);
+            for (const double part : { 0.0, 0.05, 0.5, 1.0 }) {
+                const double sn = (1.0 - part)*snhy;
+                BOOST_CHECK_SMALL(cell.pc(sn) - pcDrainage(sn), pcTol<Scalar>());
+            }
+        }
+
+        // With item 16 of EHYSTR = 0 the capillary pressure jumps at the reversal.
+        PcHysteresisCell<Scalar> always(system, pcHysteresisDeck(system.phases, system.tables, pcScaling, "0"));
+        always.step(0.0);
+        always.step(0.05);
+        BOOST_CHECK_SMALL(always.pc(0.04) - pcImbibition(0.04), pcTol<Scalar>());
+    }
+}

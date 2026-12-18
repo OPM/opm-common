@@ -479,6 +479,8 @@ EclHysterConfig::EclHysterConfig(const Opm::Deck& deck)
                     "(the 14 item of the 'EHYSTR' keyword).");
             }
             enablePcScaling = pc_scaling_value;
+
+            minPcScanningWidthValue = ehystrKeyword.getRecord(0).getItem<Kw::min_pc_scanning_width>().get<double>(0);
         }
     }
 
@@ -494,6 +496,7 @@ EclHysterConfig EclHysterConfig::serializationTestObject()
     result.enablePcScaling = false;
     result.enableKilloughWettingFix = false;
     result.enableImbibitionKrwExtension = false;
+    result.minPcScanningWidthValue = 5;
 
     return result;
 }
@@ -525,6 +528,9 @@ bool EclHysterConfig::fixWettingPhaseKillough() const
 bool EclHysterConfig::extendImbibitionKrw() const
 { return enableImbibitionKrwExtension; }
 
+double EclHysterConfig::minPcScanningWidth() const
+{ return minPcScanningWidthValue; }
+
 bool EclHysterConfig::operator==(const EclHysterConfig& data) const
 {
     return (this->active() == data.active())
@@ -536,6 +542,7 @@ bool EclHysterConfig::operator==(const EclHysterConfig& data) const
         && (this->doPcScaling() == data.doPcScaling())
         && (this->fixWettingPhaseKillough() == data.fixWettingPhaseKillough())
         && (this->extendImbibitionKrw() == data.extendImbibitionKrw())
+        && (this->minPcScanningWidth() == data.minPcScanningWidth())
         ;
 }
 
