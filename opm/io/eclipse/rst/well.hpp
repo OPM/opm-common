@@ -94,6 +94,9 @@ struct RstWell
     bool glift_active;
     bool glift_alloc_extra_gas;
 
+    // WSOLVENT, unavailable in older and Eclipse-compatible restart files.
+    double solvent_fraction{0.0};
+
     float orat_target;
     float wrat_target;
     float grat_target;

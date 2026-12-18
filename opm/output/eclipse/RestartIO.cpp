@@ -572,6 +572,19 @@ namespace {
 
             writeWell(sim_step, grid, schedule, es.tracer(), wellSol,
                       action_state, wtest_state, sumState, inteHD, norst_value, rstFile);
+
+            if (norst_value == 0 && !es.getIOConfig().getEclCompatibleRST() &&
+                es.runspec().phases().active(Phase::SOLVENT))
+            {
+                // Preserve the scheduled fraction even for wells with zero flow.
+                // Use the same ordering as IWEL.
+                auto fractions = std::vector<double>(wells.size());
+                for (const auto& name : wells) {
+                    const auto& well = schedule.getWell(name, sim_step);
+                    fractions.at(well.seqIndex()) = well.getSolventFraction();
+                }
+                rstFile.write("OPMWSOLV", fractions);
+            }
         }
 
         if (norst_value == 0) {

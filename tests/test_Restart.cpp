@@ -1742,6 +1742,85 @@ namespace {
     }
 } // Anonymous namespace
 
+BOOST_AUTO_TEST_CASE(RestartSolventFractions)
+{
+    auto cse = CaseIO { R"(RUNSPEC
+OIL
+WATER
+GAS
+SOLVENT
+DIMENS
+ 4 1 1 /
+WELLDIMS
+ 2 1 1 2 /
+UNIFOUT
+GRID
+DXV
+ 4*100 /
+DYV
+ 100 /
+DZV
+ 10 /
+DEPTHZ
+ 10*2000 /
+PERMX
+ 4*1 /
+PERMY
+ 4*1 /
+PERMZ
+ 4*1 /
+PORO
+ 4*0.1 /
+SCHEDULE
+RPTRST
+ BASIC=2 /
+WELSPECS
+ 'W2' 'FIELD' 4 1 2000 'GAS' /
+ 'W1' 'FIELD' 1 1 2000 'GAS' /
+/
+COMPDAT
+ 'W2' 4 1 1 1 OPEN 1* 32 0.3 3000 /
+ 'W1' 1 1 1 1 OPEN 1* 32 0.3 3000 /
+/
+WCONINJE
+ 'W2' GAS OPEN RATE 4000 /
+ 'W1' GAS STOP RATE 5000 /
+/
+WSOLVENT
+ 'W1' 0.4 /
+ 'W2' 1.0 /
+/
+TSTEP
+ 1 /
+END
+)", "SOLVENT" };
+
+    const auto check = [&cse](const bool compatible) {
+        WorkArea test_area { "save_restore_solvent" };
+        cse.es.getIOConfig().setEclCompatibleRST(compatible);
+        {
+            auto writer = EclipseIO { cse.es, cse.es.getInputGrid(), cse.sched, cse.sumcfg };
+            writer.writeTimeStep(Action::State{}, WellTestState{}, SummaryState{TimeService::now(), 0.0},
+                                 UDQState{}, 1, false, unit::day,
+                                 RestartValue{reservoirStateFieldWells(), {}, {}, {}});
+        }
+
+        auto view = std::make_shared<EclIO::RestartFileView>
+            (std::make_shared<EclIO::ERst>("SOLVENT.UNRST"), 1);
+        BOOST_CHECK_EQUAL(view->hasKeyword<double>("OPMWSOLV"), !compatible);
+        const auto state = RestartIO::RstState::load(std::move(view), cse.es.runspec(), Parser{});
+        BOOST_REQUIRE_EQUAL(state.wells.size(), 2u);
+        for (const auto& rstWell : state.wells) {
+            const auto well = Well{rstWell, 1, 0, cse.es.tracer(), cse.es.getUnits(), std::nullopt};
+            const auto expected = cse.sched.getWell(well.name(), 0).getSolventFraction();
+            BOOST_CHECK_EQUAL(well.getSolventFraction(), compatible ? 0.0 : expected);
+        }
+    };
+
+    check(false);
+    check(true);
+}
+
 BOOST_AUTO_TEST_CASE(Wells_Parented_to_FIELD)
 {
     const auto cse = CaseIO { R"(RUNSPEC
