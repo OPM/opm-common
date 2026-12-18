@@ -291,8 +291,7 @@ private:
         PressureSearch search(fromAbove);
         // A trivial trial and a rejected root are outside without a residual.
         const auto rejectPressure = [&] {
-            search.markOutside(p);
-            p = search.bisectOrScan(p);
+            p = search.reject(p);
             Y = trialAmounts(wilsonK(Kp, p), z, bubble);
         };
         constexpr int maxPressureIterations = 200;
@@ -347,13 +346,7 @@ private:
                 p = search.fixedPointStep(p, f);
                 continue;
             }
-            if (f > 0) {
-                search.markInside(p, f);
-            }
-            else {
-                search.markOutside(p, f);
-            }
-            p = search.next(p, f);
+            p = search.advance(p, f);
         }
         return std::nullopt;
     }

@@ -172,20 +172,15 @@ BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
     Search search(/*fromAbove=*/true);
 
     // Equal and opposite residuals give the midpoint in log pressure.
-    search.markOutside(144.0, -1.0);
-    search.next(144.0, -1.0);
-    search.markInside(64.0, 1.0);
-    BOOST_CHECK_CLOSE(search.next(64.0, 1.0), 96.0, 1.e-10);
+    search.advance(144.0, -1.0);
+    BOOST_CHECK_CLOSE(search.advance(64.0, 1.0), 96.0, 1.e-10);
 
     // Updating the inside twice halves the outside residual to -0.5.
-    search.markInside(81.0, 0.5);
-    BOOST_CHECK_CLOSE(search.next(81.0, 0.5), 108.0, 1.e-10);
+    BOOST_CHECK_CLOSE(search.advance(81.0, 0.5), 108.0, 1.e-10);
 
     // The same weighting applies when the outside is updated twice.
-    search.markOutside(100.0, -0.5);
-    BOOST_CHECK_CLOSE(search.next(100.0, -0.5), 90.0, 1.e-10);
-    search.markOutside(90.0, -0.25);
-    BOOST_CHECK_CLOSE(search.next(90.0, -0.25), std::sqrt(81.0 * 90.0), 1.e-10);
+    BOOST_CHECK_CLOSE(search.advance(100.0, -0.5), 90.0, 1.e-10);
+    BOOST_CHECK_CLOSE(search.advance(90.0, -0.25), std::sqrt(81.0 * 90.0), 1.e-10);
 }
 
 BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
@@ -193,21 +188,15 @@ BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
     using Search = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
     Search down(/*fromAbove=*/true);
     Search up(/*fromAbove=*/false);
-    down.markOutside(100.0);
-    up.markOutside(90.0);
-    BOOST_CHECK_CLOSE(down.bisectOrScan(100.0), 90.0, 1.e-10);
-    BOOST_CHECK_CLOSE(up.bisectOrScan(90.0), 100.0, 1.e-10);
+    BOOST_CHECK_CLOSE(down.reject(100.0), 90.0, 1.e-10);
+    BOOST_CHECK_CLOSE(up.reject(90.0), 100.0, 1.e-10);
 
     // Rejection within the bracket bisects it and discards the previous
     // outside residual. A flat secant then leaves only the fixed-point step.
-    down.markOutside(90.0, -1.0);
-    down.next(90.0, -1.0);
-    down.markInside(64.0, 0.1);
-    down.next(64.0, 0.1);
-    down.markOutside(81.0);
-    BOOST_CHECK_CLOSE(down.bisectOrScan(81.0), 72.0, 1.e-10);
-    down.markInside(72.0, 0.1);
-    BOOST_CHECK_CLOSE(down.next(72.0, 0.1), 72.0 * std::exp(0.1), 1.e-10);
+    down.advance(90.0, -1.0);
+    down.advance(64.0, 0.1);
+    BOOST_CHECK_CLOSE(down.reject(81.0), 72.0, 1.e-10);
+    BOOST_CHECK_CLOSE(down.advance(72.0, 0.1), 72.0 * std::exp(0.1), 1.e-10);
 
     // An unconverged trial can move the pressure but cannot move the bracket.
     BOOST_CHECK_CLOSE(down.fixedPointStep(76.0, 2.0), std::sqrt(72.0 * 81.0), 1.e-10);
