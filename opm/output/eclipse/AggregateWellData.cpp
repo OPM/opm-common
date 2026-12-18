@@ -749,6 +749,14 @@ namespace {
             iWell[Ix::Status] = Value::Shut;
         }
 
+        bool anyFlowingConnection(const Opm::data::Well& xw)
+        {
+            // A connection reports solvent separately from hydrocarbon gas.
+            return std::ranges::any_of(xw.connections, [](const Opm::data::Connection& c) {
+                return c.rates.flowing() || c.rates.get(Opm::data::Rates::opt::solvent, 0.0) != 0.0;
+            });
+        }
+
         template <class IWellArray>
         void dynamicContribStop(const Opm::data::Well&  xw,
                                 IWellArray&             iWell)
@@ -756,10 +764,7 @@ namespace {
             using Ix = VI::IWell::index;
             using Value = VI::IWell::Value::Status;
 
-            const auto any_flowing_conn =
-                std::ranges::any_of(xw.connections,
-                                    [](const Opm::data::Connection& c)
-                                    { return c.rates.flowing(); });
+            const auto any_flowing_conn = anyFlowingConnection(xw);
 
             iWell[Ix::item9] = any_flowing_conn
                 ? 0 : -1;
@@ -781,10 +786,7 @@ namespace {
                 setCurrentControl(ctrlMode(well, xw), iWell);
             }
 
-            const auto any_flowing_conn =
-                std::ranges::any_of(xw.connections,
-                                    [](const Opm::data::Connection& c)
-                                    { return c.rates.flowing(); });
+            const auto any_flowing_conn = anyFlowingConnection(xw);
 
             iWell[Ix::item9] = any_flowing_conn
                 ? iWell[Ix::ActWCtrl] : -1;
