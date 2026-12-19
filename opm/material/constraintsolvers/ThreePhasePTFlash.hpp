@@ -446,6 +446,20 @@ private:
         return free;
     }
 
+    //! The phase that receives ions when the split contains none yet.
+    int waterRichestSlot_(const Result& split) const
+    {
+        int host = -1;
+        for (int slot = 0; slot < numPhases; ++slot) {
+            if (split.present[slot]
+                && (host < 0
+                    || split.compositions[slot][waterIdx_] > split.compositions[host][waterIdx_])) {
+                host = slot;
+            }
+        }
+        return host;
+    }
+
     //! The split of a feed without its ions, with the ions added to the phase
     //! with the most water.
     Result withIons_(const Conditions& c, Result split) const
@@ -456,14 +470,7 @@ private:
                 ions += c.z[i];
             }
         }
-        int host = -1;
-        for (int slot = 0; slot < numPhases; ++slot) {
-            if (split.present[slot]
-                && (host < 0
-                    || split.compositions[slot][waterIdx_] > split.compositions[host][waterIdx_])) {
-                host = slot;
-            }
-        }
+        const int host = waterRichestSlot_(split);
         for (int slot = 0; slot < numPhases; ++slot) {
             split.fractions[slot] *= 1.0 - ions;
         }
@@ -800,7 +807,7 @@ private:
                 if (phases.size() == 1) {
                     return finish_(c, std::move(phases));
                 }
-                newtonFrom = std::min(newtonFrom, 0.1 * error);
+                newtonFrom = std::min(newtonFrom, Scalar {0.1} * error);
             }
         }
         OPM_THROW_NOLOG(NumericalProblem,
@@ -881,11 +888,16 @@ private:
         return result;
     }
 
-    //! The logarithms of the fugacities over the pressure, and their
-    //! derivatives with respect to the mole numbers of the phase, then the
-    //! pressure and the temperature.
-    std::array<Parameters, numComponents> fugacityDerivatives_(const Conditions& c,
-                                                               const ComponentVector& moles) const
+    //! Log fugacity coefficients and derivatives of log fugacity with respect
+    //! to phase mole numbers, pressure and temperature.
+    struct FugacityDerivatives
+    {
+        ComponentVector lnPhi {};
+        std::array<Parameters, numComponents> dlnf {};
+    };
+
+    FugacityDerivatives fugacityDerivatives_(const Conditions& c,
+                                              const ComponentVector& moles) const
     {
         using Eval = DenseAd::Evaluation<Scalar, numComponents + 2>;
         std::array<Eval, numComponents> x;
@@ -900,16 +912,17 @@ private:
         const auto properties = eos_.phaseProperties(Eval::createVariable(c.T, numComponents + 1),
                                                      Eval::createVariable(c.p, numComponents),
                                                      x);
-        std::array<Parameters, numComponents> derivatives {};
+        FugacityDerivatives result;
         for (int i = 0; i < numComponents; ++i) {
+            result.lnPhi[i] = properties.lnFugacityCoefficients[i].value();
             if (moles[i] > 0.0) {
                 const Eval lnf = log(x[i]) + properties.lnFugacityCoefficients[i];
                 for (int k = 0; k <= numComponents + 1; ++k) {
-                    derivatives[i][k] = lnf.derivative(k);
+                    result.dlnf[i][k] = lnf.derivative(k);
                 }
             }
         }
-        return derivatives;
+        return result;
     }
 
     /*!
@@ -936,7 +949,7 @@ private:
         const int m = static_cast<int>(slots.size());
         std::vector<ComponentVector> moles(m);
         std::vector<std::array<Parameters, numComponents>> dn(m);
-        const int ionSlot = c.hasIons ? ionSlot_(result) : -1;
+        const int ionSlot = c.hasIons ? ionSlot_(result) : waterRichestSlot_(result);
         int ionPhase = -1;
         for (int a = 0; a < m; ++a) {
             for (int i = 0; i < numComponents; ++i) {
@@ -947,19 +960,15 @@ private:
             }
         }
         for (int i = 0; i < numComponents; ++i) {
-            if (c.z[i] > 0.0 && !c.shared[i]) {
+            if (eos_.isIon(i)) {
                 moles[ionPhase][i] = c.z[i];
                 dn[ionPhase][i][1 + i] = 1.0;
+            } else if (m == 1) {
+                dn[0][i][1 + i] = 1.0;
             }
         }
 
-        if (m == 1) {
-            for (int i = 0; i < numComponents; ++i) {
-                if (c.shared[i]) {
-                    dn[0][i][1 + i] = 1.0;
-                }
-            }
-        } else {
+        if (m > 1) {
             std::vector<int> shared;
             for (int i = 0; i < numComponents; ++i) {
                 if (c.shared[i]) {
@@ -968,9 +977,30 @@ private:
             }
             const int s = static_cast<int>(shared.size());
             const int size = s * m;
-            std::vector<std::array<Parameters, numComponents>> f(m);
+            std::vector<FugacityDerivatives> f(m);
             for (int a = 0; a < m; ++a) {
                 f[a] = fugacityDerivatives_(c, moles[a]);
+            }
+            // At zero feed the log mole number is undefined. In the limit
+            // of infinite dilution, equal fugacities distribute the first
+            // mole in proportion to the phase fraction divided by phi.
+            for (int i = 0; i < numComponents; ++i) {
+                if (c.shared[i] || eos_.isIon(i)) {
+                    continue;
+                }
+                Scalar smallest = f[0].lnPhi[i];
+                for (int a = 1; a < m; ++a) {
+                    smallest = std::min(smallest, f[a].lnPhi[i]);
+                }
+                Scalar sum = 0.0;
+                for (int a = 0; a < m; ++a) {
+                    dn[a][i][1 + i]
+                        = result.fractions[slots[a]] * std::exp(smallest - f[a].lnPhi[i]);
+                    sum += dn[a][i][1 + i];
+                }
+                for (int a = 0; a < m; ++a) {
+                    dn[a][i][1 + i] /= sum;
+                }
             }
             // The unknown a * s + b is the logarithm of the mole number of
             // component shared[b] in phase a; phase 0 is the reference.
@@ -982,16 +1012,17 @@ private:
                 for (int a = 1; a < m; ++a, ++row) {
                     for (int bb = 0; bb < s; ++bb) {
                         const int k = shared[bb];
-                        J[row * size + a * s + bb] += f[a][i][k] * moles[a][k];
-                        J[row * size + bb] -= f[0][i][k] * moles[0][k];
+                        J[row * size + a * s + bb] += f[a].dlnf[i][k] * moles[a][k];
+                        J[row * size + bb] -= f[0].dlnf[i][k] * moles[0][k];
                     }
-                    rhs[row * numParameters] = f[0][i][numComponents] - f[a][i][numComponents];
+                    rhs[row * numParameters]
+                        = f[0].dlnf[i][numComponents] - f[a].dlnf[i][numComponents];
                     rhs[row * numParameters + temperatureParameter]
-                        = f[0][i][numComponents + 1] - f[a][i][numComponents + 1];
+                        = f[0].dlnf[i][numComponents + 1] - f[a].dlnf[i][numComponents + 1];
                     for (int k = 0; k < numComponents; ++k) {
-                        if (c.z[k] > 0.0 && !c.shared[k]) {
-                            rhs[row * numParameters + 1 + k] = (ionPhase == 0 ? f[0][i][k] : 0.0)
-                                - (ionPhase == a ? f[a][i][k] : 0.0);
+                        if (!c.shared[k]) {
+                            rhs[row * numParameters + 1 + k] = f[0].dlnf[i][k] * dn[0][k][1 + k]
+                                - f[a].dlnf[i][k] * dn[a][k][1 + k];
                         }
                     }
                 }
@@ -1269,7 +1300,8 @@ private:
                 }
             }
             for (int a = 0; a < size; ++a) {
-                scale[a] = 1.0 / std::sqrt(std::max(std::abs(H[a * size + a]), Scalar {1e-300}));
+                const Scalar diagonal = std::abs(H[a * size + a]);
+                scale[a] = 1.0 / std::sqrt(std::max(diagonal, std::numeric_limits<Scalar>::min()));
             }
             std::vector<Scalar> L(size * size);
             bool factored = false;

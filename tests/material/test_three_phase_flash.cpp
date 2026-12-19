@@ -215,6 +215,52 @@ checkEquilibrium(const EOS& eos,
     }
 }
 
+// Differentiate into the feed from zero, keeping the same phases.
+template <int numComponents>
+void
+checkTraceDerivative(const Flash<numComponents>& flash,
+                     const typename Flash<numComponents>::ComponentVector& feed,
+                     const int trace,
+                     const int phases)
+{
+    using Eval = Opm::DenseAd::Evaluation<Scalar, 1>;
+    constexpr Scalar T = 323.15;
+    constexpr Scalar p = 50e5;
+    constexpr Scalar h = 1e-8;
+    std::array<Eval, numComponents> z;
+    for (int i = 0; i < numComponents; ++i) {
+        z[i] = feed[i];
+    }
+    z[trace] = Eval::createVariable(0.0, 0);
+    const auto split = flash.solve(T, Eval(p), z);
+    BOOST_REQUIRE_EQUAL(split.result.numPresent(), phases);
+    auto perturbed = feed;
+    perturbed[trace] = h;
+    const auto next = flash.solve(T, p, perturbed);
+    BOOST_REQUIRE(next.present == split.result.present);
+    // The Debye-Hückel correction at zero salinity is proportional to
+    // sqrt(h) in the difference quotient. Extrapolate it away.
+    perturbed[trace] = h / 4;
+    const auto near = flash.solve(T, p, perturbed);
+    BOOST_REQUIRE(near.present == split.result.present);
+    const auto check = [](const Eval& value, const Scalar fine, const Scalar coarse) {
+        const Scalar difference = (8 * (fine - value.value()) - (coarse - value.value())) / h;
+        BOOST_CHECK_SMALL(value.derivative(0) - difference, 1e-5);
+    };
+    Eval total = 0.0;
+    Eval recovered = 0.0;
+    for (int j = 0; j < Flash<numComponents>::numPhases; ++j) {
+        total += split.fractions[j];
+        recovered += split.fractions[j] * split.compositions[j][trace];
+        check(split.fractions[j], near.fractions[j], next.fractions[j]);
+        for (int i = 0; i < numComponents; ++i) {
+            check(split.compositions[j][i], near.compositions[j][i], next.compositions[j][i]);
+        }
+    }
+    BOOST_CHECK_SMALL(total.derivative(0), 1e-10);
+    BOOST_CHECK_CLOSE_FRACTION(recovered.derivative(0), 1.0, 1e-10);
+}
+
 } // namespace
 
 // Water, methane and n-decane, against NeqSim 3.7.0 (SystemSrkCPAstatoil,
@@ -243,6 +289,9 @@ BOOST_AUTO_TEST_CASE(WaterMethaneDecane)
                     {0.016043, 190.56, 45.99e5, 9.86e-5, 0.0115},
                     {0.142285, 617.7, 21.1e5, 6.03e-4, 0.4884}}},
                   0);
+
+    checkTraceDerivative(flash, {0.0, 1.0, 0.0}, 2, 1);
+    checkTraceDerivative(flash, {0.3, 0.7, 0.0}, 2, 2);
 
     struct Reference
     {
@@ -414,6 +463,16 @@ using Brine = Opm::GenericOilGasWaterFluidSystem<Scalar, 4, false>;
 using BrineOil = Opm::GenericOilGasWaterFluidSystem<Scalar, 5, false>;
 
 } // namespace
+
+BOOST_AUTO_TEST_CASE(FlashInFloat)
+{
+    using FluidSystem = Opm::GenericOilGasWaterFluidSystem<float, 5, false>;
+    initFromDeck<FluidSystem>(deckString(5, brineDeck(true, "EXACT")));
+    const auto flash = FluidSystem::threePhaseFlash(0, 1e-5f);
+    const auto result = flash.solve(323.15f, 1e5f, {0.0f, 1.0f, 0.0f, 0.0f, 0.0f});
+    BOOST_REQUIRE_EQUAL(result.numPresent(), 1);
+    BOOST_CHECK_EQUAL(result.fractions[Flash<5>::vapourPhaseIdx], 1.0f);
+}
 
 // Brine with CO2 and n-decane in three phases: the ions stay in the aqueous
 // phase, and they lower the CO2 it holds.
@@ -627,6 +686,8 @@ BOOST_AUTO_TEST_CASE(Derivatives)
     using Eval = Opm::DenseAd::Evaluation<Scalar, 7>;
     const auto& eos = *BrineOil::eosRegion(0).cpa();
     const F flash(eos, components<BrineOil>(), 0, 1e-13);
+
+    checkTraceDerivative(flash, {0.5, 0.3, 0.2, 0.0, 0.0}, 3, 3);
 
     const Scalar T = 323.15;
     const Scalar ions = 0.5 * 0.018015268;
