@@ -39,6 +39,7 @@
 #define BOOST_TEST_MODULE CPAFlash
 #include <boost/test/unit_test.hpp>
 
+#include <opm/common/Exceptions.hpp>
 #include <opm/material/constraintsolvers/MixtureEnthalpy.hpp>
 #include <opm/material/constraintsolvers/PTFlash.hpp>
 #include <opm/material/constraintsolvers/PTFlashMethod.hpp>
@@ -1305,6 +1306,33 @@ multisaltSplits()
 
 } // namespace
 
+// At this temperature the negative CO2 solvation strength prevents a
+// solution of the site balance at the liquid start, even for dry CO2.
+BOOST_AUTO_TEST_CASE(ColdCO2WithTraceWater)
+{
+    const auto eos = multisaltEos();
+    for (const Scalar water : {0.0, 1e-4}) {
+        const std::array<Scalar, 6> x {water, 0.0, 1.0 - water, 0.0, 0.0, 0.0};
+        const auto gas = eos.phaseProperties(280.15, 1e5, x);
+        BOOST_CHECK_CLOSE_FRACTION(gas.molarVolume, 0.0231596, 1e-5);
+        BOOST_CHECK(std::isfinite(gas.lnFugacityCoefficients[0]));
+        BOOST_CHECK(std::isfinite(gas.lnFugacityCoefficients[2]));
+    }
+}
+
+// Force a site balance with no positive solution at either starting volume.
+BOOST_AUTO_TEST_CASE(NoValidVolumeRoot)
+{
+    auto eos = multisaltEos();
+    Multisalt::CrossAssociation solvation;
+    solvation.rule = Multisalt::CrossAssociation::Rule::ScaledSelf;
+    solvation.reference = 0;
+    solvation.factor = Multisalt::TemperaturePolynomial {304.4, {-100.0}};
+    eos.setCrossAssociation(0, 2, solvation);
+    const std::array<Scalar, 6> x {0.0, 0.0, 1.0, 0.0, 0.0, 0.0};
+    BOOST_CHECK_THROW(eos.phaseProperties(280.15, 1e5, x), Opm::NumericalProblem);
+}
+
 // The fugacities of both phases of splits of eCPA Flash, and the compressibility
 // factor and static permittivity of the brine. eCPA Flash rounds the physical
 // constants (R = 8.314 J/(mol K), N_A = 6.02e23 1/mol, k_B = 1.38e-23 J/K,
@@ -1316,17 +1344,17 @@ BOOST_AUTO_TEST_CASE(MultisaltFugacities)
     for (const auto& split : multisaltSplits()) {
         BOOST_TEST_CONTEXT("T " << split.T << ", p " << split.p)
         {
-            const auto brine = eos.phaseProperties(split.T, split.p, split.x);
+            const auto liquid = eos.phaseProperties(split.T, split.p, split.x);
             const auto vapour = eos.phaseProperties(split.T, split.p, split.y);
             for (int i = 0; i < 3; ++i) {
                 const auto fugacity = [&](const auto& x, const auto& props) {
                     return x[i] * split.p * std::exp(props.lnFugacityCoefficients[i]) * 1e-5;
                 };
-                BOOST_CHECK_CLOSE(fugacity(split.x, brine), split.fugacities[i], 0.25);
+                BOOST_CHECK_CLOSE(fugacity(split.x, liquid), split.fugacities[i], 0.25);
                 BOOST_CHECK_CLOSE(fugacity(split.y, vapour), split.fugacities[i], 0.25);
             }
-            BOOST_CHECK_CLOSE(split.p * brine.molarVolume / (8.314 * split.T), split.Z, 0.03);
-            BOOST_CHECK_CLOSE(eos.staticPermittivity(split.T, brine.molarVolume, split.x),
+            BOOST_CHECK_CLOSE(split.p * liquid.molarVolume / (8.314 * split.T), split.Z, 0.03);
+            BOOST_CHECK_CLOSE(eos.staticPermittivity(split.T, liquid.molarVolume, split.x),
                               split.permittivity,
                               0.03);
         }

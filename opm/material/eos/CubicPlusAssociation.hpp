@@ -1217,8 +1217,15 @@ private:
             const Scalar v = b / beta;
             const LocalEval vEval = LocalEval::createVariable(v, 0);
             SiteVector<LocalEval> X;
-            siteFractions_(LocalEval(T), vEval, LocalEval(b), x, strengths, root.X, X);
-            const LocalEval pEval = pressure_(LocalEval(T), vEval, localMix, x, X);
+            LocalEval pEval;
+            try {
+                siteFractions_(LocalEval(T), vEval, LocalEval(b), x, strengths, root.X, X);
+                pEval = pressure_(LocalEval(T), vEval, localMix, x, X);
+            } catch (const NumericalProblem&) {
+                // The site balance can fail at this density even when the
+                // other starting volume leads to a valid root.
+                return root;
+            }
             const Scalar f = pEval.value() - p;
             const Scalar dpdv = pEval.derivative(0);
             (f > 0.0 ? upper : lower) = beta;
