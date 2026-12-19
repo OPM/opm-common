@@ -403,19 +403,24 @@ public:
             = Na * e2 / (8.0 * pi * vacuumPermittivity_ * R) / T * bornSum * (1.0 / epsilon - 1.0);
         // The Debye-Hückel term and its first derivatives vanish without ions.
         if (scalarValue(chargeSum) > 0.0) {
-            const Evaluation kappa
-                = sqrt(e2 * Na * chargeSum
-                       / (Constants<Scalar>::kb * vacuumPermittivity_ * T * epsilon * V));
+            // Measure diameters in angstroms and kappa in inverse angstroms.
+            // Keep dimensional constants out of the differentiated quotients
+            // so squaring their denominators stays in range in float.
+            constexpr Scalar length = 1e-10;
+            constexpr Scalar factor
+                = e2 * Na / (Constants<Scalar>::kb * vacuumPermittivity_) * length * length;
+            const Evaluation kappa = sqrt(factor * chargeSum / (T * epsilon * V));
             Evaluation chiSum = 0.0;
             for (int i = 0; i < numComponents; ++i) {
                 const auto& ion = ions_[i];
                 if (ion.charge != 0) {
-                    const Scalar sigma = ion.diameter;
+                    const Scalar sigma = ion.diameter / length;
                     chiSum += n[i] * (ion.charge * ion.charge / (sigma * sigma * sigma))
                         * debyeHuckelSum_(kappa * sigma);
                 }
             }
-            A -= V * chiSum / (4.0 * pi * Na * chargeSum);
+            constexpr Scalar volume = Na * length * length * length;
+            A -= V * chiSum / (4.0 * pi * volume * chargeSum);
         }
         return A;
     }

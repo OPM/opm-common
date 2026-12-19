@@ -1213,10 +1213,12 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             }
 
             for (const auto& ion : props.ions) {
-                eos.setIon(ion.index, {ion.charge, ion.diameter, ion.born_radius});
+                eos.setIon(ion.index, {ion.charge, static_cast<Scalar>(ion.diameter),
+                                       static_cast<Scalar>(ion.born_radius)});
             }
             for (const auto& d : props.dielectrics) {
-                eos.setDielectric(d.index, {d.polarizability_volume, d.dipole_moment,
+                eos.setDielectric(d.index, {static_cast<Scalar>(d.polarizability_volume),
+                                            static_cast<Scalar>(d.dipole_moment),
                                             polynomial(d.index, d.g_factor)});
             }
 

@@ -1123,6 +1123,29 @@ BOOST_AUTO_TEST_CASE(BrineFlashDerivatives)
     }
 }
 
+// The pressure solve differentiates the electrostatic energy with respect to volume.
+BOOST_AUTO_TEST_CASE(BrineVolumeInFloat)
+{
+    const auto properties = []<class S>(S) {
+        using System = Opm::GenericOilGasWaterFluidSystem<S, 4, false>;
+        using Eval = Opm::DenseAd::Evaluation<S, 1>;
+        initFromDeck<System>(deckString(4, paperBrine + "CPA\n EXPLICIT /\n"));
+        const auto& eos = *System::eosRegion(0).cpa();
+        std::array<Eval, 4> x;
+        std::ranges::copy(brine, x.begin());
+        return eos.phaseProperties(Eval(S(323.15)), Eval::createVariable(S(100e5), 0), x);
+    };
+    const auto reference = properties(Scalar {});
+    const auto single = properties(float {});
+    BOOST_CHECK_CLOSE_FRACTION(single.molarVolume.value(), reference.molarVolume.value(), 1e-5);
+    BOOST_CHECK_CLOSE_FRACTION(
+        single.molarVolume.derivative(0), reference.molarVolume.derivative(0), 1e-4);
+    for (int i = 0; i < 4; ++i) {
+        BOOST_CHECK_CLOSE_FRACTION(single.lnFugacityCoefficients[i].value(),
+                                   reference.lnFugacityCoefficients[i].value(), 1e-4);
+    }
+}
+
 // The static permittivity of water in float, whose range does not hold the
 // square of a dipole moment in C m.
 BOOST_AUTO_TEST_CASE(PermittivityInFloat)
