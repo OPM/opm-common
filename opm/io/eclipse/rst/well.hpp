@@ -94,7 +94,7 @@ struct RstWell
     bool glift_active;
     bool glift_alloc_extra_gas;
 
-    // WSOLVENT, unavailable in older and Eclipse-compatible restart files.
+    // Scheduled WSOLVENT fraction. Defaults to zero when OPMWSOLV is absent.
     double solvent_fraction{0.0};
 
     float orat_target;
