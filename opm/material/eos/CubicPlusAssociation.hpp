@@ -43,6 +43,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <tuple>
 #include <utility>
@@ -294,11 +295,18 @@ public:
      * \brief The molar volume and the logarithms of the fugacity coefficients
      *        of a phase.
      *
+     * By default the root of lower Gibbs energy is used. For differences
+     * about a known state, pass its unshifted molar volume to follow the
+     * nearest root across a change of stability.
+     *
      * \throws NumericalProblem when the pressure equation has no root.
      */
     template <class Evaluation, class Composition>
     PhaseProperties<Evaluation>
-    phaseProperties(const Evaluation& T, const Evaluation& p, const Composition& x) const
+    phaseProperties(const Evaluation& T,
+                    const Evaluation& p,
+                    const Composition& x,
+                    const std::optional<Scalar> referenceVolume = std::nullopt) const
     {
         const Scalar Tv = getValue(T);
         const Scalar pv = getValue(p);
@@ -313,15 +321,17 @@ public:
             solveVolume_(Tv, pv, xv, mixv, strengths, /*liquidStart=*/true),
             solveVolume_(Tv, pv, xv, mixv, strengths, /*liquidStart=*/false)};
         const Root* root = nullptr;
-        Scalar gibbs = 0.0;
+        Scalar minimum = 0.0;
         for (const auto& candidate : roots) {
             if (!candidate.converged) {
                 continue;
             }
-            const Scalar g = reducedResidualGibbs_(Tv, pv, xv, mixv, candidate);
-            if (root == nullptr || g < gibbs) {
+            const Scalar criterion = referenceVolume
+                ? std::abs(candidate.v - *referenceVolume)
+                : reducedResidualGibbs_(Tv, pv, xv, mixv, candidate);
+            if (root == nullptr || criterion < minimum) {
                 root = &candidate;
-                gibbs = g;
+                minimum = criterion;
             }
         }
         if (root == nullptr) {

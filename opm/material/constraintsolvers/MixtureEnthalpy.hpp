@@ -66,8 +66,8 @@
  * departurePhaseEnthalpy keeps the value type under the eos_departure model,
  * with the temperature derivative of the residual part in closed form (no
  * step size), so its derivatives in the state's own variables are complete.
- * The cubic-plus-association equation has no closed form, and takes that
- * derivative as a central difference.
+ * For the cubic-plus-association equation an AD state uses a central
+ * difference on the same volume root.
  */
 #ifndef OPM_MIXTURE_ENTHALPY_HPP
 #define OPM_MIXTURE_ENTHALPY_HPP
@@ -84,6 +84,7 @@
 #include <array>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
 
 namespace Opm {
 
@@ -306,9 +307,9 @@ struct MixtureEnthalpy {
      * of the parameter cache, so the derivatives of Z are those of the
      * isothermal flash of the same state.
      *
-     * The cubic-plus-association equation has no closed form: its residual
-     * part is -R T^2 dS/dT with dS/dT the central difference of S over
-     * departureTemperatureStep, on its root of lower Gibbs energy.
+     * For CPA the scalar result uses the temperature derivative of S by AD.
+     * When the state itself carries derivatives, a central difference of S
+     * follows the root selected at the temperature of the state.
      */
     template <class FluidState>
     static typename FluidState::ValueType
@@ -501,16 +502,32 @@ private:
 
         ParamCache paramCache(fluidState.eosRegionIndex());
         if constexpr (requires { paramCache.eosRegion().cpa(); }) {
-            if (paramCache.eosRegion().cpa() != nullptr) {
+            if (const auto* cpa = paramCache.eosRegion().cpa()) {
+                if constexpr (std::is_same_v<Eval, Scalar>) {
+                    return phaseResidualEnthalpy(fluidState, phaseIdx);
+                }
+
+                // The stable root may change between T - h and T + h. Follow
+                // the root at T on both sides, keeping the state derivatives.
+                paramCache.updatePhase(fluidState, phaseIdx);
+                const Scalar volume = getValue(paramCache.molarVolume(phaseIdx));
                 const Eval& T = fluidState.temperature(phaseIdx);
-                FluidState above = fluidState;
-                FluidState below = fluidState;
-                above.setTemperature(T + departureTemperatureStep);
-                below.setTemperature(T - departureTemperatureStep);
-                const Eval dSdT
-                    = (phaseSumLnPhi_(above, phaseIdx) - phaseSumLnPhi_(below, phaseIdx))
-                    / (2.0 * departureTemperatureStep);
-                return -Constants<Scalar>::R * T * T * dSdT;
+                const Eval& p = fluidState.pressure(phaseIdx);
+                std::array<Eval, numComponents> x;
+                for (int i = 0; i < numComponents; ++i) {
+                    x[i] = fluidState.moleFraction(phaseIdx, i);
+                }
+
+                const auto above = cpa->phaseProperties(T + departureTemperatureStep, p, x, volume);
+                const auto below = cpa->phaseProperties(T - departureTemperatureStep, p, x, volume);
+                Eval difference = 0.0;
+                for (int i = 0; i < numComponents; ++i) {
+                    difference += x[i] * (above.lnFugacityCoefficients[i]
+                                         - below.lnFugacityCoefficients[i]);
+                }
+                // The volume translation is independent of temperature.
+                return -Constants<Scalar>::R * T * T * difference / (2 * departureTemperatureStep)
+                       - p * paramCache.phaseVolumeShift(phaseIdx);
             }
         }
 

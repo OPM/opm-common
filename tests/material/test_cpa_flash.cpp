@@ -555,6 +555,40 @@ BOOST_AUTO_TEST_CASE(ExactSolveInFloat)
     }
 }
 
+// The stable volume root changes near 373.07765 K at 1 bar. The central
+// difference used for an AD state straddles that change at both test points.
+BOOST_AUTO_TEST_CASE(DepartureEnthalpyNearBoiling)
+{
+    configure<WaterCO2>({"H2O", "CO2"}, Solver2::Exact);
+    using Enthalpy = Opm::MixtureEnthalpy<Scalar, WaterCO2>;
+    using Eval = Opm::DenseAd::Evaluation<Scalar, 1>;
+    constexpr auto phase = WaterCO2::oilPhaseIdx;
+    const auto state = []<class Value>(const Value& T) {
+        Opm::CompositionalFluidState<Value, WaterCO2> fs;
+        fs.setTemperature(T);
+        fs.setPressure(phase, 1e5);
+        fs.setMoleFraction(phase, 0, 1.0);
+        fs.setMoleFraction(phase, 1, 0.0);
+        return fs;
+    };
+
+    const Opm::CpTable<Scalar, 2> cp {};
+    for (const Scalar T : {373.07755, 373.07775}) {
+        const auto reference = Enthalpy::phaseResidualEnthalpy(state(T), phase);
+        const auto departure = Enthalpy::departurePhaseEnthalpy(
+            state(Eval::createVariable(T, 0)), phase, cp);
+        BOOST_CHECK_CLOSE_FRACTION(Enthalpy::departurePhaseEnthalpy(state(T), phase, cp),
+                                   reference, 1e-6);
+        BOOST_CHECK_CLOSE_FRACTION(departure.value(), reference, 1e-6);
+
+        // A narrower stencil stays on one side of the transition.
+        constexpr Scalar h = 5e-5;
+        const auto derivative = (Enthalpy::phaseResidualEnthalpy(state(T + h), phase)
+                                 - Enthalpy::phaseResidualEnthalpy(state(T - h), phase)) / (2 * h);
+        BOOST_CHECK_CLOSE_FRACTION(departure.derivative(0), derivative, 1e-5);
+    }
+}
+
 // Without association sites, the equation from the deck is its cubic: the
 // same critical properties, acentric factors, OMEGAA, OMEGAB, BIC and SSHIFT,
 // and the same residual enthalpies. At 2000 K the Soave factor of CO2 is
@@ -645,7 +679,7 @@ OMEGAB
                 cpa.correctedMolarVolume[phase], cubic.correctedMolarVolume[cubicPhase], tolerance);
             BOOST_CHECK_CLOSE(
                 cpa.residualEnthalpy[phase], cubic.residualEnthalpy[cubicPhase], tolerance);
-            // A central difference for CPA, the closed form for the cubic.
+            // The AD temperature derivative for CPA, the closed form for the cubic.
             BOOST_CHECK_CLOSE(
                 cpa.departureEnthalpy[phase], cubic.departureEnthalpy[cubicPhase], 1e-5);
             for (int i = 0; i < 3; ++i) {
