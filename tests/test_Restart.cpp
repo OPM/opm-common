@@ -1742,6 +1742,135 @@ namespace {
     }
 } // Anonymous namespace
 
+BOOST_AUTO_TEST_CASE(RestartWellSolventData)
+{
+    auto cse = CaseIO { R"(RUNSPEC
+OIL
+WATER
+GAS
+SOLVENT
+FIELD
+DIMENS
+ 4 1 1 /
+WELLDIMS
+ 2 2 2 2 /
+UNIFOUT
+GRID
+DXV
+ 4*100 /
+DYV
+ 100 /
+DZV
+ 10 /
+DEPTHZ
+ 10*2000 /
+PERMX
+ 4*1 /
+PERMY
+ 4*1 /
+PERMZ
+ 4*1 /
+PORO
+ 4*0.1 /
+SCHEDULE
+RPTRST
+ BASIC=2 /
+WELSPECS
+ 'W2' 'G1' 4 1 2000 'GAS' /
+ 'W1' 'G2' 1 1 2000 'GAS' /
+/
+COMPDAT
+ 'W2' 4 1 1 1 OPEN 1* 32 0.3 3000 /
+ 'W2' 3 1 1 1 OPEN 1* 32 0.3 3000 /
+ 'W1' 1 1 1 1 OPEN 1* 32 0.3 3000 /
+/
+WCONINJE
+ 'W2' GAS OPEN RATE 4000 /
+ 'W1' GAS STOP RATE 5000 /
+/
+WSOLVENT
+ 'W1' 0.4 /
+ 'W2' 1.0 /
+/
+TSTEP
+ 1 /
+END
+)", "SOLVENT" };
+
+    const auto check = [&cse](const bool compatible) {
+        WorkArea test_area { "save_restore_solvent" };
+        cse.es.getIOConfig().setEclCompatibleRST(compatible);
+        {
+            auto writer = EclipseIO { cse.es, cse.es.getInputGrid(), cse.sched, cse.sumcfg };
+            auto summary = SummaryState{TimeService::now(), 0.0};
+            summary.update_well_var("W2", "WNIT", 1250.0);
+            summary.update_well_var("W1", "WNPT", 43.5);
+            summary.update_conn_var("W2", "CNIT", 4, 1200.0);
+            summary.update_conn_var("W2", "CNPT", 3, 17.5);
+            summary.update_group_var("G1", "GNIT", 1250.0);
+            summary.update_group_var("G1", "GNPT", 17.5);
+            summary.update("FNIT", 1700.0);
+            summary.update("FNPT", 61.0);
+
+            // Reverse the dynamic connection order. Rates are in SI, totals in field units.
+            auto wells = data::Wells{};
+            wells["W1"].dynamicStatus = Well::Status::STOP;
+            auto& conns = wells["W2"].connections;
+            conns.resize(2);
+            conns[0].index = 2;
+            conns[0].rates.set(data::Rates::opt::solvent, -0.1);
+            conns[1].index = 3;
+            conns[1].rates.set(data::Rates::opt::solvent, 0.8);
+            writer.writeTimeStep(Action::State{}, WellTestState{}, summary,
+                                 UDQState{}, 1, false, unit::day,
+                                 RestartValue{reservoirStateFieldWells(), wells, {}, {}});
+        }
+
+        auto view = std::make_shared<EclIO::RestartFileView>
+            (std::make_shared<EclIO::ERst>("SOLVENT.UNRST"), 1);
+        BOOST_CHECK_EQUAL(view->hasKeyword<double>("OPMWSOLV"), !compatible);
+        BOOST_CHECK_EQUAL(view->hasKeyword<double>("OPMCSOL"), !compatible);
+        const auto state = RestartIO::RstState::load(std::move(view), cse.es.runspec(), Parser{});
+        BOOST_REQUIRE_EQUAL(state.wells.size(), 2u);
+        for (const auto& rstWell : state.wells) {
+            const auto well = Well{rstWell, 1, 0, cse.es.tracer(), cse.es.getUnits(), std::nullopt};
+            const auto expected = cse.sched.getWell(well.name(), 0).getSolventFraction();
+            BOOST_CHECK_EQUAL(well.getSolventFraction(), compatible ? 0.0 : expected);
+            if (well.name() == "W1") {
+                BOOST_CHECK(well.getStatus() == (compatible ? Well::Status::SHUT : Well::Status::STOP));
+            }
+            else {
+                BOOST_CHECK(well.getStatus() == Well::Status::OPEN);
+            }
+        }
+
+        auto summary = SummaryState{TimeService::now(), 0.0};
+        auto action = Action::State{};
+        const auto restart = RestartIO::load("SOLVENT.UNRST", 1, action, summary, {},
+                                             cse.es, cse.es.getInputGrid(), cse.sched, {});
+        const auto& well = restart.wells.at("W2");
+        for (const auto& [cell, rate] : {std::pair{2, -0.1}, std::pair{3, 0.8}}) {
+            const auto* conn = well.find_connection(cell);
+            BOOST_REQUIRE(conn != nullptr);
+            BOOST_CHECK_CLOSE(conn->rates.get(data::Rates::opt::solvent, 0.0),
+                              compatible ? 0.0 : rate, 1.0e-10);
+        }
+
+        BOOST_CHECK_EQUAL(summary.get_conn_var("W2", "CNIT", 4, 0.0), compatible ? 0.0 : 1200.0);
+        BOOST_CHECK_EQUAL(summary.get_conn_var("W2", "CNPT", 3, 0.0), compatible ? 0.0 : 17.5);
+        BOOST_CHECK_EQUAL(summary.get_group_var("G1", "GNIT", 0.0), compatible ? 0.0 : 1250.0);
+        BOOST_CHECK_EQUAL(summary.get_group_var("G1", "GNPT", 0.0), compatible ? 0.0 : 17.5);
+        BOOST_CHECK_EQUAL(summary.get("FNIT", 0.0), compatible ? 0.0 : 1700.0);
+        BOOST_CHECK_EQUAL(summary.get("FNPT", 0.0), compatible ? 0.0 : 61.0);
+        BOOST_CHECK_EQUAL(summary.get_well_var("W2", "WNIT", 0.0), compatible ? 0.0 : 1250.0);
+        BOOST_CHECK_EQUAL(summary.get_well_var("W1", "WNPT", 0.0), compatible ? 0.0 : 43.5);
+        BOOST_CHECK_EQUAL(summary.get_well_var("W1", "WNIT", 0.0), 0.0);
+    };
+
+    check(false);
+    check(true);
+}
+
 BOOST_AUTO_TEST_CASE(Wells_Parented_to_FIELD)
 {
     const auto cse = CaseIO { R"(RUNSPEC
