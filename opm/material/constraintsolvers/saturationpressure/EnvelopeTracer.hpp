@@ -226,7 +226,8 @@ private:
                 }
                 converged = true;
                 // The trivial zero is not a sign for root bracketing.
-                const auto distance = Common::compositionDistance(Common::normalized(trial.Y), z);
+                const auto w = Common::normalized(trial.Y, trial.sum);
+                const auto distance = Common::compositionDistance(w, z);
                 if (distance > Numerics::distinctCompositionDistance
                     && std::log(trial.sum) > best) {
                     best = std::log(trial.sum);
@@ -256,10 +257,7 @@ private:
         const auto& z = z_;
         const Scalar p = std::exp(end.lnp);
         const CompVec K = Common::wilsonK(Kp_, p);
-        CompVec w = end.Y;
-        for (int c = 0; c < numComponents; ++c) {
-            w[c] /= std::exp(end.f);
-        }
+        const CompVec w = Common::normalized(end.Y, std::exp(end.f));
         const auto kind = Common::boundaryKind(w, z, K);
         if (!kind) {
             return std::nullopt;

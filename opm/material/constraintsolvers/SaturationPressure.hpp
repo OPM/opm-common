@@ -298,51 +298,40 @@ private:
             Common::setPressure(fs, p);
             const auto trial = Trial::solve(fs, z, knownPhaseIdx, incipientPhaseIdx, Y,
                                             Trial::maxSubstitutions);
-            if (trial.status == Trial::Status::Failed) {
+            if (trial.status == Trial::Status::Failed || !Numerics::positiveFinite(trial.sum)) {
                 return std::nullopt;
             }
             Y = trial.Y;
-            const bool converged = trial.status == Trial::Status::Converged;
-            const bool rootsDistinct = converged && Common::rootsDistinctAtComposition(fs, z);
+            if (trial.status == Trial::Status::Unconverged) {
+                // Only a converged trial can update the bracket or certify a root.
+                p = search.fixedPointStep(p, std::log(trial.sum));
+                continue;
+            }
 
-            if (converged && Common::isTrivial(Y, z) && !rootsDistinct) {
+            const bool rootsDistinct = Common::rootsDistinctAtComposition(fs, z);
+            if (Common::isTrivial(Y, z) && !rootsDistinct) {
                 rejectPressure();
                 continue;
             }
-
-            const Scalar sum = trial.sum;
-            if (!Numerics::positiveFinite(sum)) {
-                return std::nullopt;
-            }
-            // S = 1 marks a saturation point only at fugacity equality.
-            if (converged && std::abs(sum - 1.0) < Numerics::boundaryResidualTolerance) {
-                CompVec incipient;
-                for (int c = 0; c < numComponents; ++c) {
-                    incipient[c] = Y[c] / sum;
-                }
-                const CompVec K = Common::wilsonK(Kp, p);
-                if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
-                    switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K)) {
-                    case Stability::Stable:
-                        return SaturationPoint{branch.kind, p, incipient};
-                    case Stability::Indeterminate:
-                        return std::nullopt;
-                    case Stability::Unstable:
-                        break;
-                    }
-                }
-                rejectPressure();
+            if (std::abs(trial.sum - 1.0) >= Numerics::boundaryResidualTolerance) {
+                p = search.advance(p, std::log(trial.sum));
                 continue;
             }
 
-            const Scalar f = std::log(sum);
-            if (!converged) {
-                // An unconverged trial steers the next pressure but leaves the
-                // bracket alone.
-                p = search.fixedPointStep(p, f);
-                continue;
+            // At S = 1, certify the branch and the stability of the known phase.
+            const CompVec incipient = Common::normalized(Y, trial.sum);
+            const CompVec K = Common::wilsonK(Kp, p);
+            if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
+                switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K)) {
+                case Stability::Stable:
+                    return SaturationPoint{branch.kind, p, incipient};
+                case Stability::Indeterminate:
+                    return std::nullopt;
+                case Stability::Unstable:
+                    break;
+                }
             }
-            p = search.advance(p, f);
+            rejectPressure();
         }
         return std::nullopt;
     }

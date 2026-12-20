@@ -128,7 +128,12 @@ struct Common
     // the tolerance.
     static CompVec normalized(const CompVec& z)
     {
-        const Scalar sum = std::accumulate(z.begin(), z.end(), Scalar{0});
+        return normalized(z, std::accumulate(z.begin(), z.end(), Scalar{0}));
+    }
+
+    // Stationary trials already supply the sum of the amounts.
+    static CompVec normalized(const CompVec& z, const Scalar sum)
+    {
         if (!Numerics::positiveFinite(sum)) {
             return z;
         }
