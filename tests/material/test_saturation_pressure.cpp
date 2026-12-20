@@ -41,6 +41,7 @@
 
 #include <opm/material/constraintsolvers/SaturationPressure.hpp>
 #include <opm/material/constraintsolvers/saturationpressure/Common.hpp>
+#include <opm/material/constraintsolvers/saturationpressure/EnvelopeTracer.hpp>
 #include <opm/material/constraintsolvers/saturationpressure/PressureSearch.hpp>
 #include <opm/material/constraintsolvers/saturationpressure/StationaryTrial.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
@@ -259,6 +260,34 @@ BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
     BOOST_CHECK(solve({0.0, 0.99, 0.0}).status == Trial::Status::Failed);
     BOOST_CHECK(solve({0.0, 0.99, std::numeric_limits<Scalar>::infinity()}).status
                 == Trial::Status::Failed);
+}
+
+BOOST_AUTO_TEST_CASE(EnvelopeTracerFindsTheSameDewPointFromEitherBoundary)
+{
+    using BoundaryKind = Opm::SaturationPressureDetail::BoundaryKind;
+    using Tracer = Opm::SaturationPressureDetail::EnvelopeTracer<Scalar, FluidSystem>;
+
+    // Trace the ordinary CO2/methane envelope from DewSearchRejectsBubbleBoundary
+    // directly, even when the pressure scans can find both points on their own.
+    constexpr Scalar temp = 200.0;
+    const CompVec z{0.20, 0.80, 0.0};
+    Scalar pBubble{};
+    CompVec vapor{};
+    BOOST_REQUIRE(SatP::bubblePressure(z, temp, /*eosRegionIdx=*/0, pBubble, vapor));
+
+    const Tracer tracer(z, temp, /*eosRegionIdx=*/0);
+    const auto dew = tracer.dewPoint({BoundaryKind::Bubble, pBubble, vapor});
+    BOOST_REQUIRE(dew);
+    BOOST_CHECK(dew->kind == BoundaryKind::Dew);
+    BOOST_CHECK_CLOSE(dew->pressure / 1.0e5, 12.72152110, 1.0e-4);
+    BOOST_CHECK_GT(dew->incipient[0], z[0]);
+
+    // Tracing back up to the bubble boundary confirms the original dew seed.
+    const auto confirmed = tracer.dewPoint(*dew);
+    BOOST_REQUIRE(confirmed);
+    BOOST_CHECK(confirmed->kind == BoundaryKind::Dew);
+    BOOST_CHECK_EQUAL(confirmed->pressure, dew->pressure);
+    BOOST_CHECK(confirmed->incipient == dew->incipient);
 }
 
 BOOST_AUTO_TEST_CASE(BubblePressureOilZone)
