@@ -36,6 +36,7 @@
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <variant>
 
 namespace Opm::SaturationPressureDetail {
 
@@ -106,29 +107,30 @@ public:
         // including a high-pressure seed and a sub-bar dew point.
         int budget = 400;
         auto walk = walk_(dir, budget, *entry, step);
-        while (walk.status == WalkStatus::Stalled) {
-            if (std::abs(walk.inside.f) < Numerics::boundaryResidualTolerance) {
-                if (auto point = dewPointAt_(walk.inside, seed)) {
+        while (const auto* stalled = std::get_if<Stalled>(&walk)) {
+            const auto& inside = stalled->inside;
+            if (std::abs(inside.f) < Numerics::boundaryResidualTolerance) {
+                if (auto point = dewPointAt_(inside, seed)) {
                     return point;
                 }
             }
-            const auto next = probePastGap_(walk.inside, dir);
+            const auto next = probePastGap_(inside, dir);
             if (!next) {
                 return std::nullopt;
             }
             if (next->f <= 0.0) {
-                walk = {WalkStatus::Bracketed, walk.inside, next};
+                walk = Bracket{inside, *next};
             }
             else {
                 // Resume beyond the gap with the remaining iteration budget.
                 walk = walk_(dir, budget, *next, initialWalkStep_);
             }
         }
-        if (walk.status == WalkStatus::BudgetExhausted) {
-            return std::nullopt;
+        if (const auto* bracket = std::get_if<Bracket>(&walk)) {
+            const auto end = refineBracket_(*bracket);
+            return end ? dewPointAt_(*end, seed) : std::nullopt;
         }
-        const auto end = refineBracket_(walk.inside, *walk.outside);
-        return end ? dewPointAt_(*end, seed) : std::nullopt;
+        return std::nullopt;
     }
 
 private:
@@ -141,14 +143,20 @@ private:
         CompVec Y;
     };
 
-    enum class WalkStatus { Bracketed, Stalled, BudgetExhausted };
-
-    struct WalkResult
+    struct Bracket
     {
-        WalkStatus status;
         TracePoint inside;
-        std::optional<TracePoint> outside; // Present only when bracketed.
+        TracePoint outside;
     };
+
+    struct Stalled
+    {
+        TracePoint inside;
+    };
+
+    struct BudgetExhausted {};
+
+    using WalkResult = std::variant<Bracket, Stalled, BudgetExhausted>;
 
     // The phase whose EOS root has the lower molar Gibbs energy for z, from
     // the sign of sum_i z_i ln(phi_i^L / phi_i^V).
@@ -304,10 +312,10 @@ private:
 
     // The residual at the given fraction of a bracket, started from trial
     // amounts interpolated in log space, which keeps them positive.
-    std::optional<TracePoint> bracketResidual_(const TracePoint& inside,
-                                               const TracePoint& outside,
+    std::optional<TracePoint> bracketResidual_(const Bracket& bracket,
                                                const Scalar fraction) const
     {
+        const auto& [inside, outside] = bracket;
         CompVec Y{};
         for (int c = 0; c < numComponents; ++c) {
             if (z_[c] > 0.0) {
@@ -328,9 +336,9 @@ private:
      *
      * \return the first point within the pressure and residual tolerances.
      */
-    std::optional<TracePoint> refineBracket_(TracePoint inside,
-                                             TracePoint outside) const
+    std::optional<TracePoint> refineBracket_(Bracket bracket) const
     {
+        auto& [inside, outside] = bracket;
         constexpr Scalar minSecantFraction = 0.1;
         constexpr Scalar maxSecantFraction = 0.9;
         constexpr int maxAlternateLevels = 4;
@@ -338,10 +346,10 @@ private:
         for (int iter = 0; iter < maxBoundarySteps; ++iter) {
             const Scalar secant = std::clamp(inside.f / (inside.f - outside.f),
                                              minSecantFraction, maxSecantFraction);
-            auto mid = bracketResidual_(inside, outside, secant);
+            auto mid = bracketResidual_(bracket, secant);
             for (int level = 1; !mid && level <= maxAlternateLevels; ++level) {
                 for (int numerator = 1; !mid && numerator < (1 << level); numerator += 2) {
-                    mid = bracketResidual_(inside, outside,
+                    mid = bracketResidual_(bracket,
                                            std::ldexp(static_cast<Scalar>(numerator), -level));
                 }
             }
@@ -396,17 +404,17 @@ private:
             if (!next) {
                 step *= 0.5;
                 if (step < Numerics::boundaryPressureTolerance) {
-                    return {WalkStatus::Stalled, inside, std::nullopt};
+                    return Stalled{inside};
                 }
                 continue;
             }
             if (next->f <= 0.0) {
-                return {WalkStatus::Bracketed, inside, next};
+                return Bracket{inside, *next};
             }
             inside = *next;
             step = std::min(maxWalkStride_, Scalar{2} * step);
         }
-        return {WalkStatus::BudgetExhausted, inside, std::nullopt};
+        return BudgetExhausted{};
     }
 
     // The dew point to report when the trace from seed ends at end, if end
