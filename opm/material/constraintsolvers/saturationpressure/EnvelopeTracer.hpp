@@ -90,14 +90,12 @@ public:
      * boundary.
      *
      * \param[in] seed The known boundary and its equilibrium composition.
-     * \param[in] seedKind Kind of the known boundary.
      * \return the dew point with its incipient liquid, if continuation found
      *         and certified one.
      */
-    std::optional<SaturationPoint> dewPoint(const SaturationPoint& seed,
-                                            const BoundaryKind seedKind) const
+    std::optional<SaturationPoint> dewPoint(const SaturationPoint& seed) const
     {
-        const Scalar dir = seedKind == BoundaryKind::Bubble ? Scalar{-1} : Scalar{1};
+        const Scalar dir = seed.kind == BoundaryKind::Bubble ? Scalar{-1} : Scalar{1};
         Scalar step = initialWalkStep_;
         const auto entry = enterEnvelope_(seed, dir, step);
         if (!entry) {
@@ -110,7 +108,7 @@ public:
         auto walk = walk_(dir, budget, *entry, step);
         while (walk.status == WalkStatus::Stalled) {
             if (std::abs(walk.inside.f) < Numerics::boundaryResidualTolerance) {
-                if (auto point = dewPointAt_(walk.inside, seed, seedKind)) {
+                if (auto point = dewPointAt_(walk.inside, seed)) {
                     return point;
                 }
             }
@@ -130,7 +128,7 @@ public:
             return std::nullopt;
         }
         const auto end = refineBracket_(walk.inside, *walk.outside);
-        return end ? dewPointAt_(*end, seed, seedKind) : std::nullopt;
+        return end ? dewPointAt_(*end, seed) : std::nullopt;
     }
 
 private:
@@ -150,13 +148,6 @@ private:
         WalkStatus status;
         TracePoint inside;
         std::optional<TracePoint> outside; // Present only when bracketed.
-    };
-
-    // A certified boundary of the traced envelope, and its kind.
-    struct EnvelopeBoundary
-    {
-        SaturationPoint point;
-        BoundaryKind kind;
     };
 
     // The phase whose EOS root has the lower molar Gibbs energy for z, from
@@ -252,7 +243,7 @@ private:
      * required to be distinct: they coincide at a critical endpoint, which is
      * one of the boundaries the trace exists to reach.
      */
-    std::optional<EnvelopeBoundary> certifyBoundary_(const TracePoint& end) const
+    std::optional<SaturationPoint> certifyBoundary_(const TracePoint& end) const
     {
         const auto& z = z_;
         const Scalar p = std::exp(end.lnp);
@@ -292,7 +283,7 @@ private:
         if (Trial::knownPhaseStability(fs, z, knownPhase, K) != Stability::Stable) {
             return std::nullopt;
         }
-        return EnvelopeBoundary{SaturationPoint{p, w}, *kind};
+        return SaturationPoint{*kind, p, w};
     }
 
     // A fixed-pressure trial can fail over a finite interval even though the
@@ -421,18 +412,17 @@ private:
     // The dew point to report when the trace from seed ends at end, if end
     // is a certified boundary.
     std::optional<SaturationPoint> dewPointAt_(const TracePoint& end,
-                                               const SaturationPoint& seed,
-                                               const BoundaryKind seedKind) const
+                                               const SaturationPoint& seed) const
     {
         const auto boundary = certifyBoundary_(end);
         if (!boundary) {
             return std::nullopt;
         }
         if (boundary->kind == BoundaryKind::Dew) {
-            return boundary->point;
+            return boundary;
         }
         // A bubble boundary confirms the original dew point, if there was one.
-        if (seedKind == BoundaryKind::Dew) {
+        if (seed.kind == BoundaryKind::Dew) {
             return seed;
         }
         return std::nullopt;

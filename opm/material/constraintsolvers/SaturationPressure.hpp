@@ -170,11 +170,8 @@ private:
         // A lower root alone is a seed, not a fallback answer: follow the
         // envelope up to its upper dew or bubble boundary. When both dew scans
         // miss a narrow envelope, trace down from its bubble boundary instead.
-        if (lower) {
-            return Tracer(z, temp, eosRegionIdx).dewPoint(*lower, BoundaryKind::Dew);
-        }
-        if (bubble) {
-            return Tracer(z, temp, eosRegionIdx).dewPoint(*bubble, BoundaryKind::Bubble);
+        if (const auto& seed = lower ? lower : bubble) {
+            return Tracer(z, temp, eosRegionIdx).dewPoint(*seed);
         }
         return std::nullopt;
     }
@@ -327,7 +324,7 @@ private:
                 if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
                     switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K)) {
                     case Stability::Stable:
-                        return SaturationPoint{p, incipient};
+                        return SaturationPoint{branch.kind, p, incipient};
                     case Stability::Indeterminate:
                         return std::nullopt;
                     case Stability::Unstable:

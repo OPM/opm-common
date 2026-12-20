@@ -101,9 +101,10 @@ struct Common
     using Matrix = Dune::FieldMatrix<Scalar, numComponents, numComponents>;
     using CompVec = std::array<Scalar, numComponents>;
 
-    // A saturation pressure and the composition of the incipient phase there.
+    // A certified boundary and the composition of its incipient phase.
     struct SaturationPoint
     {
+        BoundaryKind kind;
         Scalar pressure;
         CompVec incipient;
     };
