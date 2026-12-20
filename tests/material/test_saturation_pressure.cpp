@@ -211,6 +211,28 @@ BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
     BOOST_CHECK_CLOSE(down.fixedPointStep(74.0, -2.0), std::sqrt(72.0 * 81.0), 1.e-10);
 }
 
+BOOST_AUTO_TEST_CASE(PressureSearchKeepsTheLastConvergedTrialForTheSecant)
+{
+    PressureSearch search(ScanDirection::FromAbove);
+    search.advance(64.0, 0.3);
+    BOOST_CHECK_CLOSE(search.reject(144.0), 96.0, 1.e-10);
+    BOOST_CHECK_CLOSE(search.fixedPointStep(96.0, std::log(100.0 / 96.0)), 100.0, 1.e-10);
+
+    // Neither the rejection nor the unconverged step changes the secant history.
+    // The secant through (ln 64, 0.3) and (ln 100, 0.1) reaches zero at ln 125.
+    BOOST_CHECK_CLOSE(search.advance(100.0, 0.1), 125.0, 1.e-10);
+}
+
+BOOST_AUTO_TEST_CASE(PressureSearchFromBelowRequiresAPositiveSecantSlope)
+{
+    PressureSearch search(ScanDirection::FromBelow);
+    search.advance(64.0, -0.3);
+    BOOST_CHECK_CLOSE(search.advance(100.0, -0.1), 125.0, 1.e-10);
+
+    // A falling residual sends the search back to the upward fixed-point step.
+    BOOST_CHECK_CLOSE(search.advance(125.0, -0.2), 125.0 * std::exp(0.2), 1.e-10);
+}
+
 BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
 {
     using Common = Opm::SaturationPressureDetail::Common<Scalar, FluidSystem>;
