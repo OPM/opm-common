@@ -34,7 +34,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <optional>
 #include <variant>
 
@@ -209,37 +208,34 @@ private:
         // Neighbouring pressures supply close starting amounts, so Newton
         // steps take over early.
         constexpr int traceSubstitutions = 8;
-        Scalar best = -std::numeric_limits<Scalar>::infinity();
-        CompVec bestY{};
-        bool complete = true;
+        const CompVec K = Common::wilsonK(Kp_, p);
+        std::optional<TracePoint> best;
+        bool bothPhasesConverged = true;
         for (const unsigned trialPhase : {oilPhaseIdx, gasPhaseIdx}) {
-            bool converged = false;
-            for (const bool wilsonStart : {false, true}) {
-                CompVec candidate = Y;
-                if (wilsonStart) {
-                    candidate = Common::trialAmounts(Common::wilsonK(Kp_, p), z, trialPhase);
-                }
-                const auto trial = Trial::solve(fs, z, *knownPhase, trialPhase, candidate,
+            bool phaseConverged = false;
+            const CompVec wilsonStart = Common::trialAmounts(K, z, trialPhase);
+            for (const auto& start : {Y, wilsonStart}) {
+                const auto trial = Trial::solve(fs, z, *knownPhase, trialPhase, start,
                                                 traceSubstitutions);
                 if (trial.status != Trial::Status::Converged) {
                     continue;
                 }
-                converged = true;
-                // The trivial zero is not a sign for root bracketing.
+                // A trivial trial counts towards phase convergence but its
+                // zero residual cannot bracket a boundary.
+                phaseConverged = true;
                 const auto w = Common::normalized(trial.Y, trial.sum);
-                const auto distance = Common::compositionDistance(w, z);
-                if (distance > Numerics::distinctCompositionDistance
-                    && std::log(trial.sum) > best) {
-                    best = std::log(trial.sum);
-                    bestY = trial.Y;
+                const Scalar f = std::log(trial.sum);
+                if (Common::compositionDistance(w, z) > Numerics::distinctCompositionDistance
+                    && (!best || f > best->f)) {
+                    best = TracePoint{lnp, f, trial.Y};
                 }
             }
-            complete = complete && converged;
+            bothPhasesConverged = bothPhasesConverged && phaseConverged;
         }
-        if (!std::isfinite(best) || (best <= 0.0 && !complete)) {
+        if (!best || !std::isfinite(best->f) || (best->f <= 0.0 && !bothPhasesConverged)) {
             return std::nullopt;
         }
-        return TracePoint{lnp, best, bestY};
+        return best;
     }
 
     /*!
