@@ -75,12 +75,12 @@ public:
         }
 
         const Scalar lnp = std::log(p);
-        Scalar lnpNext{};
-        if (!regulaFalsi_(lnpNext) && !secant_(lnp, f, lnpNext)) {
-            lnpNext = lnp + (fromAbove_ ? f : -f);
+        auto lnpNext = regulaFalsi_();
+        if (!lnpNext) {
+            lnpNext = secant_(lnp, f);
         }
         previous_ = SecantPoint{lnp, f};
-        return limited_(p, lnp, lnpNext);
+        return limited_(p, lnp, lnpNext.value_or(fixedPointLogPressure_(lnp, f)));
     }
 
     // A trivial or rejected root moves the outside end without a residual.
@@ -97,7 +97,7 @@ public:
     Scalar fixedPointStep(const Scalar p, const Scalar f) const
     {
         const Scalar lnp = std::log(p);
-        return limited_(p, lnp, lnp + (fromAbove_ ? f : -f));
+        return limited_(p, lnp, fixedPointLogPressure_(lnp, f));
     }
 
 private:
@@ -145,36 +145,40 @@ private:
         lastSide_ = Side::Outside;
     }
 
-    bool regulaFalsi_(Scalar& lnpNext) const
+    std::optional<Scalar> regulaFalsi_() const
     {
         if (!inside_ || !outside_ || !outside_->residual) {
-            return false;
+            return std::nullopt;
         }
         const Scalar fIn = inside_->residual;
         const Scalar fOut = *outside_->residual;
         if (fIn == fOut) {
-            return false;
+            return std::nullopt;
         }
         const Scalar lnpIn = std::log(inside_->pressure);
         const Scalar lnpOut = std::log(outside_->pressure);
-        lnpNext = lnpOut - fOut * (lnpIn - lnpOut) / (fIn - fOut);
-        return true;
+        return lnpOut - fOut * (lnpIn - lnpOut) / (fIn - fOut);
     }
 
     // S grows towards the root: as pressure falls from above, or rises
     // from below. Only a slope of that sign gives a secant step.
-    bool secant_(const Scalar lnp, const Scalar f, Scalar& lnpNext) const
+    std::optional<Scalar> secant_(const Scalar lnp, const Scalar f) const
     {
         if (!previous_ || lnp == previous_->lnp) {
-            return false;
+            return std::nullopt;
         }
         const Scalar slope = (f - previous_->residual) / (lnp - previous_->lnp);
         const bool slopeOk = fromAbove_ ? (slope < -Numerics::nonlinearTolerance)
                                         : (slope > Numerics::nonlinearTolerance);
-        if (slopeOk) {
-            lnpNext = lnp - f / slope;
+        if (!slopeOk) {
+            return std::nullopt;
         }
-        return slopeOk;
+        return lnp - f / slope;
+    }
+
+    Scalar fixedPointLogPressure_(const Scalar lnp, const Scalar f) const
+    {
+        return lnp + (fromAbove_ ? f : -f);
     }
 
     // Limit the step from lnp to a factor of two, then move a proposal
@@ -183,8 +187,7 @@ private:
     {
         Scalar pNext = std::exp(lnp + Numerics::limitLogStep(lnpNext - lnp));
         if (inside_ && outside_) {
-            const Scalar lo = std::min(inside_->pressure, outside_->pressure);
-            const Scalar hi = std::max(inside_->pressure, outside_->pressure);
+            const auto [lo, hi] = std::minmax(inside_->pressure, outside_->pressure);
             if (!(pNext > lo && pNext < hi)) {
                 pNext = std::sqrt(lo * hi);
             }
