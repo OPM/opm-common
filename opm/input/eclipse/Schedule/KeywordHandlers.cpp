@@ -34,11 +34,13 @@
 #include <opm/input/eclipse/Schedule/ScheduleStatic.hpp>
 #include <opm/input/eclipse/Schedule/SummaryState.hpp>
 #include <opm/input/eclipse/Schedule/Tuning.hpp>
+#include <opm/input/eclipse/Schedule/VFPProdTable.hpp>
 
 #include <opm/input/eclipse/Deck/DeckItem.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
 #include <opm/input/eclipse/EclipseState/Grid/EclipseGrid.hpp>
+#include <opm/input/eclipse/EclipseState/Phase.hpp>
 
 #include <opm/input/eclipse/Parser/ParserKeywords/E.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/F.hpp>
@@ -474,11 +476,55 @@ void handleVFPINJ(HandlerContext& handlerContext)
     handlerContext.state().vfpinj.update( std::move(table) );
 }
 
+/// Handle the VFPPROD keyword: create the production VFP table and register it
+/// in the schedule state.
+///
+/// In a run without an oil phase the oil rate is zero, so a table given in
+/// terms of oil cannot be evaluated. Such a table would give a meaningless
+/// BHP and any well using it would silently produce nothing, so it is
+/// rejected when the keyword is read. A table is rejected if
+///  - its flow type is FLO=OIL, or
+///  - its water fraction type is WFR=WOR and the WFR axis has more than one
+///    value, or
+///  - its gas fraction type is GFR=GOR and the GFR axis has more than one
+///    value.
+///
+/// A ratio axis with a single value is accepted, because the lookup does not
+/// interpolate in that axis and the ratio therefore has no effect on the BHP.
+///
+/// @param[in,out] handlerContext  Keyword, schedule state and static schedule
+///                                data. The new table is stored in the state.
+///
+/// @throws OpmInputError if the run has no oil phase and the table depends on
+///         oil.
 void handleVFPPROD(HandlerContext& handlerContext)
 {
     auto table = VFPProdTable(handlerContext.keyword,
                               handlerContext.static_schedule().gaslift_opt_active,
                               handlerContext.static_schedule().m_unit_system);
+
+    if (!handlerContext.static_schedule().m_runspec.phases().active(Phase::OIL)) {
+        std::string oil_terms;
+        if (table.getFloType() == VFPProdTable::FLO_TYPE::FLO_OIL) {
+            oil_terms += " FLO=OIL";
+        }
+        if (table.getWFRType() == VFPProdTable::WFR_TYPE::WFR_WOR
+            && table.getWFRAxis().size() > 1) {
+            oil_terms += " WFR=WOR";
+        }
+        if (table.getGFRType() == VFPProdTable::GFR_TYPE::GFR_GOR
+            && table.getGFRAxis().size() > 1) {
+            oil_terms += " GFR=GOR";
+        }
+        if (!oil_terms.empty()) {
+            throw OpmInputError(fmt::format("VFPPROD table {} depends on oil ({}), but the oil phase "
+                                            "is not active in this run. Define the table in terms that "
+                                            "do not depend on oil, e.g. FLO=GAS, WFR=WGR and GFR=OGR.",
+                                            table.getTableNum(), oil_terms.substr(1)),
+                                handlerContext.keyword.location());
+        }
+    }
+
     handlerContext.state().events().addEvent( ScheduleEvents::VFPPROD_UPDATE );
     handlerContext.state().vfpprod.update( std::move(table) );
 }
