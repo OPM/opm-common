@@ -158,10 +158,18 @@ load_block_concentration(const std::string&            array_name,
 }
 
 // One table per tracer region
-std::vector<Opm::TracerVdTable> depthTables(const Opm::DeckKeyword& keyword,
-                                            const double inv_volume,
-                                            Opm::InfoLogger& logger)
+std::vector<Opm::TracerVdTable> depthTables(const Opm::Deck&              deck,
+                                            const Opm::FieldPropsManager& field_props,
+                                            const std::string&            table_name,
+                                            const std::string&            region_name,
+                                            const double                  inv_volume,
+                                            Opm::InfoLogger&              logger)
 {
+    if (!deck.hasKeyword(table_name)) {
+        return {};
+    }
+
+    const auto& keyword = deck[table_name].back();
     logger(keyword.location().format(
         "Loading tracer concentration from {keyword} in {file} line {line}"));
 
@@ -180,6 +188,21 @@ std::vector<Opm::TracerVdTable> depthTables(const Opm::DeckKeyword& keyword,
             throw Opm::OpmInputError {
                 "The first tracer depth table cannot be defaulted", keyword.location()
             };
+        }
+    }
+
+    // Check all active cells before grid distribution. A rank-local error
+    // during initialization could leave other ranks waiting in a collective.
+    if (field_props.has_int(region_name)) {
+        for (const int region : field_props.get_int(region_name)) {
+            if (region < 1 || static_cast<std::size_t>(region) > tables.size()) {
+                throw Opm::OpmInputError {
+                    fmt::format("{} selects region {} outside the range 1..{} for {}.",
+                                region_name, region, tables.size(), table_name),
+                    deck.hasKeyword(region_name) ? deck[region_name].back().location()
+                                                 : keyword.location()
+                };
+            }
         }
     }
 
@@ -276,22 +299,20 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
         auto tracer = TracerEntry{name, unit_string, phase};
         tracer.component = component;
 
+        // Block values take precedence independently for each concentration.
         tracer.free_concentration = load_block_concentration
             ("TBLK" + free_suffix, deck, field_props, inv_volume, logger);
-        if (tracer.free_concentration.has_value()) {
-            if (!compositional) {
-                tracer.solution_concentration = load_block_concentration
-                    ("TBLKS" + name, deck, field_props, inv_volume, logger);
-            }
+        if (!tracer.free_concentration) {
+            tracer.free_tvdp = depthTables(deck, field_props, "TVDP" + free_suffix,
+                                           tracer.free_region(), inv_volume, logger);
         }
-        else if (const auto tracer_table = "TVDP" + free_suffix; deck.hasKeyword(tracer_table)) {
-            tracer.free_tvdp = depthTables(deck[tracer_table].back(), inv_volume, logger);
 
-            if (const auto tracer_table_solution = "TVDPS" + name;
-                !compositional && deck.hasKeyword(tracer_table_solution))
-            {
-                tracer.solution_tvdp
-                    = depthTables(deck[tracer_table_solution].back(), inv_volume, logger);
+        if (!compositional) {
+            tracer.solution_concentration = load_block_concentration
+                ("TBLKS" + name, deck, field_props, inv_volume, logger);
+            if (!tracer.solution_concentration) {
+                tracer.solution_tvdp = depthTables(deck, field_props, "TVDPS" + name,
+                                                   tracer.solution_region(), inv_volume, logger);
             }
         }
 
