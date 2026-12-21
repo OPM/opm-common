@@ -440,6 +440,10 @@ BOOST_AUTO_TEST_CASE(TESTGuideRateModel) {
 
 BOOST_AUTO_TEST_CASE(TESTGuideRateLINCOM) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -460,8 +464,8 @@ GUIDERAT
 LINCOM
   1  2  'FUWCT' /)";
 
-    /* The 'COMB' target mode is not supported */
-    BOOST_CHECK_THROW(create_schedule(input), std::exception);
+    // LINCOM, which the 'COMB' guide rate target mode needs, is not supported
+    check_schedule_throws_with(input, "The LINCOM keyword is not supported");
 }
 
 BOOST_AUTO_TEST_CASE(TESTGuideRate) {
