@@ -1020,6 +1020,87 @@ BOOST_AUTO_TEST_CASE(STORE_THPRES)
     }
 }
 
+BOOST_AUTO_TEST_CASE(Restart_with_only_component_tracers)
+{
+    WorkArea wa{"test_Restart"};
+    namespace OS = ::Opm::EclIO::OutputStream;
+
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+OIL
+GAS
+WATER
+COMPS
+ 2 /
+UNIFOUT
+DIMENS
+ 1 1 2 /
+WELLDIMS
+ 1 2 1 1 /
+GRID
+DXV
+ 100 /
+DYV
+ 100 /
+DZV
+ 2*10 /
+DEPTHZ
+ 4*1000 /
+PORO
+ 2*0.2 /
+PERMX
+ 2*100 /
+PERMY
+ 2*100 /
+PERMZ
+ 2*10 /
+PROPS
+CNAMES
+ C1 CO2 /
+TRACER
+ CT1 CO2 /
+/
+SOLUTION
+TBLKCT1
+ 2*1.0 /
+SCHEDULE
+WELSPECS
+ 'OP_1' 'OP' 1 1 1* 'OIL' /
+/
+COMPDAT
+ 'OP_1' 1 1 1 2 'OPEN' /
+/
+WCONPROD
+ 'OP_1' 'OPEN' 'ORAT' 1000 /
+/
+TSTEP
+ 1 /
+)");
+
+    Setup setup(deck);
+    const auto rset = OS::ResultSet{wa.currentWorkingDirectory(), "CT1"};
+    Action::State action;
+    SummaryState state(TimeService::now(), 0.0);
+    {
+        auto rst = OS::Restart{rset, 1, OS::Formatted{false}, OS::Unified{true}};
+        WellTestState wellTest;
+        UDQState udq(98);
+        auto aquifer = std::optional<RestartIO::Helpers::AggregateAquiferData>{};
+        const auto solution = mkSolution(setup.grid.getNumActive());
+        RestartIO::save(rst, 1, 100, RestartValue{solution, {}, {}, {}},
+                        setup.es, setup.grid, setup.schedule, action, wellTest, state, udq, aquifer);
+    }
+
+    SummaryState restored(TimeService::now(), 0.0);
+    RestartIO::load(OS::outputFileName(rset, "UNRST"), 1, action, restored,
+                    {RestartKey("SWAT", UnitSystem::measure::identity)},
+                    setup.es, setup.grid, setup.schedule, {});
+
+    BOOST_CHECK(!restored.has("WTPTCT1:OP_1"));
+    BOOST_CHECK(!restored.has("WTPTFCT1:OP_1"));
+    BOOST_CHECK(!restored.has("GTPTCT1:OP"));
+    BOOST_CHECK(!restored.has("FTPTCT1"));
+}
+
 BOOST_AUTO_TEST_CASE(Restore_Cumulatives)
 {
     WorkArea wa{"test_Restart"};

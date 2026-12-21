@@ -2726,7 +2726,14 @@ TracerVdTable::TracerVdTable(const Opm::DeckItem& item, double inv_volume, const
 {
     m_schema.addColumn(Opm::ColumnSchema("DEPTH", Table::STRICTLY_INCREASING, Table::DEFAULT_NONE));
     m_schema.addColumn(Opm::ColumnSchema("TRACER_CONCENTRATION", Table::RANDOM, Table::DEFAULT_NONE));
-    SimpleTable::init("TRACERVD", item, tableID, inv_volume);
+    // Convert the depth column to SI. Only the concentrations are scaled by volume.
+    SimpleTable::init("TRACERVD", item, tableID);
+    if (inv_volume != 1.0) {
+        auto& concentration = this->getColumn("TRACER_CONCENTRATION");
+        for (std::size_t row = 0; row < this->numRows(); ++row) {
+            concentration.updateValue(row, concentration[row] * inv_volume, "TRACERVD");
+        }
+    }
 }
 
 const TableColumn&

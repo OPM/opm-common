@@ -1548,9 +1548,7 @@ namespace XGrp {
                     WaterCallback&&          processWaterTracer,
                     HCCallback&&             processHCTracer)
     {
-        auto ix = std::size_t {0};
-
-        ix += processTemperature(&xGroup[ix]);
+        auto ix = processTemperature(xGroup.data());
 
         for (const auto& tracer : tracers) {
             // The restart arrays hold the tracers declared in TRACERS, which

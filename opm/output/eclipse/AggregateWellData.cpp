@@ -1591,9 +1591,7 @@ namespace {
                         WaterCallback&&          processWaterTracer,
                         HCCallback&&             processHCTracer)
         {
-            auto ix = std::size_t {0};
-
-            ix += processTemperature(&xWell[ix]);
+            auto ix = processTemperature(xWell.data());
 
             for (const auto& tracer : tracers) {
                 // The restart arrays hold the tracers declared in TRACERS, which

@@ -37,7 +37,6 @@
 #include <opm/input/eclipse/Deck/DeckItem.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
 
-#include <opm/input/eclipse/Parser/ParserKeywords/C.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/D.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/T.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/V.hpp>
@@ -114,9 +113,21 @@ std::vector<Opm::TracerVdTable> depthTables(const Opm::DeckKeyword& keyword,
         "Loading tracer concentration from {keyword} in {file} line {line}"));
 
     auto tables = std::vector<Opm::TracerVdTable>{};
+    tables.reserve(keyword.size());
     for (std::size_t table = 0; table < keyword.size(); ++table) {
-        tables.emplace_back(keyword.getRecord(table).getItem(0), inv_volume,
-                            static_cast<int>(table));
+        const auto& item = keyword.getRecord(table).getItem(0);
+        if (item.data_size() > 0) {
+            tables.emplace_back(item, inv_volume, static_cast<int>(table));
+        }
+        else if (!tables.empty()) {
+            // As for other simple tables, an empty record repeats the preceding region.
+            tables.push_back(tables.back());
+        }
+        else {
+            throw Opm::OpmInputError {
+                "The first tracer depth table cannot be defaulted", keyword.location()
+            };
+        }
     }
 
     return tables;
@@ -129,7 +140,7 @@ namespace Opm {
 TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
                            const Deck&                        deck,
                            const FieldPropsManager&           field_props,
-                           const bool                         compositional)
+                           const std::vector<std::string>&    components)
 {
     using TR = ParserKeywords::TRACER;
 
@@ -148,14 +159,12 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
     // concentration keywords after the tracer, e.g. TVDPT1. A black-oil run
     // associates it with a phase and has free and solution keywords, e.g.
     // TVDPFT1 and TVDPST1.
-    const auto components = (compositional && deck.hasKeyword<ParserKeywords::CNAMES>())
-        ? deck.get<ParserKeywords::CNAMES>().back().getStringData()
-        : std::vector<std::string>{};
+    const bool compositional = !components.empty();
 
     InfoLogger logger("Tracer tables", 3);
     for (const auto& record : keyword) {
-        const auto& name = record.getItem<TR::NAME>().get<std::string>(0);
-        const auto& fluid = record.getItem<TR::FLUID>().get<std::string>(0);
+        const auto name = record.getItem<TR::NAME>().getTrimmedString(0);
+        const auto fluid = record.getItem<TR::FLUID>().getTrimmedString(0);
 
         auto phase = Phase::OIL;
         auto component = std::optional<std::string>{};
@@ -344,12 +353,13 @@ std::string TracerConfig::get_unit_string(const UnitSystem& unit_system,
                                          const std::string& tracer_kw) const
 {
     if (tracer_kw.length() > 4 ) {
-        // Check two tracer names strings to allow for tracers starting with S or F
+        // Only black-oil tracers have free and solution aliases.
         std::string tracer_name = tracer_kw.substr(4);
         std::string tracer_name2 = tracer_kw.substr(5);
         for (const auto& tracer : tracers) {
             if (tracer.name == tracer_name ||
-                (tracer.name == tracer_name2 && (tracer_kw[4] == 'F' || tracer_kw[4] == 'S'))) {
+                (!tracer.component.has_value() && tracer.name == tracer_name2 &&
+                 (tracer_kw[4] == 'F' || tracer_kw[4] == 'S'))) {
                 std::string unit_string(tracer.unit_string);
                 if (tracer.unit_string != "") {
                     if (tracer_kw[3] == 'R') {

@@ -143,11 +143,11 @@ public:
     ///   either as explicit keywords or through array operations
     ///   such as EQUALS in the SOLUTION section.
     ///
-    /// \param[in] compositional Whether tracers are carried by components.
+    /// \param[in] components Component names from CNAMES, empty for black-oil runs.
     TracerConfig(const UnitSystem& unit_system,
                  const Deck& deck,
                  const FieldPropsManager& field_props,
-                 bool compositional);
+                 const std::vector<std::string>& components);
 
     static TracerConfig serializationTestObject();
 

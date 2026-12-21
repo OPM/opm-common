@@ -6003,9 +6003,10 @@ namespace Evaluator {
                 return false;
             tracer_name = normKw.substr(istart);
             trPos = std::ranges::find_if(tracers,
-                                         [&tracer_name](const auto& tracer)
-                                         {       return tracer.name == tracer_name;
-                                    });
+                                         [&tracer_name](const auto& tracer) {
+                                             return !tracer.component.has_value()
+                                                 && tracer.name == tracer_name;
+                                         });
 
             if (trPos == tracers.end())
                 return false;
