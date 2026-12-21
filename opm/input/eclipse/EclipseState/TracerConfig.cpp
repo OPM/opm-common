@@ -88,6 +88,41 @@ bool isTracerSummaryKeyword(const std::string_view keyword)
             quantity == "TIR" || quantity == "TIT" || quantity == "TIC");
 }
 
+void checkBlackOilTracerArrays(const Opm::Deck&              deck,
+                               const Opm::FieldPropsManager& field_props,
+                               const Opm::TracerConfig&      tracers)
+{
+    using Entry = Opm::TracerConfig::TracerEntry;
+
+    for (const auto& tracer : tracers) {
+        const auto& name = tracer.name;
+        const auto block = "TBLK" + name;
+        const auto region = "TNUM" + name;
+
+        // Check the resulting properties so that array operations are covered too.
+        const bool hasBlock = field_props.has_double(block);
+        if (!hasBlock && !field_props.has_int(region)) {
+            continue;
+        }
+
+        // TBLKSEA is a valid solution array for EA even if SEA is also declared.
+        if ((name.starts_with('F') || name.starts_with('S')) &&
+            std::ranges::find(tracers, name.substr(1), &Entry::name) != tracers.end())
+        {
+            continue;
+        }
+
+        const auto& array = hasBlock ? block : region;
+        const auto prefix = array.substr(0, 4);
+        throw Opm::OpmInputError {
+            fmt::format("Invalid black-oil tracer array {0}. Use {1}F{2} for the free tracer "
+                        "or {1}S{2} for the tracer in solution.", array, prefix, name),
+            deck.hasKeyword(array) ? deck[array].back().location()
+                                   : deck.get<Opm::ParserKeywords::TRACER>().back().location()
+        };
+    }
+}
+
 /// Load a cell based tracer concentration array (TBLKxxx, TBLKFxxx or TBLKSxxx)
 /// from the field properties.
 ///
@@ -261,6 +296,10 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
         }
 
         this->tracers.push_back(std::move(tracer));
+    }
+
+    if (!compositional) {
+        checkBlackOilTracerArrays(deck, field_props, *this);
     }
 
     this->applyDiffusion(deck);

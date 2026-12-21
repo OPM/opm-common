@@ -81,7 +81,9 @@ TBLKFOCE
 
 }
 
-Deck createEqualsDeck(const std::string& solution)
+Deck createEqualsDeck(const std::string& solution,
+                      const std::string& regions = {},
+                      const std::string& tracers = "SEA WAT /\nOCE GAS /\n")
 {
     return Parser{}.parseString(R"xxx(RUNSPEC
 DIMENS
@@ -117,10 +119,9 @@ TRACERS
 --  oil  water  gas  env
     1*   1      1    1*   /
 TRACER
-SEA  WAT  /
-OCE  GAS /
-/
-
+)xxx" + tracers + R"xxx(/
+REGIONS
+)xxx" + regions + R"xxx(
 SOLUTION
 )xxx" + solution);
 }
@@ -790,4 +791,39 @@ H WATER G /
     BOOST_CHECK_EQUAL(tc.get_unit_string(units, "FTPRH"), "G/DAY");
     BOOST_CHECK_EQUAL(tc.get_unit_string(units, "STFRR"), "KG/DAY");
     BOOST_CHECK_EQUAL(tc.get_unit_string(units, "STFCH"), "G/SM3");
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_tracer_arrays_require_a_phase_prefix)
+{
+    for (const auto* solution : {"TBLKOCE\n 12*0.5 /\n",
+                                 "EQUALS\n TBLKOCE 0.5 /\n/\n",
+                                 "TBLKSEA\n 12*0.5 /\n"})
+    {
+        const auto deck = createEqualsDeck(solution);
+        BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+    }
+
+    for (const auto* regions : {"TNUMOCE\n 12*1 /\n",
+                                "EQLNUM\n 12*1 /\nCOPY\n EQLNUM TNUMOCE /\n/\n"})
+    {
+        const auto deck = createEqualsDeck("TVDPFOCE\n 1000 0.1 /\n", regions);
+        BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_tracer_names_can_overlap_prefixed_names)
+{
+    const auto deck = createEqualsDeck(R"(
+TBLKFEA
+  12*0.1 /
+TBLKSEA
+  12*0.2 /
+)", "TNUMSEA\n 12*1 /\n", "EA GAS /\nSEA WAT /\n");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+    BOOST_CHECK_EQUAL(tc["EA"].free_concentration.value().front(), 0.1);
+    BOOST_CHECK_EQUAL(tc["EA"].solution_concentration.value().front(), 0.2);
+    BOOST_CHECK(!tc["SEA"].free_concentration.has_value());
+    BOOST_CHECK_EQUAL(state.fieldProps().get_int(tc["EA"].solution_region()).front(), 1);
 }
