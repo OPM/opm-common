@@ -766,3 +766,28 @@ TBLKCT1
     BOOST_REQUIRE(tracer.free_concentration.has_value());
     BOOST_CHECK_EQUAL(tracer.free_concentration->at(1), 2.0);
 }
+
+BOOST_AUTO_TEST_CASE(Tracer_units_only_apply_to_tracer_vectors)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+R CO2   KG /
+T CO2   MOL /
+H WATER G /
+/
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+    const auto& units = state.getUnits();
+
+    // These ordinary summary vectors end with the name of a tracer.
+    BOOST_CHECK(tc.get_unit_string(units, "WGVIR").empty());
+    BOOST_CHECK(tc.get_unit_string(units, "GGIMT").empty());
+    BOOST_CHECK(tc.get_unit_string(units, "WOPTH").empty());
+
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "WTPTR"), "KG");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "GTITT"), "MOL");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "FTPRH"), "G/DAY");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "STFRR"), "KG/DAY");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "STFCH"), "G/SM3");
+}

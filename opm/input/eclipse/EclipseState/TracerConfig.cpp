@@ -48,6 +48,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -68,6 +69,23 @@ Opm::Phase phase_from_string(const std::string& phase_string)
     }
 
     throw std::invalid_argument("Tracer: invalid fluid name " + phase_string);
+}
+
+// Unit lookup also receives ordinary summary keywords such as WGVIR.
+bool isTracerSummaryKeyword(const std::string_view keyword)
+{
+    if (keyword.size() <= 4) {
+        return false;
+    }
+
+    if (keyword.starts_with("STFR") || keyword.starts_with("STFC")) {
+        return true;
+    }
+
+    const auto quantity = keyword.substr(1, 3);
+    return (keyword[0] == 'W' || keyword[0] == 'G' || keyword[0] == 'F')
+        && (quantity == "TPR" || quantity == "TPT" || quantity == "TPC" ||
+            quantity == "TIR" || quantity == "TIT" || quantity == "TIC");
 }
 
 /// Load a cell based tracer concentration array (TBLKxxx, TBLKFxxx or TBLKSxxx)
@@ -352,7 +370,7 @@ bool TracerConfig::operator==(const TracerConfig& other) const
 std::string TracerConfig::get_unit_string(const UnitSystem& unit_system,
                                          const std::string& tracer_kw) const
 {
-    if (tracer_kw.length() > 4 ) {
+    if (isTracerSummaryKeyword(tracer_kw)) {
         // Only black-oil tracers have free and solution aliases.
         std::string tracer_name = tracer_kw.substr(4);
         std::string tracer_name2 = tracer_kw.substr(5);
