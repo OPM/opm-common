@@ -1,0 +1,17 @@
+{
+  "name": "BICAQ1",
+  "description": "GASWAT: coefficient bq1 of the aqueous-phase binary interaction coefficients.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": 1,
+  "items": [
+    {
+      "name": "DATA",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "1",
+      "default": 0
+    }
+  ]
+}
