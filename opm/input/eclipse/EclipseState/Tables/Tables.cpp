@@ -3017,15 +3017,19 @@ std::vector<RecordType> twoComponentDiffusionRecords(const DeckKeyword& kw)
 
     for (const auto& record : kw) {
         const auto& values = record.getItem(0).getSIDoubleData();
-        if (values.size() != 2) {
+        if (values.size() > 2) {
             throw OpmInputError {
-                fmt::format("Keyword {} needs two values per record, for CO2 "
-                            "and H2O, outside compositional runs, but a "
-                            "record has {}.", kw.name(), values.size()),
+                fmt::format("Keyword {} takes at most two values per record, "
+                            "for CO2 and H2O, outside compositional runs, but "
+                            "a record has {}.", kw.name(), values.size()),
                 kw.location()
             };
         }
-        records.push_back({values[0], values[1]});
+
+        // Missing trailing values take the keyword default, zero, since a
+        // written deck drops trailing defaults.
+        records.push_back({values.size() > 0 ? values[0] : 0.0,
+                           values.size() > 1 ? values[1] : 0.0});
     }
 
     return records;

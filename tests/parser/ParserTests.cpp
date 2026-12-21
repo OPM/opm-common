@@ -33,6 +33,7 @@
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
+#include <opm/input/eclipse/Deck/DeckValue.hpp>
 
 #include <opm/input/eclipse/Parser/ErrorGuard.hpp>
 #include <opm/input/eclipse/Parser/InputErrorAction.hpp>
@@ -3304,6 +3305,64 @@ BOOST_AUTO_TEST_CASE(No_Fixed_Size)
         BOOST_TEST_CONTEXT(name)
         {
             BOOST_CHECK(!parser.getKeyword(name).hasFixedSize());
+        }
+    }
+}
+
+// The storage-run keywords can be constructed from records of two values.
+BOOST_AUTO_TEST_CASE(Construct_From_Two_Values)
+{
+    const auto parser = Parser{};
+    const auto units = UnitSystem::newMETRIC();
+
+    for (const auto* name : {"DIFFCGAS", "DIFFCWAT", "DIFFAGAS", "DIFFAWAT"}) {
+        BOOST_TEST_CONTEXT(name)
+        {
+            const auto kw = DeckKeyword {
+                parser.getKeyword(name), {{DeckValue(1.0), DeckValue(2.0)}}, units, units
+            };
+
+            BOOST_REQUIRE_EQUAL(kw.size(), std::size_t{1});
+            const auto& values = kw.getRecord(0).getItem(0).getData<double>();
+            BOOST_REQUIRE_EQUAL(values.size(), std::size_t{2});
+            BOOST_CHECK_EQUAL(values[0], 1.0);
+            BOOST_CHECK_EQUAL(values[1], 2.0);
+        }
+    }
+}
+
+// A table constructed from values gets the unit of each column, as when parsed.
+BOOST_AUTO_TEST_CASE(Construct_Table_From_Values)
+{
+    const auto parser = Parser{};
+    const auto deck = parser.parseString(R"(
+RUNSPEC
+METRIC
+OIL
+TABDIMS
+ 1 1 /
+PROPS
+PVDO
+ 100 1.2 2.5
+ 200 1.1 2.6 /
+END
+)");
+
+    const auto kw = DeckKeyword {
+        parser.getKeyword("PVDO"),
+        {{DeckValue(100.0), DeckValue(1.2), DeckValue(2.5),
+          DeckValue(200.0), DeckValue(1.1), DeckValue(2.6)}},
+        deck.getActiveUnitSystem(), deck.getDefaultUnitSystem()
+    };
+
+    const auto& parsed = deck["PVDO"].back().getRecord(0).getItem(0).getSIDoubleData();
+    const auto& constructed = kw.getRecord(0).getItem(0).getSIDoubleData();
+    BOOST_REQUIRE_EQUAL(parsed.size(), std::size_t{6});
+    BOOST_REQUIRE_EQUAL(constructed.size(), parsed.size());
+    for (std::size_t i = 0; i < parsed.size(); ++i) {
+        BOOST_TEST_CONTEXT("value " << i)
+        {
+            BOOST_CHECK_CLOSE(constructed[i], parsed[i], 1.0e-10);
         }
     }
 }

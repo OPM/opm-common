@@ -3118,6 +3118,37 @@ BOOST_AUTO_TEST_CASE( TestParseStorageWithCompsDIFFCWATGAS ) {
     }
 }
 
+BOOST_AUTO_TEST_CASE( TestParseStorageDIFFCGASRoundTrip ) {
+    // A written deck drops trailing defaults, which are read back as zero.
+    const std::string data = R"(
+      RUNSPEC
+      GAS
+      WATER
+      CO2STORE
+      TABDIMS
+        1* 1 /
+      PROPS
+      DIFFCGAS
+        1.3 1* /
+    )";
+
+    const auto check = [](const Opm::Deck& deck)
+    {
+        const auto tables = Opm::TableManager{deck};
+        const auto& diffcgas = tables.getDiffusionCoefficientGasTable();
+        BOOST_REQUIRE_EQUAL(diffcgas.size(), std::size_t{1});
+        BOOST_CHECK_CLOSE(1.3, diffcgas[0].co2_in_gas*(60*60*24), epsilon());
+        BOOST_CHECK_EQUAL(diffcgas[0].h2o_in_gas, 0.0);
+    };
+
+    const auto deck = Opm::Parser{}.parseString(data);
+    check(deck);
+
+    std::ostringstream written;
+    written << deck;
+    check(Opm::Parser{}.parseString(written.str()));
+}
+
 BOOST_AUTO_TEST_CASE( TestParseGasWatDIFFCOIL ) {
     // With GASWAT the liquid phase is aqueous: no oil-phase coefficients.
     const std::string data = R"(

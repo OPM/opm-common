@@ -90,18 +90,25 @@ namespace Opm {
     namespace {
     template <typename T>
     void add_deckvalue( DeckItem deck_item, DeckRecord& deck_record, const ParserItem& parser_item, const std::vector<DeckValue>& input_record, std::size_t j) {
-         if (j >= input_record.size() || input_record[j].is_default()) {
-              if (parser_item.hasDefault())
-                  deck_item.push_backDefault( parser_item.getDefault<T>() );
+         // An item of size type ALL takes all remaining values of the record
+         const std::size_t end = (parser_item.sizeType() == ParserItem::item_size::ALL)
+             ? std::max(j, input_record.size())
+             : j + 1;
+
+         for (std::size_t k = j; k < end; ++k) {
+              if (k >= input_record.size() || input_record[k].is_default()) {
+                   if (parser_item.hasDefault())
+                       deck_item.push_backDefault( parser_item.getDefault<T>() );
+                   else
+                       deck_item.push_backDummyDefault<T>();
+              }
+              else if (input_record[k].is_compatible<T>())
+                  deck_item.push_back( input_record[k].get<T>() );
               else
-                  deck_item.push_backDummyDefault<T>();
+                  throw std::invalid_argument("For input to DeckKeyword '" + deck_item.name() +
+                                               ", item '" + parser_item.name() +
+                                               "': wrong type.");
          }
-         else if (input_record[j].is_compatible<T>())
-             deck_item.push_back( input_record[j].get<T>() );
-         else
-             throw std::invalid_argument("For input to DeckKeyword '" + deck_item.name() +
-                                          ", item '" + parser_item.name() +
-                                          "': wrong type.");
          deck_record.addItem( std::move(deck_item) );
     }
     }
@@ -121,8 +128,8 @@ namespace Opm {
 
              for (std::size_t j = 0; j < parser_record.size(); j++) {
                   const ParserItem& parser_item = parser_record.get(j);
-                  if (parser_item.sizeType() == ParserItem::item_size::ALL)
-                      throw std::invalid_argument("constructor  DeckKeyword::DeckKeyword(const ParserKeyword&,  const std::vector<std::vector<DeckValue>>&) does not handle sizetype ALL.");
+                  if ((parser_item.sizeType() == ParserItem::item_size::ALL) && (j + 1 != parser_record.size()))
+                      throw std::invalid_argument("constructor  DeckKeyword::DeckKeyword(const ParserKeyword&,  const std::vector<std::vector<DeckValue>>&) only handles sizetype ALL for the last item of a record.");
 
                   switch( parser_item.dataType() ) {
                       case type_tag::integer:
@@ -133,12 +140,12 @@ namespace Opm {
                           break;
                       case type_tag::fdouble:
                           {
-                              auto& dim = parser_item.dimensions();
+                              // An item of size type ALL can have one dimension per table column
                               std::vector<Dimension> active_dimensions;
                               std::vector<Dimension> default_dimensions;
-                              if (dim.size() > 0) {
-                                 active_dimensions.push_back( system_active.parse(dim[0]) );
-                                 default_dimensions.push_back( system_default.parse(dim[0]) );
+                              for (const auto& dim_string : parser_item.dimensions()) {
+                                 active_dimensions.push_back( system_active.parse(dim_string) );
+                                 default_dimensions.push_back( system_default.parse(dim_string) );
                               }
                               DeckItem deck_item(parser_item.name(), double(), active_dimensions, default_dimensions);
                               add_deckvalue<double>(std::move(deck_item), deck_record, parser_item, input_record, j);
