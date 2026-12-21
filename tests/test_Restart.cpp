@@ -1085,13 +1085,20 @@ TSTEP
         WellTestState wellTest;
         UDQState udq(98);
         auto aquifer = std::optional<RestartIO::Helpers::AggregateAquiferData>{};
-        const auto solution = mkSolution(setup.grid.getNumActive());
+        auto solution = mkSolution(setup.grid.getNumActive());
+        solution.insert("CT1F", UnitSystem::measure::identity, std::vector<double>{0.0, 0.0},
+                        data::TargetType::RESTART_TRACER_SOLUTION);
         RestartIO::save(rst, 1, 100, RestartValue{solution, {}, {}, {}},
                         setup.es, setup.grid, setup.schedule, action, wellTest, state, udq, aquifer);
     }
 
+    const auto rstFile = OS::outputFileName(rset, "UNRST");
+    EclIO::ERst rst{rstFile};
+    BOOST_CHECK_EQUAL(ecl_file_get_num_named_kw(rst, "CT1F"), 0);
+    BOOST_CHECK_EQUAL(ecl_file_get_num_named_kw(rst, "ZTRACER"), 0);
+
     SummaryState restored(TimeService::now(), 0.0);
-    RestartIO::load(OS::outputFileName(rset, "UNRST"), 1, action, restored,
+    RestartIO::load(rstFile, 1, action, restored,
                     {RestartKey("SWAT", UnitSystem::measure::identity)},
                     setup.es, setup.grid, setup.schedule, {});
 

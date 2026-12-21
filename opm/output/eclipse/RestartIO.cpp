@@ -851,6 +851,11 @@ namespace {
             */
             const auto& tracer_input_name = tracer_rst_name.substr(0, tracer_rst_name.size() - 1);
             const auto& tracer = tracer_config[tracer_input_name];
+            // Component tracers have no transported cell values to restart yet.
+            if (tracer.component) {
+                continue;
+            }
+
             std::vector<std::string> ztracer;
             ztracer.push_back(tracer_rst_name);
             ztracer.push_back(fmt::format("{}/{}", tracer.unit_string, unit_system.name( UnitSystem::measure::volume )));
