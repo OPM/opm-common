@@ -266,6 +266,10 @@ BOOST_AUTO_TEST_CASE(GroupCreate) {
 
 BOOST_AUTO_TEST_CASE(createDeckWithGCONPROD) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -372,6 +376,59 @@ GCONPROD
     }
 }
 
+BOOST_AUTO_TEST_CASE(GCONPROD_Inactive_Phase) {
+    // Gas-water run: an oil rate limit is ignored, a liquid rate limit
+    // (water only) is kept, and an oil rate control mode is rejected.
+    const std::string input = R"(
+GAS
+WATER
+
+START             -- 0
+31 AUG 1993 /
+SCHEDULE
+
+GRUPTREE
+  'G1'  'FIELD' /
+/
+
+GCONPROD
+  'G1' 'GRAT' 1000 1* 3000 500 'RATE' /
+/
+)";
+
+    const auto schedule = create_schedule(input);
+    const SummaryState st(TimeService::now(), 0.0);
+    const auto& group = schedule.getGroup("G1", 0);
+    const auto ctrl = group.productionControls(st);
+
+    BOOST_CHECK(!group.has_control(Group::ProductionCMode::ORAT));
+    BOOST_CHECK(group.has_control(Group::ProductionCMode::GRAT));
+    BOOST_CHECK(group.has_control(Group::ProductionCMode::LRAT));
+    BOOST_CHECK_EQUAL(ctrl.oil_target, 0.0);
+    BOOST_CHECK_CLOSE(ctrl.gas_target, 3000.0 / (24.0 * 3600.0), 1.0e-8);
+    BOOST_CHECK(ctrl.cmode == Group::ProductionCMode::GRAT);
+
+    const std::string orat_control = R"(
+GAS
+WATER
+
+START             -- 0
+31 AUG 1993 /
+SCHEDULE
+
+GRUPTREE
+  'G1'  'FIELD' /
+/
+
+GCONPROD
+  'G1' 'ORAT' 1000 /
+/
+)";
+
+    check_schedule_throws_with(orat_control,
+        "Control mode ORAT is not possible for group G1, because the oil phase is inactive");
+}
+
 BOOST_AUTO_TEST_CASE(TESTGuideRateModel) {
     Opm::GuideRateModel grc_default;
     BOOST_CHECK_THROW(Opm::GuideRateModel(0.0,GuideRateModel::Target::OIL, -5,0,0,0,0,0,true,1,true), std::invalid_argument);
@@ -409,6 +466,10 @@ LINCOM
 
 BOOST_AUTO_TEST_CASE(TESTGuideRate) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -438,6 +499,10 @@ TSTEP
 
 BOOST_AUTO_TEST_CASE(TESTGSatProd) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -477,6 +542,10 @@ TSTEP
 BOOST_AUTO_TEST_CASE(GSatProd_NewGroup)
 {
     const auto sched = create_schedule(R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -1714,6 +1783,10 @@ GCONINJE
 
 BOOST_AUTO_TEST_CASE(GPMAINT) {
     const auto input = R"(
+OIL
+GAS
+WATER
+
 SCHEDULE
 
 GRUPTREE
