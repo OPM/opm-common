@@ -1761,3 +1761,112 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(SwatinitPpcwmaxDirectionalEndPoints, Scalar, Types
         }
     }
 }
+
+namespace {
+
+// Two tables which differ in the gas relative permeability only.  SATNUM
+// and IMBNUM select table 1, the given directional keywords table 2.
+std::string directionalRegionsDeck(const std::string& regions, const bool hysteresis)
+{
+    const std::string swfn =
+        "0.10  0.00  0.00\n"
+        "1.00  1.00  0.00 /\n";
+    const std::string sof3 =
+        "0.00  0.00  0.00\n"
+        "0.90  1.00  1.00 /\n";
+    const auto sgfn = [](const std::string& krgMax)
+    {
+        return "0.00  0.00  0.00\n"
+               "0.05  0.00  0.00\n"
+               "0.90  " + krgMax + "  0.00 /\n";
+    };
+
+    return std::string {
+        "RUNSPEC\n"
+        "DIMENS\n"
+        "   1 1 1 /\n"
+        "TABDIMS\n"
+        "   2 /\n"
+        "OIL\n"
+        "GAS\n"
+        "WATER\n"
+        "METRIC\n"
+    }
+    + (hysteresis ? "SATOPTS\n   HYSTER DIRECT /\n" : "SATOPTS\n   DIRECT /\n")
+    + "GRID\n"
+      "DX\n"
+      "   100 /\n"
+      "DY\n"
+      "   100 /\n"
+      "DZ\n"
+      "   10 /\n"
+      "TOPS\n"
+      "   2000 /\n"
+      "PORO\n"
+      "   0.2 /\n"
+      "PROPS\n"
+    + (hysteresis ? "EHYSTR\n   1* 2 /\n" : "")
+    + "SWFN\n" + swfn + swfn
+    + "SGFN\n" + sgfn("0.80") + sgfn("0.40")
+    + "SOF3\n" + sof3 + sof3
+    + "REGIONS\n"
+      "SATNUM\n"
+      "   1 /\n"
+    + regions;
+}
+
+} // Anonymous namespace
+
+// Only some of KRNUMX/Y/Z and IMBNUMX/Y/Z given: the other directions use
+// SATNUM and IMBNUM.
+BOOST_AUTO_TEST_CASE_TEMPLATE(DirectionalRegionsPartlyGiven, Scalar, Types)
+{
+    using F = Fixture<Scalar>;
+    using Dir = Opm::FaceDir::DirEnum;
+
+    const Scalar tol = 1.0e-3; // percent
+
+    const auto krg = [](const auto& params)
+    {
+        typename F::FluidState fs;
+        fs.setSaturation(F::waterPhaseIdx, 0.2);
+        fs.setSaturation(F::oilPhaseIdx, 0.3);
+        fs.setSaturation(F::gasPhaseIdx, 0.5);
+
+        std::array<Scalar, F::numPhases> values{};
+        F::MaterialLaw::relativePermeabilities(values, params, fs);
+        return values[F::gasPhaseIdx];
+    };
+
+    // Region keywords, and whether the X direction uses table 2 for the
+    // drainage curves.  IMBNUMX selects the imbibition curves only.
+    const std::array<std::pair<std::string, bool>, 2> cases {{
+        { "KRNUMX\n   2 /\n", true },
+        { "IMBNUMX\n   2 /\n", false },
+    }};
+
+    for (const bool hysteresis : {false, true}) {
+        for (const auto& [regions, xTable2] : cases) {
+            BOOST_TEST_CONTEXT("Hysteresis " << hysteresis << ", " << regions) {
+                const Opm::EclipseState eclState(Opm::Parser{}.parseString(
+                    directionalRegionsDeck(regions, hysteresis)));
+                const std::size_t n = eclState.getInputGrid().getCartesianSize();
+
+                typename F::MaterialLawManager manager;
+                manager.initFromState(eclState);
+                manager.initParamsForElements(eclState, n, doOldLookup, doNothing);
+
+                const auto base = krg(manager.materialLawParams(0));
+                const auto x = krg(manager.materialLawParams(0, Dir::XPlus));
+                if (xTable2) {
+                    BOOST_CHECK_CLOSE(x, base / 2, tol);
+                }
+                else {
+                    BOOST_CHECK_CLOSE(x, base, tol);
+                }
+                BOOST_CHECK_CLOSE(krg(manager.materialLawParams(0, Dir::YPlus)), base, tol);
+                BOOST_CHECK_CLOSE(krg(manager.materialLawParams(0, Dir::ZPlus)), base, tol);
+            }
+        }
+    }
+}
