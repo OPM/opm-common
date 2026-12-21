@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -65,6 +66,11 @@ public:
         }
         std::string wellsname() const {
             return "S" + this->name;
+        }
+
+        //! CNAMES components use a mass basis. WATER uses surface water volume.
+        bool usesComponentMass() const {
+            return this->component.has_value() && *this->component != "WATER";
         }
 
         //! Region array that selects a table of free_tvdp for each cell.
@@ -172,6 +178,9 @@ public:
     }
 
     bool operator==(const TracerConfig& data) const;
+
+    //! Find the tracer for a summary keyword, preferring full names to F/S aliases.
+    const TracerEntry* findSummaryTracer(std::string_view keyword) const;
 
     std::string get_unit_string(const UnitSystem& unit_system, const std::string & tracer_kw) const;
 

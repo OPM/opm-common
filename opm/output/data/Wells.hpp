@@ -35,6 +35,7 @@
 #include <string>
 #include <type_traits>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Opm { namespace data {
@@ -81,6 +82,8 @@ namespace Opm { namespace data {
                 wat_frac         = (1 << 26),
                 gas_frac         = (1 << 27),
                 oil_frac         = (1 << 28),
+                // Signed total mass rate [kg/s] across all phases, keyed by CNAMES.
+                mass_component   = (1 << 29),
             };
 
             using enum_size = std::underlying_type< opt >::type;
@@ -94,12 +97,13 @@ namespace Opm { namespace data {
             /// Read the value indicated by m. Returns a default value if
             /// the requested value is unset.
             inline double get( opt m, double default_value ) const;
-            inline double get( opt m, double default_value , const std::string& tracer_name ) const;
+            /// Named rates are indexed by tracer name or carrier component name.
+            inline double get(opt m, double default_value, const std::string& name) const;
             /// Set the value specified by m. Throws an exception if multiple
             /// values are requested. Returns a self-reference to support
             /// chaining.
             inline Rates& set( opt m, double value );
-            inline Rates& set( opt m, double value , const std::string& tracer_name );
+            inline Rates& set(opt m, double value, const std::string& name);
 
             /// Returns true if any of the rates oil, gas, water is nonzero
             inline bool flowing() const;
@@ -134,7 +138,7 @@ namespace Opm { namespace data {
                 serializer(well_potential_gas);
                 serializer(brine);
                 serializer(alq);
-                serializer(tracer);
+                serializer(named_rates);
                 serializer(microbial);
                 serializer(oxygen);
                 serializer(urea);
@@ -177,16 +181,15 @@ namespace Opm { namespace data {
                 rat1.set(opt::wat_frac, 26.0);
                 rat1.set(opt::gas_frac, 27.0);
                 rat1.set(opt::oil_frac, 28.0);
-                rat1.tracer.insert({"test_tracer", 1.0});
+                rat1.set(opt::tracer, 1.0, "CO2");
+                rat1.set(opt::mass_component, 29.0, "CO2");
 
                 return rat1;
             }
 
         private:
             double& get_ref( opt );
-            double& get_ref( opt, const std::string& tracer_name );
             const double& get_ref( opt ) const;
-            const double& get_ref( opt, const std::string& tracer_name ) const;
 
             opt mask = static_cast< opt >( 0 );
 
@@ -209,7 +212,8 @@ namespace Opm { namespace data {
             double well_potential_gas = 0.0;
             double brine = 0.0;
             double alq = 0.0;
-            std::map<std::string, double> tracer{};
+            // A component and a tracer may have the same name.
+            std::map<std::pair<opt, std::string>, double> named_rates{};
             double microbial = 0.0;
             double oxygen = 0.0;
             double urea = 0.0;
@@ -1329,11 +1333,11 @@ namespace Opm { namespace data {
             return well->second.rates.get( m, 0.0 );
         }
 
-        double get(const std::string& well_name , Rates::opt m, const std::string& tracer_name) const {
+        double get(const std::string& well_name , Rates::opt m, const std::string& name) const {
             const auto& well = this->find( well_name );
             if( well == this->end() ) return 0.0;
 
-            return well->second.rates.get( m, 0.0, tracer_name);
+            return well->second.rates.get(m, 0.0, name);
         }
 
         double get(const std::string& well_name , Connection::global_index connection_grid_index, Rates::opt m) const {
@@ -1451,12 +1455,18 @@ namespace Opm { namespace data {
         return this->get_ref( m );
     }
 
-    inline double Rates::get( opt m, double default_value, const std::string& tracer_name) const {
-        if( !this->has( m ) ) return default_value;
+    inline double Rates::get(opt m, double default_value, const std::string& name) const
+    {
+        if (!this->has(m)) {
+            return default_value;
+        }
 
-        if( m == opt::tracer && this->tracer.find(tracer_name) == this->tracer.end()) return default_value;
+        if (m != opt::tracer && m != opt::mass_component) {
+            throw std::logic_error("Expected a tracer or component rate");
+        }
 
-        return this->get_ref( m, tracer_name);
+        const auto it = this->named_rates.find({m, name});
+        return it == this->named_rates.end() ? default_value : it->second;
     }
 
     inline Rates& Rates::set( opt m, double value ) {
@@ -1471,8 +1481,13 @@ namespace Opm { namespace data {
         return *this;
     }
 
-    inline Rates& Rates::set( opt m, double value , const std::string& tracer_name ) {
-        this->get_ref( m , tracer_name) = value;
+    inline Rates& Rates::set(opt m, double value, const std::string& name)
+    {
+        if (m != opt::tracer && m != opt::mass_component) {
+            throw std::logic_error("Expected a tracer or component rate");
+        }
+
+        this->named_rates[{m, name}] = value;
 
         /* mask |= m */
         this->mask = static_cast< opt >(
@@ -1505,7 +1520,7 @@ namespace Opm { namespace data {
              well_potential_gas == rate.well_potential_gas &&
              brine == rate.brine &&
              alq == rate.alq &&
-             tracer == rate.tracer &&
+             named_rates == rate.named_rates &&
              microbial == rate.microbial &&
              oxygen == rate.oxygen &&
              urea == rate.urea &&
@@ -1548,7 +1563,8 @@ namespace Opm { namespace data {
             case opt::well_potential_gas: return this->well_potential_gas;
             case opt::brine: return this->brine;
             case opt::alq: return this->alq;
-            case opt::tracer: /* Should _not_ be called with tracer argument */
+            case opt::tracer:
+            case opt::mass_component: // These rates require a name.
                 break;
             case opt::microbial: return this->microbial;
             case opt::oxygen: return this->oxygen;
@@ -1568,22 +1584,10 @@ namespace Opm { namespace data {
 
     }
 
-    inline const double& Rates::get_ref( opt m, const std::string& tracer_name ) const {
-        if (m != opt::tracer)
-            throw std::logic_error("Logic error - should be called with tracer argument");
-
-        return this->tracer.at(tracer_name);
-    }
-
     inline double& Rates::get_ref( opt m ) {
         return const_cast< double& >(
                 static_cast< const Rates* >( this )->get_ref( m )
                 );
-    }
-
-    inline double& Rates::get_ref( opt m, const std::string& tracer_name ) {
-        if (m == opt::tracer) this->tracer.emplace(tracer_name, 0.0);
-        return this->tracer.at(tracer_name);
     }
 
     bool inline Rates::flowing() const {
@@ -1619,11 +1623,11 @@ namespace Opm { namespace data {
             buffer.write(this->brine);
             buffer.write(this->alq);
 
-            //tracer:
-            unsigned int size = this->tracer.size();
+            const auto size = static_cast<unsigned int>(this->named_rates.size());
             buffer.write(size);
-            for (const auto& [name, rate] : this->tracer) {
-                buffer.write(name);
+            for (const auto& [key, rate] : this->named_rates) {
+                buffer.write(key.first);
+                buffer.write(key.second);
                 buffer.write(rate);
             }
 
@@ -1802,15 +1806,17 @@ namespace Opm { namespace data {
             buffer.read(this->brine);
             buffer.read(this->alq);
 
-            //tracer:
             unsigned int size;
             buffer.read(size);
-            for (std::size_t i = 0; i < size; ++i) {
-                std::string tracer_name;
-                buffer.read(tracer_name);
-                double tracer_rate;
-                buffer.read(tracer_rate);
-                this->tracer.emplace(tracer_name, tracer_rate);
+            this->named_rates.clear();
+            for (auto i = 0u; i < size; ++i) {
+                opt type;
+                std::string name;
+                double rate;
+                buffer.read(type);
+                buffer.read(name);
+                buffer.read(rate);
+                this->named_rates.emplace(std::make_pair(type, std::move(name)), rate);
             }
 
             buffer.read(this->microbial);

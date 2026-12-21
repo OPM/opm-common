@@ -35,6 +35,7 @@
 #include <opm/input/eclipse/EclipseState/Phase.hpp>
 #include <opm/input/eclipse/EclipseState/Runspec.hpp>
 #include <opm/input/eclipse/EclipseState/SummaryConfig/SummaryConfig.hpp>
+#include <opm/input/eclipse/EclipseState/TracerConfig.hpp>
 
 #include <opm/input/eclipse/Schedule/Action/Actions.hpp>
 #include <opm/input/eclipse/Schedule/GasLiftOpt.hpp>
@@ -785,6 +786,9 @@ template<> constexpr
 measure rate_unit< rt::mass_wat >() { return measure::mass_rate; }
 
 template<> constexpr
+measure rate_unit<rt::mass_component>() { return measure::mass_rate; }
+
+template<> constexpr
 measure rate_unit< rt::wat_frac >() { return measure::liquid_surface_rate; }
 
 template<> constexpr
@@ -1418,13 +1422,10 @@ inline quantity filtrate_well_quantities(const fn_args& args)
     return { xwPos->second.filtrate.*q, unit };
 }
 
-template< rt tracer, rt phase, bool injection = true >
-inline quantity ratetracer( const fn_args& args ) {
+template <bool injection>
+quantity namedRate(const fn_args& args, const rt type, const std::string& rateName, const measure unit)
+{
     double sum = 0.0;
-
-    // All well-related tracer keywords, e.g. WTPCxx, WTPRxx, FTPTxx, have a 4-letter prefix length
-    constexpr auto prefix_len = 4;
-    std::string tracer_name = args.keyword_name.substr(prefix_len);
 
     for (const auto* sched_well : args.schedule_wells) {
         const auto& name = sched_well->name();
@@ -1437,7 +1438,7 @@ inline quantity ratetracer( const fn_args& args ) {
         }
 
         const double eff_fac = efac(args.eff_factors, name);
-        const auto v = xwPos->second.rates.get(tracer, 0.0, tracer_name) * eff_fac;
+        const auto v = xwPos->second.rates.get(type, 0.0, rateName) * eff_fac;
 
         if ((v > 0.0) == injection) {
             sum += v;
@@ -1448,7 +1449,14 @@ inline quantity ratetracer( const fn_args& args ) {
         sum *= -1.0;
     }
 
-    return { sum, rate_unit< phase >() };
+    return { sum, unit };
+}
+
+template< rt tracer, rt phase, bool injection = true >
+inline quantity ratetracer(const fn_args& args)
+{
+    // All well, group and field tracer keywords have a four-letter prefix.
+    return namedRate<injection>(args, tracer, args.keyword_name.substr(4), rate_unit<phase>());
 }
 
 template< rt phase, bool injection = true >
@@ -1732,19 +1740,19 @@ inline quantity srate(const fn_args& args)
     });
 }
 
+quantity segmentNamedRate(const fn_args& args, const rt type, const std::string& name, const measure unit)
+{
+    return segment_quantity(args, unit, [&](const Opm::data::Segment& segment)
+    {
+        return -segment.rates.get(type, 0.0, name)
+            * efac(args.eff_factors, args.schedule_wells.front()->name());
+    });
+}
+
 template< rt tracer, rt phase>
 inline quantity sratetracer(const fn_args& args)
 {
-    return segment_quantity(args, rate_unit<phase>(),
-        [&args](const Opm::data::Segment& segment)
-    {
-        // Tracer-related keywords, STFRx and STFCx, have a 4-letter prefix length
-        constexpr auto prefix_len = 4;
-        std::string tracer_name = args.keyword_name.substr(prefix_len);
-
-        return - segment.rates.get(tracer, 0.0, tracer_name)
-            * efac(args.eff_factors, args.schedule_wells.front()->name());
-    });
+    return segmentNamedRate(args, tracer, args.keyword_name.substr(4), rate_unit<phase>());
 }
 
 template <typename Items>
@@ -3140,6 +3148,44 @@ auto sub( F f, G g ) -> bin_op< F, G, std::minus< quantity > >
 
 using ofun = std::function<quantity(const fn_args&)>;
 using UnitTable = std::unordered_map<std::string, Opm::UnitSystem::measure>;
+
+// A CNAMES component can flow in several phases. Use its total mass rate
+// across all phases, with the same direction and efficiency factors as the
+// tracer. For a group or field, divide only after summing the well rates.
+template <bool injection>
+ofun componentTracerFunction(const char kind, const std::string& component)
+{
+    const auto tracerRate = ratetracer<rt::tracer, rt::mass_component, injection>;
+    if (kind == 'T') {
+        return mul(tracerRate, duration);
+    }
+
+    if (kind == 'C') {
+        return div(tracerRate, [component](const fn_args& args) {
+            return namedRate<injection>(args, rt::mass_component, component, measure::mass_rate);
+        });
+    }
+
+    return tracerRate;
+}
+
+ofun componentTracerFunction(const std::string& keyword, const std::string& component)
+{
+    if (keyword[0] == 'S') {
+        const auto tracerRate = sratetracer<rt::tracer, rt::mass_component>;
+        if (keyword[3] == 'C') {
+            return div(tracerRate, [component](const fn_args& args) {
+                return segmentNamedRate(args, rt::mass_component, component, measure::mass_rate);
+            });
+        }
+
+        return tracerRate;
+    }
+
+    return keyword[2] == 'I'
+        ? componentTracerFunction<injector>(keyword[3], component)
+        : componentTracerFunction<producer>(keyword[3], component);
+}
 
 static const auto funs = std::unordered_map<std::string, ofun> {
     { "WWIR", rate< rt::wat, injector > },
@@ -5987,33 +6033,18 @@ namespace Evaluator {
             return false;
         }
 
-        const auto& tracers = this->es_.tracer();
-
-        // Check for tracer names twice to allow for tracers starting with S or F
-        auto istart = 4;
-        auto tracer_name = normKw.substr(istart);
-        auto trPos = std::ranges::find_if(tracers,
-                                          [&tracer_name](const auto& tracer)
-                                          { return tracer.name == tracer_name; });
-
-        if (trPos == tracers.end()) {
-            if ((normKw[4] == 'F') || (normKw[4] == 'S'))
-                istart = 5;
-            else
-                return false;
-            tracer_name = normKw.substr(istart);
-            trPos = std::ranges::find_if(tracers,
-                                         [&tracer_name](const auto& tracer) {
-                                             return !tracer.component.has_value()
-                                                 && tracer.name == tracer_name;
-                                         });
-
-            if (trPos == tracers.end())
-                return false;
+        const auto* tracer = this->es_.tracer().findSummaryTracer(normKw);
+        if (tracer == nullptr) {
+            return false;
         }
 
-        auto tracer_tag = normKw.substr(0, istart);
-        switch (trPos->phase) {
+        if (tracer->usesComponentMass()) {
+            this->paramFunction_ = componentTracerFunction(normKw, *tracer->component);
+            return true;
+        }
+
+        auto tracer_tag = normKw.substr(0, normKw.size() - tracer->name.size());
+        switch (tracer->phase) {
         case Opm::Phase::WATER:
             tracer_tag += "#W";
             break;
@@ -6051,7 +6082,7 @@ namespace Evaluator {
                              this->node_->keyword);
 
         if (! unit_string_tracer.empty()) {
-            // Non-default unit for tracer amount.
+            // Tracer-specific amount or concentration unit.
             return unit_string_tracer;
         }
 

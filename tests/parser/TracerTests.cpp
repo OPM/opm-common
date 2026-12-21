@@ -749,6 +749,10 @@ ST1 CO2   G /
     BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPTT1"), "KG");
     BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPTFT1"), "MOL");
     BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPTST1"), "G");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPCT1"), "KG/KG");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTICFT1"), "MOL/SM3");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "STFCST1"), "G/KG");
+    BOOST_CHECK(tc.findSummaryTracer("WTPCFFT1") == nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(Padded_component_tracer_name_uses_matching_array)
@@ -826,4 +830,7 @@ TBLKSEA
     BOOST_CHECK_EQUAL(tc["EA"].solution_concentration.value().front(), 0.2);
     BOOST_CHECK(!tc["SEA"].free_concentration.has_value());
     BOOST_CHECK_EQUAL(state.fieldProps().get_int(tc["EA"].solution_region()).front(), 1);
+
+    BOOST_CHECK(tc.findSummaryTracer("WTPCFEA") == &tc["EA"]);
+    BOOST_CHECK(tc.findSummaryTracer("WTPCSEA") == &tc["SEA"]);
 }

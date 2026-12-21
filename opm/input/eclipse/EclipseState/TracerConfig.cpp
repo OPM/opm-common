@@ -239,14 +239,14 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
         }
         const auto free_suffix = compositional ? name : "F" + name;
 
-        double inv_volume = 1.0; // Default scaling (vol/vol).
+        double inv_volume = 1.0; // Default scaling (volume/volume or mass/mass).
         auto unit_string = std::string {};
         if (!record.getItem<TR::UNIT>().defaultApplied(0)) {
             // Non-default tracer units can be "anything".  For now we just
             // keep it as a "tag", and make no attempt to relate it to
             // physical quantities recognized by the simulator.  We also
             // leave the denominator of the concentration fraction as is,
-            // and do not convert it to simulator-internal volume.  Thus
+            // and do not convert it to SI volume or mass.  Thus
             // concentrations will be _wrong_ in simulator units but
             // _correct_ in io-units during computations.  Since the passive
             // tracers currently considered have no physical impact, this
@@ -406,42 +406,60 @@ bool TracerConfig::operator==(const TracerConfig& other) const
         ;
 }
 
+const TracerConfig::TracerEntry*
+TracerConfig::findSummaryTracer(const std::string_view keyword) const
+{
+    if (!isTracerSummaryKeyword(keyword)) {
+        return nullptr;
+    }
+
+    // A tracer name can itself start with F or S. Try the entire name first.
+    const auto name = keyword.substr(4);
+    const auto tracer = std::ranges::find(this->tracers, name, &TracerEntry::name);
+    if (tracer != this->tracers.end()) {
+        return &*tracer;
+    }
+
+    if (name.front() != 'F' && name.front() != 'S') {
+        return nullptr;
+    }
+
+    // Only black-oil tracers have free and solution aliases.
+    const auto base = std::ranges::find(this->tracers, name.substr(1), &TracerEntry::name);
+    return (base != this->tracers.end() && !base->component.has_value()) ? &*base : nullptr;
+}
+
 std::string TracerConfig::get_unit_string(const UnitSystem& unit_system,
                                          const std::string& tracer_kw) const
 {
-    if (isTracerSummaryKeyword(tracer_kw)) {
-        // Only black-oil tracers have free and solution aliases.
-        std::string tracer_name = tracer_kw.substr(4);
-        std::string tracer_name2 = tracer_kw.substr(5);
-        for (const auto& tracer : tracers) {
-            if (tracer.name == tracer_name ||
-                (!tracer.component.has_value() && tracer.name == tracer_name2 &&
-                 (tracer_kw[4] == 'F' || tracer_kw[4] == 'S'))) {
-                std::string unit_string(tracer.unit_string);
-                if (tracer.unit_string != "") {
-                    if (tracer_kw[3] == 'R') {
-                       std::string rateName = unit_system.name(Opm::UnitSystem::measure::rate);
-                       std::size_t found = rateName.find('/');
-                       unit_string += rateName.substr(found);
-                    }
-                    else if (tracer_kw[3] == 'T') {
-                    }
-                    else if (tracer_kw[3] == 'C') {
-                        unit_string += "/";
-                        if (tracer.phase == Phase::GAS )
-                            unit_string += unit_system.name(Opm::UnitSystem::measure::gas_surface_volume);
-                        else /* OIL or WAT */
-                            unit_string += unit_system.name(Opm::UnitSystem::measure::liquid_surface_volume);
-                    }
-                    else {
-                        throw std::runtime_error("Tracer summary kw not recognized: " + tracer_kw);
-                    }
-                }
-                return unit_string;
-            }
-        }
+    const auto* tracer = this->findSummaryTracer(tracer_kw);
+    if (tracer == nullptr) {
+        return {};
     }
-    return std::string("");
+
+    using measure = UnitSystem::measure;
+    const auto& unit = tracer->unit_string;
+    if (tracer_kw[3] == 'C' && tracer->usesComponentMass()) {
+        const auto* mass = unit_system.name(measure::mass);
+        return fmt::format("{}/{}", unit.empty() ? mass : unit, mass);
+    }
+
+    if (unit.empty()) {
+        return {}; // Use the evaluator's unit.
+    }
+
+    if (tracer_kw[3] == 'R') {
+        const auto rateName = std::string_view{unit_system.name(measure::rate)};
+        return fmt::format("{}{}", unit, rateName.substr(rateName.find('/')));
+    }
+
+    if (tracer_kw[3] == 'C') {
+        const auto volume = tracer->phase == Phase::GAS
+            ? measure::gas_surface_volume : measure::liquid_surface_volume;
+        return fmt::format("{}/{}", unit, unit_system.name(volume));
+    }
+
+    return unit;
 }
 
 } // namespace Opm
