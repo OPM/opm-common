@@ -84,6 +84,11 @@ namespace Opm {
             return this->active_dimensions;
         }
 
+        const std::vector<Dimension>& getDefaultDimensions() const
+        {
+            return this->default_dimensions;
+        }
+
         template< typename T>
         void shrink_to_fit();
 
