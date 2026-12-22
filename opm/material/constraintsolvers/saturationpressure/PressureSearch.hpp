@@ -86,7 +86,8 @@ public:
     }
 
     // A trivial or rejected root moves the outside end without a residual.
-    // Keep the last valued trial for the secant step.
+    // Break the run of Illinois updates but keep the last trial with a
+    // residual for the secant step.
     Scalar reject(const Scalar p)
     {
         outside_ = OutsidePoint{p, std::nullopt};
@@ -108,13 +109,13 @@ private:
     struct InsidePoint
     {
         Scalar pressure;
-        Scalar residual;
+        Scalar weightedResidual;
     };
 
     struct OutsidePoint
     {
         Scalar pressure;
-        std::optional<Scalar> residual;
+        std::optional<Scalar> weightedResidual;
     };
 
     struct SecantPoint
@@ -129,12 +130,12 @@ private:
     // continuation from another boundary if the scan fails.
     static constexpr Scalar scanStep_ = 0.9;
 
-    // Illinois: replacing the same end twice in a row halves the residual
-    // kept at the other end, so regula falsi cannot stall against it.
+    // Illinois interpolation halves the weight at the retained endpoint
+    // each time the same side is updated twice in a row.
     void markInside_(const Scalar p, const Scalar f)
     {
-        if (lastSide_ == Side::Inside && outside_ && outside_->residual) {
-            *outside_->residual *= 0.5;
+        if (lastSide_ == Side::Inside && outside_ && outside_->weightedResidual) {
+            *outside_->weightedResidual *= 0.5;
         }
         inside_ = InsidePoint{p, f};
         lastSide_ = Side::Inside;
@@ -143,7 +144,7 @@ private:
     void markOutside_(const Scalar p, const Scalar f)
     {
         if (lastSide_ == Side::Outside && inside_) {
-            inside_->residual *= 0.5;
+            inside_->weightedResidual *= 0.5;
         }
         outside_ = OutsidePoint{p, f};
         lastSide_ = Side::Outside;
@@ -151,11 +152,11 @@ private:
 
     std::optional<Scalar> regulaFalsi_() const
     {
-        if (!inside_ || !outside_ || !outside_->residual) {
+        if (!inside_ || !outside_ || !outside_->weightedResidual) {
             return std::nullopt;
         }
-        const Scalar fIn = inside_->residual;
-        const Scalar fOut = *outside_->residual;
+        const Scalar fIn = inside_->weightedResidual;
+        const Scalar fOut = *outside_->weightedResidual;
         if (fIn == fOut) {
             return std::nullopt;
         }

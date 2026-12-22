@@ -213,6 +213,19 @@ BOOST_AUTO_TEST_CASE(PressureSearchRejectsWithoutAResidual)
     BOOST_CHECK_CLOSE(down.fixedPointStep(74.0, -2.0), std::sqrt(72.0 * 81.0), 1.e-10);
 }
 
+BOOST_AUTO_TEST_CASE(PressureSearchRejectionBreaksConsecutiveIllinoisUpdates)
+{
+    PressureSearch search(ScanDirection::FromAbove);
+    search.advance(64.0, 0.5);
+    search.advance(144.0, -0.5);
+    const Scalar p = search.reject(121.0);
+    BOOST_REQUIRE_CLOSE(p, 88.0, 1.e-10);
+
+    // Rejection separates the two outside updates. The inside residual
+    // still has its full weight, so interpolation bisects in log pressure.
+    BOOST_CHECK_CLOSE(search.advance(p, -0.5), std::sqrt(64.0 * p), 1.e-10);
+}
+
 BOOST_AUTO_TEST_CASE(PressureSearchKeepsTheLastConvergedTrialForTheSecant)
 {
     PressureSearch search(ScanDirection::FromAbove);
