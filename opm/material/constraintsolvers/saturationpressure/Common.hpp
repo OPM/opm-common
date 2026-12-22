@@ -166,12 +166,25 @@ struct Common
         fs.setPressure(gasPhaseIdx, p);
     }
 
-    // Unnormalised trial amounts from equilibrium ratios: K z for a
-    // vapour-like trial and z / K for a liquid-like one.
-    static CompVec trialAmounts(const CompVec& K, const CompVec& z, const unsigned trialPhase)
+    // A positive subnormal ratio still has a finite logarithm.
+    static bool validWilsonRatio(const Scalar K)
     {
-        CompVec Y;
+        return K > 0.0 && std::isfinite(K);
+    }
+
+    // Unnormalised amounts K z for a vapour-like trial and z / K for a
+    // liquid-like one. Only components in the feed need a usable ratio.
+    static std::optional<CompVec> trialAmounts(const CompVec& K, const CompVec& z,
+                                               const unsigned trialPhase)
+    {
+        CompVec Y{};
         for (int c = 0; c < numComponents; ++c) {
+            if (z[c] == 0.0) {
+                continue;
+            }
+            if (!validWilsonRatio(K[c])) {
+                return std::nullopt;
+            }
             Y[c] = trialPhase == gasPhaseIdx ? K[c] * z[c] : z[c] / K[c];
         }
         return Y;
@@ -201,17 +214,27 @@ struct Common
     // Classify the boundary by the enrichment of w relative to z along the
     // Wilson volatility direction D = sum_i (w_i - z_i) ln K_i. The incipient
     // phase is vapour-like at a bubble point (D > 0) and liquid-like at a dew
-    // point (D < 0). No answer when |D| is below directionTolerance.
-    static std::optional<BoundaryKind> boundaryKind(const CompVec& w,
-                                                    const CompVec& z,
-                                                    const CompVec& K)
+    // point (D < 0). Distinct EOS roots can settle a neutral direction,
+    // but an invalid ratio for a present component rules out either kind.
+    static std::optional<BoundaryKind> boundaryKind(
+        const CompVec& w, const CompVec& z, const CompVec& K,
+        const std::optional<BoundaryKind> neutralKind = std::nullopt)
     {
         Scalar direction = 0.0;
         for (int c = 0; c < numComponents; ++c) {
+            if (z[c] == 0.0) {
+                continue;
+            }
+            if (!validWilsonRatio(K[c])) {
+                return std::nullopt;
+            }
             direction += (w[c] - z[c]) * std::log(K[c]);
         }
-        if (std::abs(direction) < Numerics::directionTolerance) {
+        if (!std::isfinite(direction)) {
             return std::nullopt;
+        }
+        if (std::abs(direction) < Numerics::directionTolerance) {
+            return neutralKind;
         }
         return direction > 0.0 ? BoundaryKind::Bubble : BoundaryKind::Dew;
     }

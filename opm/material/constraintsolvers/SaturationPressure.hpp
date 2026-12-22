@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 #include <optional>
 
 namespace Opm {
@@ -201,20 +202,18 @@ private:
      *     p_0^d=\left(\sum_i\frac{z_i}{Kp_i}\right)^{-1}.
      * \f]
      */
-    static Scalar wilsonPressure_(const CompVec& z, const CompVec& Kp,
-                                  const BoundaryKind estimate)
+    static std::optional<Scalar> wilsonPressure_(const CompVec& z, const CompVec& Kp,
+                                                 const BoundaryKind estimate)
     {
-        Scalar p = 0.0;
-        if (estimate == BoundaryKind::Dew) {
-            for (int c = 0; c < numComponents; ++c) {
-                p += z[c] / Kp[c];
-            }
-            return 1.0 / p;
+        const auto terms = Common::trialAmounts(Kp, z, Common::phases(estimate).trial);
+        if (!terms) {
+            return std::nullopt;
         }
-        for (int c = 0; c < numComponents; ++c) {
-            p += z[c] * Kp[c];
+        const Scalar sum = std::accumulate(terms->begin(), terms->end(), Scalar{0});
+        if (sum <= 0.0 || !std::isfinite(sum)) {
+            return std::nullopt;
         }
-        return p;
+        return estimate == BoundaryKind::Dew ? 1.0 / sum : sum;
     }
 
     /*!
@@ -237,12 +236,11 @@ private:
                               const BoundaryKind kind,
                               const bool rootsDistinct)
     {
-        const auto candidate = Common::boundaryKind(w, z, K);
-        const bool branchMatches = candidate ? *candidate == kind : rootsDistinct;
+        const auto neutralKind = rootsDistinct ? std::optional{kind} : std::nullopt;
         const bool distinct =
             Common::compositionDistance(w, z) > Numerics::distinctCompositionDistance
             || rootsDistinct;
-        return distinct && branchMatches;
+        return distinct && Common::boundaryKind(w, z, K, neutralKind) == kind;
     }
 
     /*!
@@ -283,29 +281,33 @@ private:
         const auto wilsonStart = [&](const Scalar pressure) {
             return Common::trialAmounts(Common::wilsonK(Kp, pressure), z, phases.trial);
         };
-        Scalar p = wilsonPressure_(z, Kp, branch.initialEstimate());
-        CompVec Y = wilsonStart(p);
+        const auto initialPressure = wilsonPressure_(z, Kp, branch.initialEstimate());
+        if (!initialPressure) {
+            return std::nullopt;
+        }
+        Scalar p = *initialPressure;
+        auto start = wilsonStart(p);
         auto fs = Common::feedState(z, temp, eosRegionIdx);
         PressureSearch search(branch.direction);
         // A trivial trial and a rejected root are outside without a residual.
         const auto rejectPressure = [&] {
             p = search.reject(p);
-            Y = wilsonStart(p);
+            start = wilsonStart(p);
         };
         constexpr int maxPressureIterations = 200;
         for (int outer = 0; outer < maxPressureIterations; ++outer) {
-            if (!Numerics::positiveFinite(p)) {
+            if (!start || !Numerics::positiveFinite(p)) {
                 return std::nullopt;
             }
             Common::setPressure(fs, p);
-            const auto trial = Trial::solve(fs, z, phases, Y, Trial::maxSubstitutions);
+            const auto trial = Trial::solve(fs, z, phases, *start, Trial::maxSubstitutions);
             if (trial.status == Trial::Status::Failed || !Numerics::positiveFinite(trial.sum)) {
                 return std::nullopt;
             }
             // A step can round back to p. Retry with the updated amounts
             // even then, since the stationary trial can still converge.
             // Only a rejection restarts from the Wilson estimate.
-            Y = trial.Y;
+            start = trial.Y;
             if (trial.status == Trial::Status::Unconverged) {
                 // Only a converged trial can update the bracket or certify a root.
                 p = search.fixedPointStep(p, std::log(trial.sum));
@@ -313,7 +315,7 @@ private:
             }
 
             const bool rootsDistinct = Common::rootsDistinctAtComposition(fs, z);
-            if (Common::isTrivial(Y, z) && !rootsDistinct) {
+            if (Common::isTrivial(trial.Y, z) && !rootsDistinct) {
                 rejectPressure();
                 continue;
             }
@@ -323,7 +325,7 @@ private:
             }
 
             // At S = 1, certify the branch and the stability of the known phase.
-            const CompVec incipient = Common::normalized(Y, trial.sum);
+            const CompVec incipient = Common::normalized(trial.Y, trial.sum);
             const CompVec K = Common::wilsonK(Kp, p);
             if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
                 switch (Trial::knownPhaseStability(fs, z, phases.known, K)) {

@@ -170,7 +170,10 @@ public:
     {
         const PhaseIndices phases{.known = knownPhaseIdx, .trial = knownPhaseIdx};
         const auto start = Common::trialAmounts(K, z, phases.trial);
-        const auto trial = solve(fs, z, phases, start, maxSubstitutions);
+        if (!start) {
+            return Stability::Indeterminate;
+        }
+        const auto trial = solve(fs, z, phases, *start, maxSubstitutions);
         if (trial.status != Status::Converged) {
             return Stability::Indeterminate;
         }

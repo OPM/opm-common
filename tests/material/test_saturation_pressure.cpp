@@ -345,6 +345,51 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(PressureSearchUsesTheOnlyInteriorPressure, Value, 
     BOOST_CHECK_EQUAL(up.reject(lo), lo);
 }
 
+BOOST_AUTO_TEST_CASE_TEMPLATE(WilsonEstimatesIgnoreAbsentComponents, Value, PressureScalars)
+{
+    using FS = Opm::GenericOilGasWaterFluidSystem<Value, numComponents, false>;
+    using Common = Opm::SaturationPressureDetail::Common<Value, FS>;
+    using Vec = typename Common::CompVec;
+    const Vec z{0.5, 0.5, 0.0};
+    const Vec vapor{0.75, 0.25, 0.0};
+    const Vec liquid{0.25, 0.75, 0.0};
+    const Vec vaporStart{1.0, 0.25, 0.0};
+    const Vec liquidStart{0.25, 1.0, 0.0};
+
+    // The third Wilson ratio can underflow to zero even when the other
+    // two are well resolved. Neither 0/K nor 0*log(K) should be evaluated.
+    for (const Value missing : {Value{0}, std::numeric_limits<Value>::infinity()}) {
+        const Vec K{2.0, 0.5, missing};
+        BOOST_CHECK(Common::trialAmounts(K, z, FS::gasPhaseIdx) == vaporStart);
+        BOOST_CHECK(Common::trialAmounts(K, z, FS::oilPhaseIdx) == liquidStart);
+        BOOST_CHECK(Common::boundaryKind(vapor, z, K) == BoundaryKind::Bubble);
+        BOOST_CHECK(Common::boundaryKind(liquid, z, K) == BoundaryKind::Dew);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(WilsonDirectionDistinguishesInvalidFromNeutral)
+{
+    using Common = Opm::SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Trial = Opm::SaturationPressureDetail::StationaryTrial<Scalar, FluidSystem>;
+    const CompVec z{0.5, 0.5, 0.0};
+    const CompVec K{2.0, 0.5, 1.0};
+    BOOST_CHECK(!Common::boundaryKind(z, z, K));
+    BOOST_CHECK(Common::boundaryKind(z, z, K, BoundaryKind::Bubble) == BoundaryKind::Bubble);
+
+    // Distinct EOS roots can resolve a neutral direction only for valid K.
+    auto fs = Common::feedState(z, temperature, /*eosRegionIdx=*/0);
+    Common::setPressure(fs, 1.0e6);
+    for (const Scalar invalid : {0.0, -1.0, std::numeric_limits<Scalar>::infinity(),
+                                 std::numeric_limits<Scalar>::quiet_NaN()}) {
+        const CompVec badK{invalid, 0.5, 1.0};
+        BOOST_CHECK(!Common::boundaryKind(z, z, badK, BoundaryKind::Dew));
+        BOOST_CHECK(!Common::trialAmounts(badK, z, FluidSystem::oilPhaseIdx));
+        BOOST_CHECK(!Common::trialAmounts(badK, z, FluidSystem::gasPhaseIdx));
+        BOOST_CHECK(Trial::knownPhaseStability(fs, z, FluidSystem::gasPhaseIdx, badK)
+                    == Common::Stability::Indeterminate);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
 {
     using Common = Opm::SaturationPressureDetail::Common<Scalar, FluidSystem>;

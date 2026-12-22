@@ -215,11 +215,10 @@ private:
         for (const unsigned trialPhase : {oilPhaseIdx, gasPhaseIdx}) {
             bool phaseConverged = false;
             const PhaseIndices phases{.known = *knownPhase, .trial = trialPhase};
-            const CompVec wilsonStart = Common::trialAmounts(K, z, phases.trial);
-            for (const auto& start : {Y, wilsonStart}) {
+            const auto tryStart = [&](const CompVec& start) {
                 const auto trial = Trial::solve(fs, z, phases, start, traceSubstitutions);
                 if (trial.status != Trial::Status::Converged) {
-                    continue;
+                    return;
                 }
                 // A trivial trial counts towards phase convergence but its
                 // zero residual cannot bracket a boundary.
@@ -230,6 +229,10 @@ private:
                     && (!best || f > best->f)) {
                     best = TracePoint{lnp, f, trial.Y};
                 }
+            };
+            tryStart(Y);
+            if (const auto wilsonStart = Common::trialAmounts(K, z, phases.trial)) {
+                tryStart(*wilsonStart);
             }
             bothPhasesConverged = bothPhasesConverged && phaseConverged;
         }
