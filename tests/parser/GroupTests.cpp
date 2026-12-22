@@ -379,9 +379,14 @@ GCONPROD
 BOOST_AUTO_TEST_CASE(GCONPROD_Inactive_Phase) {
     // Gas-water run: an oil rate limit is ignored, a liquid rate limit
     // (water only) is kept, and an oil rate control mode is rejected.
-    const std::string input = R"(
+    // FIELD units, where the dimension of a defaulted item differs from
+    // that of a given one.
+    const auto deck = [](const std::string& oil_limit)
+    {
+        return R"(
 GAS
 WATER
+FIELD
 
 START             -- 0
 31 AUG 1993 /
@@ -392,11 +397,12 @@ GRUPTREE
 /
 
 GCONPROD
-  'G1' 'GRAT' 1000 1* 3000 500 'RATE' /
+  'G1' 'GRAT' )" + oil_limit + R"( 1* 3000 500 'RATE' /
 /
 )";
+    };
 
-    const auto schedule = create_schedule(input);
+    const auto schedule = create_schedule(deck("1000"));
     const SummaryState st(TimeService::now(), 0.0);
     const auto& group = schedule.getGroup("G1", 0);
     const auto ctrl = group.productionControls(st);
@@ -404,9 +410,16 @@ GCONPROD
     BOOST_CHECK(!group.has_control(Group::ProductionCMode::ORAT));
     BOOST_CHECK(group.has_control(Group::ProductionCMode::GRAT));
     BOOST_CHECK(group.has_control(Group::ProductionCMode::LRAT));
-    BOOST_CHECK_EQUAL(ctrl.oil_target, 0.0);
-    BOOST_CHECK_CLOSE(ctrl.gas_target, 3000.0 / (24.0 * 3600.0), 1.0e-8);
     BOOST_CHECK(ctrl.cmode == Group::ProductionCMode::GRAT);
+
+    // The ignored limit is what a defaulted item gives: no value, so that
+    // it is not written as a limit to the restart file, and the same group
+    // properties, so that it does not count as an update of the group.
+    BOOST_CHECK(!group.productionProperties().oil_target.is_defined());
+
+    const auto defaulted = create_schedule(deck("1*"));
+    BOOST_CHECK(group.productionProperties() ==
+                defaulted.getGroup("G1", 0).productionProperties());
 
     const std::string orat_control = R"(
 GAS

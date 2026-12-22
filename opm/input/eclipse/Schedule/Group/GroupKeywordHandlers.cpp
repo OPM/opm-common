@@ -436,9 +436,13 @@ void handleGCONPROD(HandlerContext& handlerContext)
 
         // As in WCONPROD, a rate limit of an inactive phase (e.g. an oil rate
         // in a gas-water run, from control files shared with a three-phase
-        // model) is ignored with a warning, as if it had been defaulted.
+        // model) is ignored with a warning.  It is replaced by what a
+        // defaulted item gives: no value, in the dimension of a default, so
+        // that it is neither a limit (e.g. in the restart file) nor different
+        // from a defaulted item when the group properties are compared.
         auto ignoreInactivePhaseLimit = [&](const Group::ProductionCMode cmode,
                                             std::string_view limit_name,
+                                            const DeckItem& item,
                                             UDAValue& target,
                                             bool& apply_default_target)
         {
@@ -452,16 +456,21 @@ void handleGCONPROD(HandlerContext& handlerContext)
                                                 "The limit will be ignored.",
                                                 groupNamePattern, limit_name, *reason);
             OpmLog::warning(OpmInputError::format(msg_format, keyword.location()));
-            target = UDAValue{0.0, target.get_dim()};
+            const auto& default_dims = item.getDefaultDimensions();
+            target = default_dims.empty() ? UDAValue{} : UDAValue{default_dims.front()};
             apply_default_target = true;
         };
         ignoreInactivePhaseLimit(Group::ProductionCMode::ORAT, "an oil rate",
+                                 record.getItem<Kw::OIL_TARGET>(),
                                  oil_target, apply_default_oil_target);
         ignoreInactivePhaseLimit(Group::ProductionCMode::WRAT, "a water rate",
+                                 record.getItem<Kw::WATER_TARGET>(),
                                  water_target, apply_default_water_target);
         ignoreInactivePhaseLimit(Group::ProductionCMode::GRAT, "a gas rate",
+                                 record.getItem<Kw::GAS_TARGET>(),
                                  gas_target, apply_default_gas_target);
         ignoreInactivePhaseLimit(Group::ProductionCMode::LRAT, "a liquid rate",
+                                 record.getItem<Kw::LIQUID_TARGET>(),
                                  liquid_target, apply_default_liquid_target);
 
         std::optional<std::string> guide_rate_str;
