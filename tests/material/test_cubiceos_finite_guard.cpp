@@ -425,6 +425,47 @@ BOOST_AUTO_TEST_CASE(LiquidRootLiesAboveCovolume)
     }
 }
 
+BOOST_AUTO_TEST_CASE(SinglePrecisionLowPressureRoots)
+{
+    using System = Opm::N2C1TestFluidSystem<float>;
+    struct Params
+    {
+        float a;
+        float b;
+        float A(unsigned) const { return a; }
+        float B(unsigned) const { return b; }
+        float m1(unsigned) const { return 1 + std::sqrt(2.0f); }
+        float m2(unsigned) const { return 1 - std::sqrt(2.0f); }
+    };
+
+    constexpr float pressure = 100.0f;
+    constexpr float temperature = 280.0f;
+    Opm::CompositionalFluidState<float, System> fs;
+    fs.setTemperature(temperature);
+    fs.setPressure(System::oilPhaseIdx, pressure);
+    fs.setPressure(System::gasPhaseIdx, pressure);
+    const auto compressibility = [&](Params params, const unsigned phase) {
+        const auto volume = System::CubicEOS::computeMolarVolume(
+            fs, params, phase, phase == System::gasPhaseIdx);
+        return pressure * volume / (Opm::Constants<float>::R * temperature);
+    };
+
+    for (const float B : {1.e-6f, 1.e-5f, 1.e-4f}) {
+        // Substituting Z = 2B into the Peng-Robinson EOS gives
+        // A = 7B(1-B). The other roots are near 3B and 1.
+        const Params threeRoots{7 * B * (1 - B), B};
+        BOOST_CHECK_CLOSE_FRACTION(compressibility(threeRoots, System::oilPhaseIdx),
+                                   2 * B, 1.e-5f);
+        BOOST_CHECK_GT(compressibility(threeRoots, System::gasPhaseIdx), 0.99f);
+
+        // With A = 3B the small roots are complex. Both phases must
+        // use the same real root.
+        const Params oneRoot{3 * B, B};
+        BOOST_CHECK_EQUAL(compressibility(oneRoot, System::oilPhaseIdx),
+                          compressibility(oneRoot, System::gasPhaseIdx));
+    }
+}
+
 // Issue #5385: the high-pressure PR cubic has two inadmissible roots. Both
 // phase labels must use the sole root above the covolume.
 BOOST_AUTO_TEST_CASE(ReportedHighPressureRoots)
