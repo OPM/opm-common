@@ -2180,6 +2180,7 @@ BOOST_AUTO_TEST_CASE(GasWatDefaults)
 
     // Peng-Robinson becomes its Soreide-Whitson variant in every region.
     using EOSType = CompositionalConfig::EOSType;
+    BOOST_CHECK(!comp_config.cpaProps());
     BOOST_CHECK(comp_config.eosType(0) == EOSType::PRSW);
     BOOST_CHECK(comp_config.eosType(1) == EOSType::PRSW);
     BOOST_CHECK(comp_config.eosTypeSurf(0) == EOSType::PRSW);
@@ -2311,6 +2312,18 @@ BOOST_AUTO_TEST_CASE(GasWatInputErrors)
             BOOST_CHECK_THROW(construct(), OpmInputError);
         }
     }
+}
+
+BOOST_AUTO_TEST_CASE(GasWatRejectsCpa)
+{
+    const Deck deck = createGasWatDeck("", "'C1' 'CO2' 'H2O' /", "CPA\n EXACT /\n");
+    const Runspec runspec{deck};
+    const auto construct = [&]() { CompositionalConfig config{deck, runspec}; };
+    BOOST_CHECK_EXCEPTION(construct(), OpmInputError, [](const OpmInputError& error) {
+        const std::string message = error.what();
+        return message.find("CPA") != std::string::npos
+            && message.find("GASWAT") != std::string::npos;
+    });
 }
 
 BOOST_AUTO_TEST_CASE(GasWatOverridesEquationOfState)
@@ -2580,6 +2593,7 @@ void checkCpaProps(const CompositionalConfig& config)
     using CPAProps = CompositionalConfig::CPAProps;
     constexpr double tolerance = 1.e-10;
 
+    BOOST_CHECK_THROW(config.gasWatProps(), std::logic_error);
     BOOST_REQUIRE(config.cpaProps().has_value());
     const auto& cpa = *config.cpaProps();
     BOOST_CHECK(cpa.site_fractions == CPAProps::SiteFractions::Explicit);

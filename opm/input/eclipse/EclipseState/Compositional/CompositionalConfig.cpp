@@ -1028,6 +1028,7 @@ namespace {
         props.aqueous_interaction = readAqueousInteractions(props_section, bic_size);
 
         // The Ezrokhi aqueous-phase properties are rejected for now
+        rejectWithGasWat<Opm::ParserKeywords::CPA>(props_section);
         rejectWithGasWat<Opm::ParserKeywords::DENAQA>(props_section);
         rejectWithGasWat<Opm::ParserKeywords::VISCAQA>(props_section);
 

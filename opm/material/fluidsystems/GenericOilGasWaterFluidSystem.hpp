@@ -301,7 +301,7 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
          * so call it after addComponent() and setInteractionCoefficients().
          * The equation of state is set with setEosType().
          *
-         * \throw std::logic_error if the fluid system has a water phase
+         * \throw std::logic_error if the fluid system has a water phase or uses CPA
          * \throw std::invalid_argument if the water component is not one of
          *        the components, or a BICAQ vector is neither empty nor of size
          *        numComponents * (numComponents - 1) / 2
@@ -335,6 +335,9 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             }
 
             auto& region = eos_regions_.front();
+            if (region.cpa()) {
+                throw std::logic_error("GASWAT cannot be combined with CPA.");
+            }
             region.aqueous_interactions = aqueousInteractions_(props, region, /*eosRegionIdx=*/0);
             water_component_ = props.water_component;
             water_alpha_coefficients_ = waterAlphaCoefficients_(props);
@@ -689,6 +692,9 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
                 throw std::logic_error("The equation of state of a fluid system "
                                        "initialised from a deck cannot be changed.");
             }
+            if (type == EOSType::PRSW && eos_regions_.front().cpa()) {
+                throw std::logic_error("PRSW cannot be combined with CPA.");
+            }
             eos_regions_.front().eos_type = type;
         }
 
@@ -704,6 +710,9 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             if (eos_type_from_deck_) {
                 throw std::logic_error("The equation of state of a fluid system "
                                        "initialised from a deck cannot be changed.");
+            }
+            if (isGasWat() || eos_regions_.front().eosType() == EOSType::PRSW) {
+                throw std::logic_error("CPA cannot be combined with GASWAT or PRSW.");
             }
             eos.checkSiteFractionSolver();
             eos_regions_.front().cpa_eos = eos;
