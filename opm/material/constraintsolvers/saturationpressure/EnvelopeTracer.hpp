@@ -52,6 +52,7 @@ class EnvelopeTracer
     using FluidState = typename Common::FluidState;
     using ParameterCache = typename Common::ParameterCache;
     using CompVec = typename Common::CompVec;
+    using PhaseIndices = typename Common::PhaseIndices;
     using SaturationPoint = typename Common::SaturationPoint;
     using Stability = typename Common::Stability;
     using Trial = StationaryTrial<Scalar, FluidSystem>;
@@ -213,10 +214,10 @@ private:
         bool bothPhasesConverged = true;
         for (const unsigned trialPhase : {oilPhaseIdx, gasPhaseIdx}) {
             bool phaseConverged = false;
-            const CompVec wilsonStart = Common::trialAmounts(K, z, trialPhase);
+            const PhaseIndices phases{.known = *knownPhase, .trial = trialPhase};
+            const CompVec wilsonStart = Common::trialAmounts(K, z, phases.trial);
             for (const auto& start : {Y, wilsonStart}) {
-                const auto trial = Trial::solve(fs, z, *knownPhase, trialPhase, start,
-                                                traceSubstitutions);
+                const auto trial = Trial::solve(fs, z, phases, start, traceSubstitutions);
                 if (trial.status != Trial::Status::Converged) {
                     continue;
                 }
@@ -258,12 +259,12 @@ private:
         if (!kind) {
             return std::nullopt;
         }
-        const auto [knownPhase, trialPhase] = Common::phases(*kind);
+        const auto phases = Common::phases(*kind);
         auto fs = feed_;
         Common::setPressure(fs, p);
         for (int c = 0; c < numComponents; ++c) {
-            fs.setMoleFraction(knownPhase, c, z[c]);
-            fs.setMoleFraction(trialPhase, c, w[c]);
+            fs.setMoleFraction(phases.known, c, z[c]);
+            fs.setMoleFraction(phases.trial, c, w[c]);
         }
         ParameterCache cache(fs.eosRegionIndex());
         cache.updatePhase(fs, oilPhaseIdx);
@@ -274,15 +275,15 @@ private:
         }
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
-                const Scalar a = z[c] * FluidSystem::fugacityCoefficient(fs, cache, knownPhase, c);
-                const Scalar b = w[c] * FluidSystem::fugacityCoefficient(fs, cache, trialPhase, c);
+                const Scalar a = z[c] * FluidSystem::fugacityCoefficient(fs, cache, phases.known, c);
+                const Scalar b = w[c] * FluidSystem::fugacityCoefficient(fs, cache, phases.trial, c);
                 if (!Numerics::positiveFinite(a) || !Numerics::positiveFinite(b)
                     || std::abs(std::log(a / b)) > Numerics::stabilityTolerance) {
                     return std::nullopt;
                 }
             }
         }
-        if (Trial::knownPhaseStability(fs, z, knownPhase, K) != Stability::Stable) {
+        if (Trial::knownPhaseStability(fs, z, phases.known, K) != Stability::Stable) {
             return std::nullopt;
         }
         return SaturationPoint{*kind, p, w};

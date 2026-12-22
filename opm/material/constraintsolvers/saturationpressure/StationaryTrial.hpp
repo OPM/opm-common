@@ -53,6 +53,7 @@ class StationaryTrial
     using Vector = typename Common::Vector;
     using Matrix = typename Common::Matrix;
     using CompVec = typename Common::CompVec;
+    using PhaseIndices = typename Common::PhaseIndices;
     using Stability = typename Common::Stability;
 
     static constexpr int numComponents = FluidSystem::numComponents;
@@ -98,8 +99,8 @@ public:
      * \param[in] fs State at the trial temperature and pressure with the known
      *               phase at \p z.
      * \param[in] z Composition of the known phase.
-     * \param[in] knownPhase EOS root used to evaluate \f$\phi_i(T,p,z)\f$.
-     * \param[in] trialPhase EOS root used to evaluate \f$\phi_i(T,p,w)\f$.
+     * \param[in] phases EOS roots for the known composition \f$z\f$ and
+     *                   trial composition \f$w\f$, respectively.
      * \param[in] start Initial trial amounts, positive for every present
      *                  component.
      * \param[in] substitutions Substitution passes before Newton steps.
@@ -110,13 +111,12 @@ public:
      */
     static Result solve(const FluidState& fs,
                         const CompVec& z,
-                        const unsigned knownPhase,
-                        const unsigned trialPhase,
+                        const PhaseIndices phases,
                         const CompVec& start,
                         const int substitutions)
     {
         const Result failed{Status::Failed, start, Scalar{0}};
-        Residual residual(fs, z, knownPhase, trialPhase);
+        Residual residual(fs, z, phases);
         Vector u(0.0);
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
@@ -168,8 +168,9 @@ public:
                                          const unsigned knownPhaseIdx,
                                          const CompVec& K)
     {
-        const auto trial = solve(fs, z, knownPhaseIdx, knownPhaseIdx,
-                                 Common::trialAmounts(K, z, knownPhaseIdx), maxSubstitutions);
+        const PhaseIndices phases{.known = knownPhaseIdx, .trial = knownPhaseIdx};
+        const auto start = Common::trialAmounts(K, z, phases.trial);
+        const auto trial = solve(fs, z, phases, start, maxSubstitutions);
         if (trial.status != Status::Converged) {
             return Stability::Indeterminate;
         }
@@ -191,21 +192,18 @@ private:
     class Residual
     {
     public:
-        Residual(const FluidState& fs,
-                 const CompVec& z,
-                 const unsigned knownPhase,
-                 const unsigned trialPhase)
+        Residual(const FluidState& fs, const CompVec& z, const PhaseIndices phases)
             : z_(z)
             , trial_(fs)
-            , trialPhase_(trialPhase)
+            , trialPhase_(phases.trial)
             , cache_(fs.eosRegionIndex())
             , target_(0.0)
         {
-            cache_.updatePhase(fs, knownPhase);
+            cache_.updatePhase(fs, phases.known);
             for (int c = 0; c < numComponents; ++c) {
                 if (z[c] > 0.0) {
                     target_[c] = std::log(z[c])
-                        + std::log(FluidSystem::fugacityCoefficient(fs, cache_, knownPhase, c));
+                        + std::log(FluidSystem::fugacityCoefficient(fs, cache_, phases.known, c));
                 }
             }
         }

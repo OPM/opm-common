@@ -279,16 +279,16 @@ private:
             return std::nullopt;
         }
         const CompVec Kp = Common::wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx));
-        const auto [knownPhaseIdx, incipientPhaseIdx] = Common::phases(branch.kind);
+        const auto phases = Common::phases(branch.kind);
         Scalar p = wilsonPressure_(z, Kp, branch.initialEstimate());
         // The incipient amounts carry over to the next pressure.
-        CompVec Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, incipientPhaseIdx);
+        CompVec Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, phases.trial);
         auto fs = Common::feedState(z, temp, eosRegionIdx);
         PressureSearch search(branch.direction);
         // A trivial trial and a rejected root are outside without a residual.
         const auto rejectPressure = [&] {
             p = search.reject(p);
-            Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, incipientPhaseIdx);
+            Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, phases.trial);
         };
         constexpr int maxPressureIterations = 200;
         for (int outer = 0; outer < maxPressureIterations; ++outer) {
@@ -296,8 +296,7 @@ private:
                 return std::nullopt;
             }
             Common::setPressure(fs, p);
-            const auto trial = Trial::solve(fs, z, knownPhaseIdx, incipientPhaseIdx, Y,
-                                            Trial::maxSubstitutions);
+            const auto trial = Trial::solve(fs, z, phases, Y, Trial::maxSubstitutions);
             if (trial.status == Trial::Status::Failed || !Numerics::positiveFinite(trial.sum)) {
                 return std::nullopt;
             }
@@ -322,7 +321,7 @@ private:
             const CompVec incipient = Common::normalized(Y, trial.sum);
             const CompVec K = Common::wilsonK(Kp, p);
             if (isBranchRoot_(z, incipient, K, branch.kind, rootsDistinct)) {
-                switch (Trial::knownPhaseStability(fs, z, knownPhaseIdx, K)) {
+                switch (Trial::knownPhaseStability(fs, z, phases.known, K)) {
                 case Stability::Stable:
                     return SaturationPoint{branch.kind, p, incipient};
                 case Stability::Indeterminate:

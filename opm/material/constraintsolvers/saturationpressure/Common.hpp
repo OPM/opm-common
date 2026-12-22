@@ -109,16 +109,19 @@ struct Common
         CompVec incipient;
     };
 
+    // A stability trial uses the known EOS root for both phases.
     struct PhaseIndices
     {
         unsigned known;
-        unsigned incipient;
+        unsigned trial;
     };
 
     static constexpr PhaseIndices phases(const BoundaryKind kind)
     {
-        return kind == BoundaryKind::Bubble ? PhaseIndices{oilPhaseIdx, gasPhaseIdx}
-                                            : PhaseIndices{gasPhaseIdx, oilPhaseIdx};
+        if (kind == BoundaryKind::Bubble) {
+            return {.known = oilPhaseIdx, .trial = gasPhaseIdx};
+        }
+        return {.known = gasPhaseIdx, .trial = oilPhaseIdx};
     }
 
     enum class Stability { Stable, Unstable, Indeterminate };

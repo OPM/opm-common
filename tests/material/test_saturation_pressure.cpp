@@ -74,6 +74,7 @@ using CompVec = SatP::CompVec;
 using PressureSearch = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
 using PressureScalars = std::tuple<float, double>;
 using ScanDirection = Opm::SaturationPressureDetail::ScanDirection;
+using BoundaryKind = Opm::SaturationPressureDetail::BoundaryKind;
 
 using FloatFluidSystem = Opm::GenericOilGasWaterFluidSystem<float, numComponents, false>;
 using FloatSatP = Opm::SaturationPressure<float, FloatFluidSystem>;
@@ -320,8 +321,8 @@ BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
     Common::setPressure(fs, 160.56010e5);
 
     const auto solve = [&](const CompVec& start) {
-        return Trial::solve(fs, z, FluidSystem::oilPhaseIdx, FluidSystem::gasPhaseIdx,
-                            start, Trial::maxSubstitutions);
+        return Trial::solve(fs, z, Common::phases(BoundaryKind::Bubble), start,
+                            Trial::maxSubstitutions);
     };
 
     const auto trial = solve({0.0, 0.99, 0.01});
@@ -341,7 +342,6 @@ BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
 
 BOOST_AUTO_TEST_CASE(EnvelopeTracerFindsTheSameDewPointFromEitherBoundary)
 {
-    using BoundaryKind = Opm::SaturationPressureDetail::BoundaryKind;
     using Tracer = Opm::SaturationPressureDetail::EnvelopeTracer<Scalar, FluidSystem>;
 
     // Trace the ordinary CO2/methane envelope from DewSearchRejectsBubbleBoundary
