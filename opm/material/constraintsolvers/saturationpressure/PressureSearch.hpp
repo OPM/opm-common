@@ -52,8 +52,9 @@ namespace Opm::SaturationPressureDetail {
  * \f]
  * Before that it uses a secant through the previous trial while the slope
  * has the sign the branch implies, and otherwise the fixed-point step
- * \f$q_{n+1}=q_n\mathbin{\pm}F_n\f$. Steps are capped at a factor of two in
- * pressure and kept inside the bracket.
+ * \f$q_{n+1}=q_n\mathbin{\pm}F_n\f$. The proposed step is capped at a factor
+ * of two in pressure before enforcing the bracket. Once bracketed, each
+ * step returns a strictly interior pressure whenever one is representable.
  */
 template <class Scalar>
 class PressureSearch
@@ -90,8 +91,10 @@ public:
     {
         outside_ = OutsidePoint{p, std::nullopt};
         lastSide_ = Side::None;
-        return inside_ ? geometricMean_(p, inside_->pressure)
-                       : p * (fromAbove_ ? scanStep_ : Scalar{1} / scanStep_);
+        if (inside_) {
+            return bisectBracket_(p, inside_->pressure);
+        }
+        return p * (fromAbove_ ? scanStep_ : Scalar{1} / scanStep_);
     }
 
     // An unconverged trial steers the pressure without changing the bracket or history.
@@ -194,21 +197,38 @@ private:
         return std::sqrt(a * b);
     }
 
-    // Limit the step from lnp to a factor of two, then move a proposal
-    // outside the bracket back inside it without changing either end.
+    // If rounding puts the midpoint on an endpoint, use the next pressure
+    // above lo when it is still inside the bracket.
+    static Scalar bisectBracket_(const Scalar a, const Scalar b)
+    {
+        const auto [lo, hi] = std::minmax(a, b);
+        const Scalar mid = geometricMean_(lo, hi);
+        if (lo < mid && mid < hi) {
+            return mid;
+        }
+        const Scalar next = std::nextafter(lo, hi);
+        if (next < hi) {
+            return next;
+        }
+        // Adjacent or equal endpoints leave no interior pressure. Keep the
+        // rounded endpoint so a new trial composition can still converge.
+        return std::clamp(mid, lo, hi);
+    }
+
+    // Limit the step without changing either end of the bracket.
     Scalar limited_(const Scalar p, const Scalar lnp, const Scalar lnpNext) const
     {
-        Scalar pNext = std::exp(lnp + Numerics::limitLogStep(lnpNext - lnp));
+        const Scalar pNext = std::exp(lnp + Numerics::limitLogStep(lnpNext - lnp));
         if (inside_ && outside_) {
             const auto [lo, hi] = std::minmax(inside_->pressure, outside_->pressure);
             if (!(pNext > lo && pNext < hi)) {
-                pNext = geometricMean_(lo, hi);
+                return bisectBracket_(lo, hi);
             }
         }
         else if (outside_ && ((fromAbove_ && pNext >= outside_->pressure) ||
                                (!fromAbove_ && pNext <= outside_->pressure)))
         {
-            pNext = geometricMean_(p, outside_->pressure);
+            return geometricMean_(p, outside_->pressure);
         }
         return pNext;
     }

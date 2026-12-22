@@ -251,6 +251,53 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(PressureSearchBisectsExtremePressures, Value, Pres
     }
 }
 
+BOOST_AUTO_TEST_CASE_TEMPLATE(PressureSearchKeepsAdjacentEndpoints, Value, PressureScalars)
+{
+    using Search = Opm::SaturationPressureDetail::PressureSearch<Value>;
+    const Value lo = 1.0e7;
+    const Value hi = std::nextafter(lo, std::numeric_limits<Value>::max());
+
+    // With no representable interior, the rounded endpoint must remain
+    // available for another stationary trial with different starting amounts.
+    const Value endpoint = std::sqrt(lo * hi);
+    BOOST_REQUIRE(endpoint == lo || endpoint == hi);
+    Search down(ScanDirection::FromAbove);
+    down.advance(hi, Value{-0.5});
+    BOOST_CHECK_EQUAL(down.advance(lo, Value{0.5}), endpoint);
+    BOOST_CHECK_EQUAL(down.fixedPointStep(lo, Value{1}), endpoint);
+
+    Search up(ScanDirection::FromBelow);
+    up.advance(hi, Value{0.5});
+    BOOST_CHECK_EQUAL(up.reject(lo), endpoint);
+    BOOST_CHECK_EQUAL(up.reject(hi), hi);
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(PressureSearchUsesTheOnlyInteriorPressure, Value, PressureScalars)
+{
+    using Search = Opm::SaturationPressureDetail::PressureSearch<Value>;
+    using Limits = std::numeric_limits<Value>;
+    // Here the separately rounded square roots can put the geometric
+    // mean on an endpoint even though one interior pressure remains.
+    const Value lo = std::nextafter(Limits::min(), Value{1});
+    const Value mid = std::nextafter(lo, Value{1});
+    const Value hi = std::nextafter(mid, Value{1});
+
+    Search search(ScanDirection::FromAbove);
+    search.advance(lo, Value{0.5});
+    BOOST_CHECK_EQUAL(search.reject(hi), mid);
+    BOOST_CHECK_EQUAL(search.fixedPointStep(mid, Value{1}), mid);
+
+    // Replacing the inside endpoint leaves adjacent pressures.
+    const Value next = search.advance(mid, Value{0.25});
+    BOOST_CHECK(next == mid || next == hi);
+
+    // With coincident endpoints even a one-ulp rounding error would
+    // move the proposal outside the bracket.
+    Search up(ScanDirection::FromBelow);
+    up.advance(lo, Value{0.5});
+    BOOST_CHECK_EQUAL(up.reject(lo), lo);
+}
+
 BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)
 {
     using Common = Opm::SaturationPressureDetail::Common<Scalar, FluidSystem>;
