@@ -280,15 +280,17 @@ private:
         }
         const CompVec Kp = Common::wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx));
         const auto phases = Common::phases(branch.kind);
+        const auto wilsonStart = [&](const Scalar pressure) {
+            return Common::trialAmounts(Common::wilsonK(Kp, pressure), z, phases.trial);
+        };
         Scalar p = wilsonPressure_(z, Kp, branch.initialEstimate());
-        // The incipient amounts carry over to the next pressure.
-        CompVec Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, phases.trial);
+        CompVec Y = wilsonStart(p);
         auto fs = Common::feedState(z, temp, eosRegionIdx);
         PressureSearch search(branch.direction);
         // A trivial trial and a rejected root are outside without a residual.
         const auto rejectPressure = [&] {
             p = search.reject(p);
-            Y = Common::trialAmounts(Common::wilsonK(Kp, p), z, phases.trial);
+            Y = wilsonStart(p);
         };
         constexpr int maxPressureIterations = 200;
         for (int outer = 0; outer < maxPressureIterations; ++outer) {
@@ -300,6 +302,9 @@ private:
             if (trial.status == Trial::Status::Failed || !Numerics::positiveFinite(trial.sum)) {
                 return std::nullopt;
             }
+            // A step can round back to p. Retry with the updated amounts
+            // even then, since the stationary trial can still converge.
+            // Only a rejection restarts from the Wilson estimate.
             Y = trial.Y;
             if (trial.status == Trial::Status::Unconverged) {
                 // Only a converged trial can update the bracket or certify a root.

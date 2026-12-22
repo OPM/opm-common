@@ -175,9 +175,42 @@ EquilibriumResidual equilibriumResidual(const CompVec& known,
                                                incipientPhaseIdx, press, temperature);
 }
 
+// Give the branch search a predictable sequence of stationary trials,
+// independent of roundoff in a particular equation of state.
+struct RetryFluidSystem : FluidSystem {};
+
 } // anonymous namespace
 
+template <>
+auto Opm::SaturationPressureDetail::StationaryTrial<double, RetryFluidSystem>::solve(
+    const FluidState&, const CompVec& z, const PhaseIndices phases,
+    const CompVec& start, const int) -> Result
+{
+    if (phases.known == phases.trial) {
+        return {Status::Converged, z, 1.0}; // Stable known phase.
+    }
+
+    // Both unconverged trials have ln(S) = 0. The pressure stays put
+    // after the first log/exp round trip, while the amounts change.
+    constexpr CompVec first{0.0, 0.625, 0.375};
+    constexpr CompVec second{0.0, 0.75, 0.25};
+    if (start == second) {
+        return {Status::Converged, second, 1.0};
+    }
+    return {Status::Unconverged, start == first ? second : first, 1.0};
+}
+
 BOOST_GLOBAL_FIXTURE(Fixture);
+
+BOOST_AUTO_TEST_CASE(BranchSearchRetriesAtTheSamePressureWithUpdatedAmounts)
+{
+    using Solver = Opm::SaturationPressure<Scalar, RetryFluidSystem>;
+    const CompVec liquid{0.0, 0.5, 0.5};
+    Scalar p{};
+    CompVec vapor{};
+    BOOST_REQUIRE(Solver::bubblePressure(liquid, temperature, /*eosRegionIdx=*/0, p, vapor));
+    BOOST_CHECK_EQUAL(vapor[1], 0.75);
+}
 
 BOOST_AUTO_TEST_CASE(PressureSearchWeightsRepeatedBracketUpdates)
 {
