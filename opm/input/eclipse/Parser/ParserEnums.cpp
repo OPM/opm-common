@@ -42,6 +42,7 @@ namespace Opm {
             "FIXED_CODE"s,
             "DOUBLE_SLASH_TERMINATED"s,
             "SPECIAL_CASE_ROCK"s,
+            "SPECIAL_CASE_DIFFUSION"s,
         };
 
         const auto ix = static_cast<std::size_t>(enumValue);
@@ -62,6 +63,7 @@ namespace Opm {
             { "FIXED_CODE"             , ParserKeywordSizeEnum::FIXED_CODE              },
             { "DOUBLE_SLASH_TERMINATED", ParserKeywordSizeEnum::DOUBLE_SLASH_TERMINATED },
             { "SPECIAL_CASE_ROCK"      , ParserKeywordSizeEnum::SPECIAL_CASE_ROCK       },
+            { "SPECIAL_CASE_DIFFUSION" , ParserKeywordSizeEnum::SPECIAL_CASE_DIFFUSION  },
         };
 
         auto enumPos = enumMap.find(stringValue);

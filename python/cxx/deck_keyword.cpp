@@ -18,6 +18,8 @@
 
 #include <python/cxx/OpmCommonPythonDoc.hpp>
 
+#include <algorithm>
+#include <cstddef>
 #include <iostream>
 
 namespace {
@@ -208,9 +210,14 @@ void python::common::export_DeckKeyword(py::module& module) {
                  py::list record = record_obj.cast<py::list>();
                  std::vector<DeckValue> value_record;
                  const ParserRecord& parser_record = parser_keyword.getRecord(i++);
-                 int j = 0;
+                 // An item of size type ALL, last in the record, takes the remaining values
+                 const std::size_t num_items = parser_record.size();
+                 const bool last_is_all = (num_items > 0)
+                     && (parser_record.get(num_items - 1).sizeType() == ParserItem::item_size::ALL);
+                 std::size_t j = 0;
                  for (const py::handle& value_obj : record) {
-                     const ParserItem& parser_item = parser_record.get(j++);
+                     const ParserItem& parser_item = parser_record.get(last_is_all ? std::min(j, num_items - 1) : j);
+                     ++j;
                      try {
                          int val_int = value_obj.cast<int>();
                          if (parser_item.dataType() == type_tag::uda) {

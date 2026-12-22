@@ -159,6 +159,10 @@ FIPNUM
         assert( dkw5[0][0].get_raw(0) == 5.5 )
         assert( dkw5[0][1].get_raw(0) == 5.5 )
 
+        # An item of size type ALL, last in the record, takes the remaining values
+        dkw6 = DeckKeyword(parser["DIFFCGAS"], [[1.0, 2.0]], active_unit_system, default_unit_system)
+        self.assertEqual(dkw6[0][0].get_raw_data_list(), [1.0, 2.0])
+
         with self.assertRaises(ValueError):
             raise DeckKeyword(parser["AQANTRC"], [["1*2.2", "ABC", 8]], active_unit_system, default_unit_system)
 

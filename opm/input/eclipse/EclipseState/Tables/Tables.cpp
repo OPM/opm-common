@@ -3005,9 +3005,47 @@ FlatTable<T>::FlatTable(const DeckKeyword& kw)
     : std::vector<T>(flat_records<T>(kw, mkseq<T::size>{}))
 {}
 
+namespace {
+
+/// Records of two diffusion coefficients, for CO2 and H2O, from the single
+/// item of a per-component diffusion keyword.
+template <typename RecordType>
+std::vector<RecordType> twoComponentDiffusionRecords(const DeckKeyword& kw)
+{
+    auto records = std::vector<RecordType>{};
+    records.reserve(kw.size());
+
+    for (const auto& record : kw) {
+        const auto& values = record.getItem(0).getSIDoubleData();
+        if (values.size() > 2) {
+            throw OpmInputError {
+                fmt::format("Keyword {} takes at most two values per record, "
+                            "for CO2 and H2O, outside compositional runs, but "
+                            "a record has {}.", kw.name(), values.size()),
+                kw.location()
+            };
+        }
+
+        // Missing trailing values take the keyword default, zero, since a
+        // written deck drops trailing defaults.
+        records.push_back({values.size() > 0 ? values[0] : 0.0,
+                           values.size() > 1 ? values[1] : 0.0});
+    }
+
+    return records;
+}
+
+} // Anonymous namespace
+
+DiffCoeffWatTable::DiffCoeffWatTable(const DeckKeyword& kw)
+    : FlatTable<DiffCoeffWatRecord>(twoComponentDiffusionRecords<DiffCoeffWatRecord>(kw))
+{}
+
+DiffCoeffGasTable::DiffCoeffGasTable(const DeckKeyword& kw)
+    : FlatTable<DiffCoeffGasRecord>(twoComponentDiffusionRecords<DiffCoeffGasRecord>(kw))
+{}
+
 template FlatTable<DiffCoeffRecord>::FlatTable(const DeckKeyword&);
-template FlatTable<DiffCoeffWatRecord>::FlatTable(const DeckKeyword&);
-template FlatTable<DiffCoeffGasRecord>::FlatTable(const DeckKeyword&);
 template FlatTable<PVCDORecord>::FlatTable(const DeckKeyword&);
 template FlatTable<PlmixparRecord>::FlatTable(const DeckKeyword&);
 template FlatTable<PlyvmhRecord>::FlatTable(const DeckKeyword&);

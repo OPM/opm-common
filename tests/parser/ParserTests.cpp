@@ -33,6 +33,7 @@
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
+#include <opm/input/eclipse/Deck/DeckValue.hpp>
 
 #include <opm/input/eclipse/Parser/ErrorGuard.hpp>
 #include <opm/input/eclipse/Parser/InputErrorAction.hpp>
@@ -54,6 +55,7 @@
 
 #include "tests/WorkArea.hpp"
 
+#include <algorithm>
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -3169,3 +3171,213 @@ END
 }
 
 BOOST_AUTO_TEST_SUITE_END() // Parse_ROCK
+
+// ===========================================================================
+
+BOOST_AUTO_TEST_SUITE(Parse_Diffusion_Coefficients)
+
+// A compositional run has one record of one value per component, and needs
+// no TABDIMS.
+BOOST_AUTO_TEST_CASE(Compositional_Without_Tabdims)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+OIL
+GAS
+COMPS
+ 3 /
+PROPS
+DIFFCOIL
+ 0.1 0.2 0.3 /
+DIFFCGAS
+ 1.0 2* /
+END
+)");
+
+    for (const auto* name : {"DIFFCOIL", "DIFFCGAS"}) {
+        BOOST_TEST_CONTEXT(name)
+        {
+            BOOST_REQUIRE(deck.hasKeyword(name));
+            const auto& kw = deck[name].back();
+            BOOST_REQUIRE_EQUAL(kw.size(), std::size_t{1});
+            BOOST_CHECK_EQUAL(kw.getRecord(0).getItem(0).getSIDoubleData().size(),
+                              std::size_t{3});
+        }
+    }
+}
+
+// A compositional run has a single record also with more PVT regions.
+BOOST_AUTO_TEST_CASE(Compositional_Single_Record_With_NTPVT)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+OIL
+GAS
+COMPS
+ 3 /
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCGAS
+ 1.0 2.0 3.0 /
+END
+)");
+
+    BOOST_REQUIRE_EQUAL(deck["DIFFCGAS"].back().size(), std::size_t{1});
+}
+
+// CO2STORE and H2STORE are black-oil options, even with COMPS: one record
+// per PVT region.
+BOOST_AUTO_TEST_CASE(Storage_With_Comps_NTPVT_Records)
+{
+    for (const std::string storage : {"CO2STORE", "H2STORE"}) {
+        BOOST_TEST_CONTEXT(storage)
+        {
+            const auto deck = Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+)" + storage + R"(
+COMPS
+ 2 /
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCWAT
+ 1.1 1.2 /
+ 2.1 2.2 /
+DIFFCGAS
+ 1.3 1.4 /
+ 2.3 2.4 /
+END
+)");
+
+            BOOST_CHECK_EQUAL(deck["DIFFCWAT"].back().size(), std::size_t{2});
+            BOOST_CHECK_EQUAL(deck["DIFFCGAS"].back().size(), std::size_t{2});
+        }
+    }
+}
+
+// Black-oil runs have one record per PVT region.
+BOOST_AUTO_TEST_CASE(Blackoil_NTPVT_Records)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCGAS
+ 1.3 1.4 /
+ 2.3 2.4 /
+END
+)");
+
+    BOOST_CHECK_EQUAL(deck["DIFFCGAS"].back().size(), std::size_t{2});
+}
+
+// The record count is fixed by the run, so a parsed keyword is written
+// without a terminating slash.
+BOOST_AUTO_TEST_CASE(Written_Without_Terminating_Slash)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+TABDIMS
+ 1* 2 /
+PROPS
+DIFFCGAS
+ 1.3 1.4 /
+ 2.3 2.4 /
+END
+)");
+
+    std::ostringstream os;
+    os << deck["DIFFCGAS"].back();
+
+    const auto text = os.str();
+    BOOST_CHECK_EQUAL(std::count(text.begin(), text.end(), '/'), 2);
+}
+
+// The record count depends on the run, so the keywords have no fixed size.
+BOOST_AUTO_TEST_CASE(No_Fixed_Size)
+{
+    const auto parser = Parser{};
+
+    for (const auto* name : {"DIFFCGAS", "DIFFCOIL", "DIFFCWAT", "DIFFAGAS", "DIFFAWAT"}) {
+        BOOST_TEST_CONTEXT(name)
+        {
+            BOOST_CHECK(!parser.getKeyword(name).hasFixedSize());
+        }
+    }
+}
+
+// The storage-run keywords can be constructed from records of two values.
+BOOST_AUTO_TEST_CASE(Construct_From_Two_Values)
+{
+    const auto parser = Parser{};
+    const auto units = UnitSystem::newMETRIC();
+
+    for (const auto* name : {"DIFFCGAS", "DIFFCWAT", "DIFFAGAS", "DIFFAWAT"}) {
+        BOOST_TEST_CONTEXT(name)
+        {
+            const auto kw = DeckKeyword {
+                parser.getKeyword(name), {{DeckValue(1.0), DeckValue(2.0)}}, units, units
+            };
+
+            BOOST_REQUIRE_EQUAL(kw.size(), std::size_t{1});
+            const auto& values = kw.getRecord(0).getItem(0).getData<double>();
+            BOOST_REQUIRE_EQUAL(values.size(), std::size_t{2});
+            BOOST_CHECK_EQUAL(values[0], 1.0);
+            BOOST_CHECK_EQUAL(values[1], 2.0);
+        }
+    }
+}
+
+// A table constructed from values gets the unit of each column, as when parsed.
+BOOST_AUTO_TEST_CASE(Construct_Table_From_Values)
+{
+    const auto parser = Parser{};
+    const auto deck = parser.parseString(R"(
+RUNSPEC
+METRIC
+OIL
+TABDIMS
+ 1 1 /
+PROPS
+PVDO
+ 100 1.2 2.5
+ 200 1.1 2.6 /
+END
+)");
+
+    const auto kw = DeckKeyword {
+        parser.getKeyword("PVDO"),
+        {{DeckValue(100.0), DeckValue(1.2), DeckValue(2.5),
+          DeckValue(200.0), DeckValue(1.1), DeckValue(2.6)}},
+        deck.getActiveUnitSystem(), deck.getDefaultUnitSystem()
+    };
+
+    const auto& parsed = deck["PVDO"].back().getRecord(0).getItem(0).getSIDoubleData();
+    const auto& constructed = kw.getRecord(0).getItem(0).getSIDoubleData();
+    BOOST_REQUIRE_EQUAL(parsed.size(), std::size_t{6});
+    BOOST_REQUIRE_EQUAL(constructed.size(), parsed.size());
+    for (std::size_t i = 0; i < parsed.size(); ++i) {
+        BOOST_TEST_CONTEXT("value " << i)
+        {
+            BOOST_CHECK_CLOSE(constructed[i], parsed[i], 1.0e-10);
+        }
+    }
+}
+
+// Black-oil runs need TABDIMS for the number of records.
+BOOST_AUTO_TEST_CASE(Blackoil_Without_Tabdims)
+{
+    BOOST_CHECK_THROW(Parser{}.parseString(R"(RUNSPEC
+GAS
+WATER
+PROPS
+DIFFCGAS
+ 1.3 1.4 /
+END
+)"), OpmInputError);
+}
+
+BOOST_AUTO_TEST_SUITE_END() // Parse_Diffusion_Coefficients
