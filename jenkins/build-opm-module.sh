@@ -279,6 +279,14 @@ function build_upstreams {
   test $? -eq 0 || exit 1
 }
 
+# $1 = Name of the module being tested
+function opm_tests_flag {
+  if [[ $1 != opm-upscaling && -n ${OPM_TESTS_ROOT:-} ]]
+  then
+    echo "-DOPM_TESTS_ROOT=$OPM_TESTS_ROOT"
+  fi
+}
+
 # $1 - name of the module we are called from
 # Uses pre-filled arrays downstreams, and associativ array downstreamRev
 # which holds the default revisions to use for downstreams
@@ -288,7 +296,7 @@ function build_downstreams {
   do
     echo "Building downstream $downstream=${downstreamRev[$downstream]} configuration=$configuration"
     # Build downstream and execute installation
-    init_and_build_module $downstream "-DCMAKE_PREFIX_PATH=$WORKSPACE/$configuration/install -DCMAKE_INSTALL_PREFIX=$WORKSPACE/$configuration/install -DOPM_TESTS_ROOT=$OPM_TESTS_ROOT ${EXTRA_MODULE_FLAGS[$downstream]}" $WORKSPACE/$configuration 1
+    init_and_build_module $downstream "-DCMAKE_PREFIX_PATH=$WORKSPACE/$configuration/install -DCMAKE_INSTALL_PREFIX=$WORKSPACE/$configuration/install $(opm_tests_flag "$downstream") ${EXTRA_MODULE_FLAGS[$downstream]}" $WORKSPACE/$configuration 1
     test $? -eq 0 || exit 1
 
     # Installation for downstream
@@ -350,7 +358,7 @@ function build_module_full {
     mkdir -p $WORKSPACE/$configuration/build-$1
     pushd $WORKSPACE/$configuration/build-$1
     echo "Building main module $1=$sha1 configuration=$configuration"
-    build_module "-DCMAKE_INSTALL_PREFIX=$WORKSPACE/$configuration/install -DOPM_TESTS_ROOT=$OPM_TESTS_ROOT ${EXTRA_MODULE_FLAGS[$1]}" 1 $WORKSPACE
+    build_module "-DCMAKE_INSTALL_PREFIX=$WORKSPACE/$configuration/install $(opm_tests_flag "$1") ${EXTRA_MODULE_FLAGS[$1]}" 1 $WORKSPACE
     test $? -eq 0 || exit 1
     cmake --build . --target install
     test $? -eq 0 || exit 1
