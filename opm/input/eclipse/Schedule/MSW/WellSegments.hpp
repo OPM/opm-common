@@ -21,7 +21,9 @@
 #define SEGMENTSET_HPP_HEADER_INCLUDED
 
 #include <opm/input/eclipse/Schedule/MSW/Segment.hpp>
+#include <opm/input/eclipse/Schedule/Well/WellConnections.hpp>
 
+#include <array>
 #include <cstddef>
 #include <map>
 #include <set>
@@ -38,7 +40,6 @@ namespace Opm {
     class SICD;
     class UnitSystem;
     class Valve;
-    class WellConnections;
 }
 
 namespace Opm {
@@ -77,7 +78,10 @@ namespace Opm {
         WellSegments() = default;
         WellSegments(CompPressureDrop compDrop,
                      const std::vector<Segment>& segments);
-        void loadWELSEGS( const DeckKeyword& welsegsKeyword, const UnitSystem& unit_system);
+        void loadWELSEGS(const DeckKeyword& welsegsKeyword,
+                         const WellConnections::Trajectories& trajectories,
+                         const UnitSystem& unit_system);
+
         void addWellSegmentsFromLengthsAndDepths(const std::string &wname,
                                                  const std::vector<std::pair<double, double>>& lengths_and_depths,
                                                  double diameter, const UnitSystem& unit_system);
@@ -171,10 +175,23 @@ namespace Opm {
         }
 
     private:
-        void processABS();
-        void processINC(double depth_top, double length_top);
-        void process(const std::string& well_name, const UnitSystem& unit_system,
-                     LengthDepth length_depth, double depth_top, double length_top);
+        void processABS(const std::string& well_name,
+                        const WellConnections::Trajectories& trajectories,
+                        const UnitSystem& unit_system,
+                        const KeywordLocation& location);
+        void processINC(const std::string& well_name,
+                        const WellConnections::Trajectories& trajectories,
+                        double depth_top,
+                        double length_top,
+                        const UnitSystem& unit_system,
+                        const KeywordLocation& location);
+        void process(const std::string& well_name,
+                     const WellConnections::Trajectories& trajectories,
+                     const UnitSystem& unit_system,
+                     LengthDepth length_depth,
+                     double depth_top,
+                     double length_top,
+                     const KeywordLocation& location);
         void addSegment(const Segment& new_segment);
         void addSegment(const int segment_number,
                         const int branch,
