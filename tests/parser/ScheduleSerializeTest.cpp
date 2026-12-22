@@ -519,3 +519,345 @@ BOOST_AUTO_TEST_CASE(SerializeGROUPS)
     BOOST_CHECK( groups2 == sched0[4].groups);
     BOOST_CHECK( groups2 == sched0[5].groups);
 }
+
+namespace {
+
+/// Serializer whose message buffer can be moved to another serializer, as
+/// if sent between processes.
+class MessageSerializer : public Opm::Serializer<Opm::Serialization::MemPacker>
+{
+public:
+    explicit MessageSerializer(const bool persistent)
+        : Opm::Serializer<Opm::Serialization::MemPacker>(packer_)
+    {
+        this->setPersistentPointers(persistent);
+    }
+
+    const std::vector<char>& buffer() const
+    {
+        return this->m_buffer;
+    }
+
+    void receive(const MessageSerializer& sender)
+    {
+        this->m_buffer = sender.buffer();
+    }
+
+private:
+    Opm::Serialization::MemPacker packer_{};
+};
+
+struct PartialBase
+{
+    Opm::Schedule& schedule;
+
+    template<class Serializer>
+    void serializeOp(Serializer& serializer)
+    {
+        schedule.serializePartialBase(serializer);
+    }
+};
+
+struct ReportStep
+{
+    Opm::Schedule& schedule;
+    std::size_t report_step;
+
+    template<class Serializer>
+    void serializeOp(Serializer& serializer)
+    {
+        schedule.serializeReportStep(serializer, report_step);
+    }
+};
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(ReducedState)
+{
+    auto sched = make_schedule(WTEST_deck);
+    const auto& full = sched[4];
+    const auto reduced = full.reduced();
+
+    BOOST_CHECK(reduced.start_time() == full.start_time());
+    BOOST_CHECK(reduced.end_time() == full.end_time());
+    BOOST_CHECK_EQUAL(reduced.sim_step(), full.sim_step());
+    BOOST_CHECK(reduced.events() == full.events());
+    BOOST_CHECK(reduced.tuning() == full.tuning());
+    BOOST_CHECK(reduced.rst_config() == full.rst_config());
+    BOOST_CHECK(reduced.oilvap() == full.oilvap());
+
+    BOOST_CHECK_THROW(reduced.wells.size(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wells("BAN"), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wells.has("BAN"), std::logic_error);
+    BOOST_CHECK_THROW(reduced.groups.size(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.vfpprod.size(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wtest_config(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wlist_manager(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.udq(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.network(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wellgroup_events(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wellcompletion_events(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.geo_keywords(), std::logic_error);
+
+    // Copies stay reduced.
+    const auto copy = reduced;
+    BOOST_CHECK_THROW(copy.wellgroup_events(), std::logic_error);
+    BOOST_CHECK_THROW(copy.wells.size(), std::logic_error);
+}
+
+BOOST_AUTO_TEST_CASE(PartialScheduleSerialization)
+{
+    auto sched = make_schedule(WTEST_deck);
+
+    // Unpacking the base into a schedule that holds everything leaves
+    // nothing of it in the steps that are not held.
+    auto partial = sched;
+    {
+        MessageSerializer sender(true);
+        MessageSerializer receiver(true);
+        sender.pack(PartialBase{sched});
+        receiver.receive(sender);
+        auto message = PartialBase{partial};
+        receiver.unpack(message);
+    }
+    BOOST_CHECK(partial.isPartial());
+    for (std::size_t step = 0; step + 1 < partial.size(); ++step) {
+        BOOST_CHECK(! partial.hasReportStep(step));
+        BOOST_CHECK_THROW(partial[step].wells.size(), std::logic_error);
+        BOOST_CHECK_THROW(partial[step].wtest_config(), std::logic_error);
+        BOOST_CHECK_THROW(partial[step].wellgroup_events(), std::logic_error);
+    }
+
+    // A partial schedule cannot be serialized in full.
+    {
+        Opm::Serialization::MemPacker packer;
+        Opm::Serializer ser(packer);
+        BOOST_CHECK_THROW(ser.pack(partial), std::logic_error);
+    }
+
+    // Unpacking a full schedule into a partial one makes it full.
+    {
+        Opm::Serialization::MemPacker packer;
+        Opm::Serializer ser(packer);
+        ser.pack(sched);
+        ser.unpack(partial);
+    }
+    BOOST_CHECK(! partial.isPartial());
+    BOOST_CHECK(partial == sched);
+    for (std::size_t step = 0; step < partial.size(); ++step) {
+        BOOST_CHECK_EQUAL(partial[step].wells.size(), sched[step].wells.size());
+        BOOST_CHECK(partial[step].wtest_config() == sched[step].wtest_config());
+        BOOST_CHECK(partial[step].wellgroup_events() == sched[step].wellgroup_events());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(PartialSchedule)
+{
+    auto sched = make_schedule(WTEST_deck);
+    const auto num_steps = sched.size();
+    BOOST_REQUIRE(num_steps > 4);
+
+    MessageSerializer sender(true);
+    MessageSerializer receiver(true);
+
+    Opm::Schedule partial;
+    sender.pack(PartialBase{sched});
+    receiver.receive(sender);
+    { auto message = PartialBase{partial}; receiver.unpack(message); }
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+
+    BOOST_CHECK(! sched.isPartial());
+    BOOST_CHECK(partial.isPartial());
+    BOOST_CHECK_EQUAL(partial.size(), num_steps);
+    BOOST_CHECK(partial.back() == sched.back());
+    BOOST_CHECK(partial.hasReportStep(num_steps - 1));
+    BOOST_CHECK(partial.getUnits() == sched.getUnits());
+    BOOST_CHECK(partial.getStartTime() == sched.getStartTime());
+    for (std::size_t step = 0; step + 1 < num_steps; ++step) {
+        BOOST_CHECK(! partial.hasReportStep(step));
+        BOOST_CHECK(partial[step].start_time() == sched[step].start_time());
+        BOOST_CHECK(partial[step].events() == sched[step].events());
+        BOOST_CHECK(partial[step].rst_config() == sched[step].rst_config());
+        BOOST_CHECK_THROW(partial[step].wells.size(), std::logic_error);
+        BOOST_CHECK_THROW(partial.getWell("BAN", step), std::logic_error);
+    }
+
+    // Send the report steps in order, as the simulator does, keeping only a
+    // window of recent steps.
+    for (std::size_t step = 0; step < num_steps; ++step) {
+        sender.pack(ReportStep{sched, step});
+        const auto persistent_size = sender.buffer().size();
+        receiver.receive(sender);
+        { auto message = ReportStep{partial, 0}; receiver.unpack(message); }
+        BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+        BOOST_CHECK(partial.hasReportStep(step));
+        BOOST_CHECK(partial[step] == sched[step]);
+        BOOST_CHECK(partial.getWell("BAN", step) == sched.getWell("BAN", step));
+
+        MessageSerializer full(false);
+        full.pack(ReportStep{sched, step});
+        BOOST_CHECK_LT(persistent_size, full.buffer().size());
+
+        partial.dropReportSteps(0, step);
+        if (step > 0) {
+            BOOST_CHECK(! partial.hasReportStep(step - 1) || (step - 1 == num_steps - 1));
+        }
+        receiver.prunePersistentPointers();
+        sender.prunePersistentPointers();
+    }
+    BOOST_CHECK(partial.hasReportStep(num_steps - 1));
+    BOOST_CHECK(partial.back() == sched.back());
+
+    // Report steps 1 and 2 have the same wells, so sending step 2 after step 1
+    // takes only references to them.
+    {
+        MessageSerializer sender2(true);
+        MessageSerializer receiver2(true);
+        Opm::Schedule partial2;
+        sender2.pack(PartialBase{sched});
+        receiver2.receive(sender2);
+        { auto message = PartialBase{partial2}; receiver2.unpack(message); }
+
+        sender2.pack(ReportStep{sched, 1});
+        const auto size1 = sender2.buffer().size();
+        receiver2.receive(sender2);
+        { auto message = ReportStep{partial2, 0}; receiver2.unpack(message); }
+        sender2.pack(ReportStep{sched, 2});
+        const auto size2 = sender2.buffer().size();
+        receiver2.receive(sender2);
+        { auto message = ReportStep{partial2, 0}; receiver2.unpack(message); }
+        BOOST_CHECK_EQUAL(receiver2.unresolvedPointers(), std::size_t{0});
+        BOOST_CHECK(partial2[2] == sched[2]);
+
+        MessageSerializer full(false);
+        full.pack(ReportStep{sched, 2});
+        BOOST_TEST_MESSAGE("Report step 2: " << full.buffer().size()
+                           << " bytes in full, " << size1 << " bytes after the base, "
+                           << size2 << " bytes after report step 1");
+        BOOST_CHECK_LT(size2, size1);
+        BOOST_CHECK_LT(5 * size2, full.buffer().size());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(PartialScheduleUnresolved)
+{
+    auto sched = make_schedule(WTEST_deck);
+
+    MessageSerializer sender(true);
+    MessageSerializer receiver(true);
+
+    Opm::Schedule partial;
+    sender.pack(PartialBase{sched});
+    receiver.receive(sender);
+    { auto message = PartialBase{partial}; receiver.unpack(message); }
+
+    sender.pack(ReportStep{sched, 1});
+    receiver.receive(sender);
+    { auto message = ReportStep{partial, 0}; receiver.unpack(message); }
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+
+    // A receiver that lost track of the objects sent before cannot resolve
+    // the references to them, and must have the report step sent again in
+    // full.
+    receiver.clearPersistentPointers();
+    sender.pack(ReportStep{sched, 2});
+    receiver.receive(sender);
+    { auto message = ReportStep{partial, 0}; receiver.unpack(message); }
+    BOOST_CHECK_GT(receiver.unresolvedPointers(), std::size_t{0});
+
+    sender.clearPersistentPointers();
+    sender.pack(ReportStep{sched, 2});
+    receiver.receive(sender);
+    { auto message = ReportStep{partial, 0}; receiver.unpack(message); }
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+    BOOST_CHECK(partial[2] == sched[2]);
+
+    // Objects the receiver dropped are not resolved either.
+    partial.dropReportSteps(0, 3);
+    receiver.prunePersistentPointers();
+    sender.pack(ReportStep{sched, 1});
+    receiver.receive(sender);
+    { auto message = ReportStep{partial, 0}; receiver.unpack(message); }
+    BOOST_CHECK_GT(receiver.unresolvedPointers(), std::size_t{0});
+}
+
+namespace {
+
+struct Inner
+{
+    std::vector<int> values{};
+    std::shared_ptr<std::vector<int>> nested{};
+
+    template<class Serializer>
+    void serializeOp(Serializer& serializer)
+    {
+        serializer(values);
+        serializer(nested);
+    }
+};
+
+struct Outer
+{
+    std::shared_ptr<Inner> first{};
+    std::shared_ptr<Inner> second{};
+
+    template<class Serializer>
+    void serializeOp(Serializer& serializer)
+    {
+        serializer(first);
+        serializer(second);
+    }
+};
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(PersistentPointersChangedInPlace)
+{
+    MessageSerializer sender(true);
+    MessageSerializer receiver(true);
+
+    auto shared = std::make_shared<std::vector<int>>(std::vector<int>{1, 2, 3});
+    Outer sent;
+    sent.first = std::make_shared<Inner>(Inner{{4, 5}, shared});
+    sent.second = sent.first;
+
+    Outer received;
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(received);
+    BOOST_REQUIRE(received.first);
+    BOOST_CHECK(received.first == received.second);
+    BOOST_CHECK(received.first->values == sent.first->values);
+    BOOST_CHECK(*received.first->nested == *shared);
+    const auto first_size = sender.buffer().size();
+
+    // Unchanged: only references.
+    const auto kept = received.first;
+    Outer again;
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(again);
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+    BOOST_CHECK(again.first == kept);
+    BOOST_CHECK_LT(sender.buffer().size(), first_size);
+
+    // A shared object inside an object sent before changes in place: the
+    // receiver's copy changes in place too.
+    shared->push_back(6);
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(again);
+    BOOST_CHECK_EQUAL(receiver.unresolvedPointers(), std::size_t{0});
+    BOOST_CHECK(again.first == kept);
+    BOOST_CHECK(*kept->nested == *shared);
+
+    // A new object.
+    sent.second = std::make_shared<Inner>(Inner{{7}, nullptr});
+    sender.pack(sent);
+    receiver.receive(sender);
+    receiver.unpack(again);
+    BOOST_CHECK(again.first == kept);
+    BOOST_CHECK(again.second != kept);
+    BOOST_CHECK(again.second->values == std::vector<int>{7});
+    BOOST_CHECK(!again.second->nested);
+}

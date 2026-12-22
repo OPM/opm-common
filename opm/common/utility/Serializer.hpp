@@ -30,6 +30,7 @@
 #include <optional>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <type_traits>
 #include <unordered_map>
 #include <unordered_set>
@@ -143,15 +144,19 @@ public:
     void pack(const T& data)
     {
         m_ptrmap.clear();
+        m_decided.clear();
+        m_seen.clear();
+        m_depth = 0;
         m_op = Operation::PACKSIZE;
         m_packSize = 0;
         (*this)(data);
         m_position = 0;
         m_buffer.resize(m_packSize);
         m_ptrmap.clear();
+        m_seen.clear();
         m_op = Operation::PACK;
         (*this)(data);
-        m_ptrmap.clear();
+        commitSentPointers();
     }
 
     //! \brief Call this to serialize data.
@@ -161,15 +166,19 @@ public:
     void pack(const Args&... data)
     {
         m_ptrmap.clear();
+        m_decided.clear();
+        m_seen.clear();
+        m_depth = 0;
         m_op = Operation::PACKSIZE;
         m_packSize = 0;
         variadic_call(data...);
         m_position = 0;
         m_buffer.resize(m_packSize);
         m_ptrmap.clear();
+        m_seen.clear();
         m_op = Operation::PACK;
         variadic_call(data...);
-        m_ptrmap.clear();
+        commitSentPointers();
     }
 
     //! \brief Call this to de-serialize data.
@@ -179,6 +188,8 @@ public:
     void unpack(T& data)
     {
         m_position = 0;
+        m_unresolved = 0;
+        m_depth = 0;
         m_ptrmap.clear();
         m_op = Operation::UNPACK;
         (*this)(data);
@@ -192,6 +203,8 @@ public:
     void unpack(Args&... data)
     {
         m_position = 0;
+        m_unresolved = 0;
+        m_depth = 0;
         m_ptrmap.clear();
         m_op = Operation::UNPACK;
         variadic_call(data...);
@@ -208,6 +221,50 @@ public:
     bool isSerializing() const
     {
         return m_op != Operation::UNPACK;
+    }
+
+    //! \brief Remember shared objects across pack() or unpack() calls.
+    //! \details The outermost shared objects of a message, i.e. those not
+    //! inside another shared object, are then sent once, and later messages
+    //! only refer to them while they exist and do not change. Shared objects
+    //! inside them are sent with them. The packing side keeps a weak
+    //! reference and a hash of the contents of each object it sent: an object
+    //! changed in place is sent again, and the unpacking side then updates its
+    //! copy in place too. The unpacking side keeps weak references, and counts
+    //! references to objects it no longer has (see unresolvedPointers()),
+    //! which the sender must then send again in full. Changes the message
+    //! format, which both sides must agree on.
+    //! Identity is kept across messages for the outermost shared objects
+    //! only. A shared object inside them is sent with every outermost object
+    //! that refers to it, so on the unpacking side outermost objects that
+    //! share it get separate copies, and it must not also be an outermost
+    //! object itself. This suits data that the unpacking side only reads, and
+    //! that is changed by sending it again, such as a schedule.
+    void setPersistentPointers(const bool persistent)
+    {
+        m_persistent = persistent;
+        clearPersistentPointers();
+    }
+
+    //! \brief Forget the shared objects sent or received so far.
+    void clearPersistentPointers()
+    {
+        m_sent.clear();
+        m_received.clear();
+    }
+
+    //! \brief Drops the records of objects that no longer exist.
+    void prunePersistentPointers()
+    {
+        std::erase_if(m_sent, [](const auto& entry) { return entry.second.object.expired(); });
+        std::erase_if(m_received, [](const auto& entry) { return entry.second.expired(); });
+    }
+
+    //! \brief Number of shared objects the last unpack() could not resolve.
+    //! \details Their pointers are left empty, so the unpacked data must not be used.
+    std::size_t unresolvedPointers() const
+    {
+        return m_unresolved;
     }
 
 protected:
@@ -567,20 +624,115 @@ protected:
         (*this)(data_ptr);
         if (!data_ptr)
             return;
+        if (m_persistent && (m_depth == 0)) {
+            persistent_shared_ptr(data, data_ptr);
+            return;
+        }
         if (m_op == Operation::PACK || m_op == Operation::PACKSIZE) {
             if (m_ptrmap.count(data_ptr) == 0) {
+                ++m_depth;
                 (*this)(*data);
+                --m_depth;
                 m_ptrmap[data_ptr].reset();
             }
         } else {  // m_op == Operation::UNPACK
             if (m_ptrmap.count(data_ptr) == 0) {
                 const_cast<PtrType&>(data) = std::make_shared<T1>();
                 m_ptrmap[data_ptr] = std::static_pointer_cast<void>(data);
+                ++m_depth;
                 (*this)(*data);
+                --m_depth;
             } else {
                 const_cast<PtrType&>(data) = std::static_pointer_cast<T1>(m_ptrmap[data_ptr]);
             }
         }
+    }
+
+    //! \brief Handler for the outermost shared pointers in persistent mode:
+    //! a flag tells whether a new object follows (1), new contents of an
+    //! object sent before (2), or nothing, for an object sent before (0).
+    template<class PtrType>
+    void persistent_shared_ptr(const PtrType& data, const std::uintptr_t data_ptr)
+    {
+        using T0 = std::remove_const_t<typename PtrType::element_type>;
+        if (m_op == Operation::PACK || m_op == Operation::PACKSIZE) {
+            std::uint8_t kind = 0;
+            if (m_seen.insert(data_ptr).second) {
+                // First time in this pass.  Decided in the PACKSIZE pass: an
+                // object sent before still exists only if it is the one now
+                // at its address.
+                auto decided = m_decided.find(data_ptr);
+                if (decided == m_decided.end()) {
+                    const auto hash = contentHash(*data);
+                    const auto sent = m_sent.find(data_ptr);
+                    const bool alive = (sent != m_sent.end()) && !sent->second.object.expired();
+                    const std::uint8_t new_kind = !alive ? 1 : ((sent->second.hash != hash) ? 2 : 0);
+                    decided = m_decided.emplace(data_ptr, Decision{
+                            std::static_pointer_cast<void>(std::const_pointer_cast<T0>(data)),
+                            hash, new_kind }).first;
+                }
+                kind = decided->second.kind;
+            }
+            (*this)(kind);
+            if (kind != 0) {
+                ++m_depth;
+                (*this)(*data);
+                --m_depth;
+            }
+        } else {  // m_op == Operation::UNPACK
+            std::uint8_t kind = 0;
+            (*this)(kind);
+            if (kind != 0) {
+                auto object = std::make_shared<T0>();
+                ++m_depth;
+                (*this)(*object);
+                --m_depth;
+                if (kind == 2) {
+                    // Changed in place on the sending side: change our copy.
+                    const auto it = m_received.find(data_ptr);
+                    if (auto existing = (it != m_received.end()) ? it->second.lock() : nullptr) {
+                        auto target = std::static_pointer_cast<T0>(existing);
+                        *target = std::move(*object);
+                        const_cast<PtrType&>(data) = target;
+                        return;
+                    }
+                }
+                m_received[data_ptr] = std::static_pointer_cast<void>(object);
+                const_cast<PtrType&>(data) = object;
+                return;
+            }
+            const auto it = m_received.find(data_ptr);
+            auto object = (it != m_received.end()) ? it->second.lock() : std::shared_ptr<void>{};
+            if (!object) {
+                ++m_unresolved;
+            }
+            const_cast<PtrType&>(data) = std::static_pointer_cast<T0>(object);
+        }
+    }
+
+    //! \brief Hash of the serialized contents of an object.
+    template<class T>
+    std::size_t contentHash(const T& object) const
+    {
+        Serializer<Packer> scratch(m_packer);
+        scratch.pack(object);
+        return std::hash<std::string_view>{}
+            (std::string_view(scratch.m_buffer.data(), scratch.m_buffer.size()));
+    }
+
+    //! \brief Ends a pack(): in persistent mode the objects sent are remembered.
+    void commitSentPointers()
+    {
+        if (m_persistent) {
+            for (const auto& [address, decision] : m_decided) {
+                if (decision.kind != 0) {
+                    m_sent.insert_or_assign(address, SentObject{ decision.object, decision.hash });
+                }
+            }
+        }
+        m_decided.clear();
+        m_seen.clear();
+        m_ptrmap.clear();
     }
 
     template<class PtrType>
@@ -609,6 +761,26 @@ protected:
     std::size_t m_position = 0; //!< Current position in buffer
     std::vector<char> m_buffer; //!< Buffer for serialized data
     std::map<std::uintptr_t, std::shared_ptr<void>> m_ptrmap; //!< Map to keep track of which pointer data has been serialized and actual pointers during unpacking
+    bool m_persistent = false; //!< Whether shared objects are remembered across messages
+    //! An object sent before, and the hash of what was sent.
+    struct SentObject
+    {
+        std::weak_ptr<void> object{};
+        std::size_t hash = 0;
+    };
+    //! What a pack() sends of an outermost shared object.
+    struct Decision
+    {
+        std::shared_ptr<void> object{};
+        std::size_t hash = 0;
+        std::uint8_t kind = 0;
+    };
+    std::map<std::uintptr_t, SentObject> m_sent; //!< Objects sent in earlier messages
+    std::map<std::uintptr_t, Decision> m_decided; //!< Decisions of the current pack()
+    std::unordered_set<std::uintptr_t> m_seen; //!< Objects met in the current pass
+    int m_depth = 0; //!< Number of shared objects being serialized around the current one
+    std::unordered_map<std::uintptr_t, std::weak_ptr<void>> m_received; //!< Objects received in earlier messages
+    std::size_t m_unresolved = 0; //!< References the last unpack() could not resolve
 };
 
 }
