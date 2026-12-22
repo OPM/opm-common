@@ -749,23 +749,27 @@ namespace {
             iWell[Ix::Status] = Value::Shut;
         }
 
+        bool anyFlowingConnection(const Opm::data::Well& xw)
+        {
+            // A connection reports solvent separately from hydrocarbon gas.
+            return std::ranges::any_of(xw.connections, [](const Opm::data::Connection& c) {
+                return c.rates.flowing() || c.rates.get(Opm::data::Rates::opt::solvent, 0.0) != 0.0;
+            });
+        }
+
         template <class IWellArray>
-        void dynamicContribStop(const Opm::data::Well&  xw,
-                                IWellArray&             iWell)
+        void dynamicContribStop(const Opm::data::Well& xw,
+                                IWellArray&            iWell,
+                                const bool             preserveStopped = false)
         {
             using Ix = VI::IWell::index;
             using Value = VI::IWell::Value::Status;
 
-            const auto any_flowing_conn =
-                std::ranges::any_of(xw.connections,
-                                    [](const Opm::data::Connection& c)
-                                    { return c.rates.flowing(); });
+            // A stopped well must retain its BHP even when there is no crossflow.
+            const bool stopped = preserveStopped || anyFlowingConnection(xw);
+            iWell[Ix::item9] = stopped ? 0 : -1;
 
-            iWell[Ix::item9] = any_flowing_conn
-                ? 0 : -1;
-
-            iWell[Ix::Status] = any_flowing_conn
-                ? Value::Stop  : Value::Shut;
+            iWell[Ix::Status] = stopped ? Value::Stop : Value::Shut;
 
         }
 
@@ -781,10 +785,7 @@ namespace {
                 setCurrentControl(ctrlMode(well, xw), iWell);
             }
 
-            const auto any_flowing_conn =
-                std::ranges::any_of(xw.connections,
-                                    [](const Opm::data::Connection& c)
-                                    { return c.rates.flowing(); });
+            const auto any_flowing_conn = anyFlowingConnection(xw);
 
             iWell[Ix::item9] = any_flowing_conn
                 ? iWell[Ix::ActWCtrl] : -1;
@@ -2097,12 +2098,13 @@ captureDynamicWellData(const Opm::Schedule&       sched,
                        const TracerConfig&        tracers,
                        const std::size_t          sim_step,
                        const Opm::data::Wells&    xw,
-                       const ::Opm::SummaryState& smry)
+                       const ::Opm::SummaryState& smry,
+                       const bool                 preserveStopped)
 {
     const auto& wells = sched.wellNames(sim_step);
 
     // Dynamic contributions to IWEL array.
-    wellLoop(wells, sched, sim_step, [this, &xw]
+    wellLoop(wells, sched, sim_step, [this, &xw, preserveStopped]
         (const Well& well, const std::size_t wellID) -> void
     {
         auto iWell = this->iWell_[wellID];
@@ -2112,7 +2114,7 @@ captureDynamicWellData(const Opm::Schedule&       sched,
             IWell::dynamicContribShut(iWell);
         }
         else if (i->second.dynamicStatus == Opm::Well::Status::STOP) {
-            IWell::dynamicContribStop(i->second, iWell);
+            IWell::dynamicContribStop(i->second, iWell, preserveStopped);
         }
         else {
             IWell::dynamicContribOpen(well, i->second, iWell);

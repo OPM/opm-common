@@ -51,6 +51,7 @@
 #include <opm/input/eclipse/EclipseState/TracerConfig.hpp>
 
 #include <opm/input/eclipse/Schedule/Action/Actions.hpp>
+#include <opm/input/eclipse/Schedule/Group/Group.hpp>
 #include <opm/input/eclipse/Schedule/Network/ExtNetwork.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 #include <opm/input/eclipse/Schedule/ScheduleState.hpp>
@@ -378,6 +379,49 @@ namespace {
         rstFile.write("SACN", actionxData.getSACN());
     }
 
+    void writeSolventData(const int                       sim_step,
+                          const Schedule&                 schedule,
+                          const std::vector<std::string>& wells,
+                          const SummaryState&             sumState,
+                          EclIO::OutputStream::Restart&   rstFile)
+    {
+        // Preserve the scheduled fraction even for wells with zero flow.
+        // Use the same ordering as IWEL for all per-well vectors.
+        auto values = std::vector<double>(wells.size());
+        for (const auto& name : wells) {
+            const auto& well = schedule.getWell(name, sim_step);
+            values.at(well.seqIndex()) = well.getSolventFraction();
+        }
+        rstFile.write("OPMWSOLV", values);
+
+        // Cumulative solvent volumes are already in output units.
+        for (const auto* key : {"WNIT", "WNPT"}) {
+            if (sumState.has_well_var(key)) {
+                for (const auto& name : wells) {
+                    const auto& well = schedule.getWell(name, sim_step);
+                    values.at(well.seqIndex()) = sumState.get_well_var(name, key, 0.0);
+                }
+                rstFile.write(fmt::format("OPM{}", key), values);
+            }
+        }
+
+        // Group insertion indices start at one. Slot zero holds the field total.
+        const auto& groups = schedule.groupNames(sim_step);
+        for (const auto& [key, fieldKey] : {std::pair{"GNIT", "FNIT"}, std::pair{"GNPT", "FNPT"}}) {
+            if (!sumState.has_group_var(key) && !sumState.has(fieldKey)) {
+                continue;
+            }
+
+            values.assign(groups.size(), 0.0);
+            for (const auto& name : groups) {
+                const auto group = schedule.getGroup(name, sim_step).insert_index();
+                values.at(group) = name == "FIELD" ? sumState.get(fieldKey, 0.0)
+                                                   : sumState.get_group_var(name, key, 0.0);
+            }
+            rstFile.write(fmt::format("OPM{}", key), values);
+        }
+    }
+
     void writeWell(int                           sim_step,
                    const EclipseGrid&            grid,
                    const Schedule&               schedule,
@@ -388,11 +432,12 @@ namespace {
                    const Opm::SummaryState&      sumState,
                    const std::vector<int>&       ih,
                    const int                     norst_value,
+                   const bool                    includeSolvent,
                    EclIO::OutputStream::Restart& rstFile)
     {
         auto wellData = Helpers::AggregateWellData(ih);
         wellData.captureDeclaredWellData(schedule, grid, tracers, sim_step, action_state, wtest_state, sumState, ih);
-        wellData.captureDynamicWellData(schedule, tracers, sim_step, wells, sumState);
+        wellData.captureDynamicWellData(schedule, tracers, sim_step, wells, sumState, includeSolvent);
 
         // NORST logic:
         //  - NORST=0: All data required for restarting, including hysteresis arrays
@@ -415,12 +460,15 @@ namespace {
             rstFile.write("ZWLS", wListData.getZWls());
             rstFile.write("IWLS", wListData.getIWls());
 
-            auto connectionData = Helpers::AggregateConnectionData(ih);
+            auto connectionData = Helpers::AggregateConnectionData(ih, includeSolvent);
             connectionData.captureDeclaredConnData(schedule, grid, wells, sumState, sim_step);
 
             rstFile.write("ICON", connectionData.getIConn());
             rstFile.write("SCON", connectionData.getSConn());
             rstFile.write("XCON", connectionData.getXConn());
+            if (includeSolvent) {
+                rstFile.write("OPMCSOL", connectionData.getSolventConn());
+            }
         }
     }
 
@@ -570,8 +618,14 @@ namespace {
                              sumState, wellSol, inteHD, rstFile);
             }
 
+            const bool includeSolvent = norst_value == 0 && !es.getIOConfig().getEclCompatibleRST()
+                && es.runspec().phases().active(Phase::SOLVENT);
             writeWell(sim_step, grid, schedule, es.tracer(), wellSol,
-                      action_state, wtest_state, sumState, inteHD, norst_value, rstFile);
+                      action_state, wtest_state, sumState, inteHD, norst_value, includeSolvent, rstFile);
+
+            if (includeSolvent) {
+                writeSolventData(sim_step, schedule, wells, sumState, rstFile);
+            }
         }
 
         if (norst_value == 0) {

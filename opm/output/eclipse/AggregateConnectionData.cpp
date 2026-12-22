@@ -456,11 +456,18 @@ namespace {
 } // Anonymous
 
 Opm::RestartIO::Helpers::AggregateConnectionData::
-AggregateConnectionData(const std::vector<int>& inteHead)
+AggregateConnectionData(const std::vector<int>& inteHead, const bool includeSolvent)
     : iConn_(IConn::allocate(inteHead))
     , sConn_(SConn::allocate(inteHead))
     , xConn_(XConn::allocate(inteHead))
-{}
+{
+    if (includeSolvent) {
+        using Matrix = WindowedMatrix<double>;
+        this->solventConn_.emplace(Matrix::NumRows{numWells(inteHead)},
+                                   Matrix::NumCols{maxNumConn(inteHead)},
+                                   Matrix::WindowSize{VI::SolventConn::Size});
+    }
+}
 
 // ---------------------------------------------------------------------
 
@@ -492,6 +499,18 @@ captureDeclaredConnData(const Schedule&     sched,
             // rates and PI-adjusted transmissibility factors.
 
             SConn::dynamicContrib(*dynConnRes, units, sc);
+        }
+
+        if (this->solventConn_) {
+            auto sol = (*this->solventConn_)(wellID, connID);
+            if (dynConnRes != nullptr) {
+                sol[VI::SolventConn::Rate] = units.from_si(UnitSystem::measure::gas_surface_rate,
+                    dynConnRes->rates.get(data::Rates::opt::solvent, 0.0));
+            }
+            sol[VI::SolventConn::InjTotal] =
+                summary_state.get_conn_var(wellName, "CNIT", global_index + 1, 0.0);
+            sol[VI::SolventConn::ProdTotal] =
+                summary_state.get_conn_var(wellName, "CNPT", global_index + 1, 0.0);
         }
 
         auto xc = this->xConn_(wellID, connID);
