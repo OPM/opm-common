@@ -25,10 +25,13 @@
 #include <opm/common/utility/OpmInputError.hpp>
 
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
+#include <opm/input/eclipse/EclipseState/Grid/FieldPropsManager.hpp>
 #include <opm/input/eclipse/EclipseState/TracerConfig.hpp>
 
 #include <opm/input/eclipse/Deck/Deck.hpp>
 #include <opm/input/eclipse/Parser/Parser.hpp>
+
+#include <vector>
 
 using namespace Opm;
 
@@ -78,7 +81,9 @@ TBLKFOCE
 
 }
 
-Deck createEqualsDeck(const std::string& solution)
+Deck createEqualsDeck(const std::string& solution,
+                      const std::string& regions = {},
+                      const std::string& tracers = "SEA WAT /\nOCE GAS /\n")
 {
     return Parser{}.parseString(R"xxx(RUNSPEC
 DIMENS
@@ -114,10 +119,9 @@ TRACERS
 --  oil  water  gas  env
     1*   1      1    1*   /
 TRACER
-SEA  WAT  /
-OCE  GAS /
-/
-
+)xxx" + tracers + R"xxx(/
+REGIONS
+)xxx" + regions + R"xxx(
 SOLUTION
 )xxx" + solution);
 }
@@ -138,7 +142,8 @@ BOOST_AUTO_TEST_CASE(TracerConfigTest)
     BOOST_CHECK_EQUAL(it->name, "SEA");
     BOOST_CHECK_EQUAL(it->phase, Phase::WATER);
     BOOST_CHECK(!it->free_concentration.has_value());
-    BOOST_CHECK_EQUAL(it->free_tvdp.value().numColumns(), 2U);
+    BOOST_REQUIRE_EQUAL(it->free_tvdp.size(), 1U);
+    BOOST_CHECK_EQUAL(it->free_tvdp.front().numColumns(), 2U);
 
     ++it;
     BOOST_CHECK_EQUAL(it->name, "OCE");
@@ -146,7 +151,7 @@ BOOST_AUTO_TEST_CASE(TracerConfigTest)
     BOOST_CHECK_EQUAL(it->free_concentration.value().size(), 1000U);
     BOOST_CHECK_EQUAL(it->free_concentration.value().front(), 1.0);
     BOOST_CHECK_EQUAL(it->free_concentration.value().back(), 3.0);
-    BOOST_CHECK(!it->free_tvdp.has_value());
+    BOOST_CHECK(it->free_tvdp.empty());
 }
 
 BOOST_AUTO_TEST_CASE(TracerEqualsInitTest)
@@ -168,7 +173,7 @@ EQUALS
     const auto& sea = tc["SEA"];
     BOOST_REQUIRE(sea.free_concentration.has_value());
     BOOST_CHECK(!sea.solution_concentration.has_value());
-    BOOST_CHECK(!sea.free_tvdp.has_value());
+    BOOST_CHECK(sea.free_tvdp.empty());
     BOOST_REQUIRE_EQUAL(sea.free_concentration->size(), 12U);
     for (const auto& c : *sea.free_concentration) {
         BOOST_CHECK_EQUAL(c, 0.5);
@@ -448,4 +453,452 @@ TBLKFOCE
 
     BOOST_CHECK_MESSAGE(! tc.supportsSolutionGasTracer(), "Solution gas tracer should not be supported");
     BOOST_CHECK_MESSAGE(tc.supportsVaporisedOilTracer(), "Vaporised oil tracer should be supported");
+}
+
+BOOST_AUTO_TEST_CASE(Tracer_region_arrays_are_integer_regions)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+DIMENS
+  1 1 4 /
+OIL
+WATER
+TABDIMS
+/
+EQLDIMS
+  2 /
+GRID
+DXV
+  100 /
+DYV
+  100 /
+DZV
+  4*10 /
+DEPTHZ
+  4*2000.0 /
+PORO
+  4*0.25 /
+PERMX
+  4*100 /
+PERMY
+  4*100 /
+PERMZ
+  4*10 /
+REGIONS
+EQLNUM
+  1 1 2 2 /
+TNUMFSEA
+  2 2 1 1 /
+COPY
+  EQLNUM TNUMCT1 /
+/
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& fp = state.fieldProps();
+    BOOST_CHECK(fp.get_int("TNUMFSEA") == (std::vector<int>{2, 2, 1, 1}));
+    BOOST_CHECK(fp.get_int("TNUMCT1") == (std::vector<int>{1, 1, 2, 2}));
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_tracer_has_a_depth_table_per_tracer_region)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+DIMENS
+  1 1 2 /
+OIL
+GAS
+WATER
+EQLDIMS
+  2 1* 1* 2 /
+GRID
+DXV
+  100 /
+DYV
+  100 /
+DZV
+  2*10 /
+DEPTHZ
+  4*2000.0 /
+PORO
+  2*0.25 /
+ACTNUM
+  1 0 /
+PROPS
+TRACER
+SEA  WAT  /
+OCE  GAS  /
+/
+REGIONS
+TNUMFOCE
+  2 3 /  -- Only the inactive cell has an out-of-range region.
+SOLUTION
+TVDPFSEA
+1000   0.0
+5000   0.0 /
+1000   1.0
+5000   1.0 /
+TVDPFOCE
+1000   0.0
+5000   0.0 /
+1000   0.5
+5000   0.5 /
+TVDPSOCE
+1000   0.0
+5000   0.0 /
+1000   0.25
+5000   0.25 /
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+
+    const auto& sea = tc["SEA"];
+    BOOST_CHECK(!sea.component.has_value());
+    BOOST_CHECK_EQUAL(sea.free_region(), "TNUMFSEA");
+    BOOST_REQUIRE_EQUAL(sea.free_tvdp.size(), 2U);
+    BOOST_CHECK_CLOSE(sea.free_tvdp[1].evaluate("TRACER_CONCENTRATION", 2000.0), 1.0, 1.0e-10);
+    BOOST_CHECK(sea.solution_tvdp.empty());
+
+    const auto& oce = tc["OCE"];
+    BOOST_CHECK_EQUAL(oce.solution_region(), "TNUMSOCE");
+    BOOST_REQUIRE_EQUAL(oce.free_tvdp.size(), 2U);
+    BOOST_REQUIRE_EQUAL(oce.solution_tvdp.size(), 2U);
+    BOOST_CHECK_CLOSE(oce.solution_tvdp[1].evaluate("TRACER_CONCENTRATION", 2000.0), 0.25, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_tracer_checks_active_regions_for_each_table)
+{
+    const auto free = createEqualsDeck("TVDPFOCE\n 1000 0.1 /\n", "TNUMFOCE\n 11*1 0 /\n");
+    BOOST_CHECK_THROW(EclipseState{free}, OpmInputError);
+
+    const auto solution = createEqualsDeck("TBLKFOCE\n 12*0.1 /\nTVDPSOCE\n 1000 0.2 /\n",
+                                           "EQUALS\n TNUMSOCE 2 /\n/\n");
+    BOOST_CHECK_THROW(EclipseState{solution}, OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_free_and_solution_tracers_choose_inputs_independently)
+{
+    const auto freeBlock = std::string{"TBLKFOCE\n 12*0.1 /\n"};
+    const auto solBlock = std::string{"TBLKSOCE\n 12*0.2 /\n"};
+    const auto freeTable = std::string{"TVDPFOCE\n 1000 0.3 /\n"};
+    const auto solTable = std::string{"TVDPSOCE\n 1000 0.4 /\n"};
+
+    {
+        const auto state = EclipseState{createEqualsDeck(freeBlock + freeTable + solTable)};
+        const auto& tracer = state.tracer()["OCE"];
+        BOOST_CHECK_EQUAL(tracer.free_concentration.value().front(), 0.1);
+        BOOST_CHECK(tracer.free_tvdp.empty());
+        BOOST_REQUIRE_EQUAL(tracer.solution_tvdp.size(), 1U);
+        BOOST_CHECK_EQUAL(tracer.solution_tvdp.front().evaluate("TRACER_CONCENTRATION", 1000.0), 0.4);
+    }
+    {
+        const auto state = EclipseState{createEqualsDeck(freeTable + solBlock + solTable)};
+        const auto& tracer = state.tracer()["OCE"];
+        BOOST_REQUIRE_EQUAL(tracer.free_tvdp.size(), 1U);
+        BOOST_CHECK_EQUAL(tracer.free_tvdp.front().evaluate("TRACER_CONCENTRATION", 1000.0), 0.3);
+        BOOST_CHECK_EQUAL(tracer.solution_concentration.value().front(), 0.2);
+        BOOST_CHECK(tracer.solution_tvdp.empty());
+    }
+    {
+        const auto state = EclipseState{createEqualsDeck(solTable)};
+        const auto& tracer = state.tracer()["OCE"];
+        BOOST_CHECK(!tracer.free_concentration);
+        BOOST_CHECK(tracer.free_tvdp.empty());
+        BOOST_REQUIRE_EQUAL(tracer.solution_tvdp.size(), 1U);
+        BOOST_CHECK_EQUAL(tracer.solution_tvdp.front().evaluate("TRACER_CONCENTRATION", 1000.0), 0.4);
+    }
+    {
+        const auto state = EclipseState{createEqualsDeck(solBlock)};
+        BOOST_CHECK_EQUAL(state.tracer()["OCE"].solution_concentration.value().front(), 0.2);
+    }
+}
+
+namespace {
+
+Deck createCompositionalTracerDeck(const std::string& tracerInput,
+                                   const std::string& names = "C1 CO2")
+{
+    return Parser{}.parseString(R"(RUNSPEC
+DIMENS
+  1 1 2 /
+OIL
+GAS
+WATER
+EQLDIMS
+  2 1* 1* 2 /
+COMPS
+  2 /
+GRID
+DXV
+  100 /
+DYV
+  100 /
+DZV
+  2*10 /
+DEPTHZ
+  4*2000.0 /
+PORO
+  2*0.25 /
+PROPS
+CNAMES
+  )" + names + R"( /
+TRACER
+)" + tracerInput);
+}
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(Compositional_tracer_is_associated_with_a_component)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+CT1  CO2   /
+WT   WATER /
+/
+SOLUTION
+TVDPCT1
+1000   0.0
+5000   0.0 /
+1000   1.0
+5000   1.0 /
+TBLKWT
+1.0 2.0 /
+EQUALS
+  'TBLKWT' 3.0 1 1 1 1 2 2 /
+/
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+
+    const auto& ct1 = tc["CT1"];
+    BOOST_CHECK_EQUAL(ct1.component.value(), "CO2");
+    BOOST_CHECK_EQUAL(ct1.free_region(), "TNUMCT1");
+    BOOST_REQUIRE_EQUAL(ct1.free_tvdp.size(), 2U);
+    BOOST_CHECK_CLOSE(ct1.free_tvdp[1].evaluate("TRACER_CONCENTRATION", 2000.0), 1.0, 1.0e-10);
+
+    const auto& wt = tc["WT"];
+    BOOST_CHECK_EQUAL(wt.component.value(), "WATER");
+    BOOST_CHECK_EQUAL(wt.phase, Phase::WATER);
+    BOOST_REQUIRE(wt.free_concentration.has_value());
+    BOOST_CHECK(*wt.free_concentration == (std::vector<double>{1.0, 3.0}));
+}
+
+BOOST_AUTO_TEST_CASE(Compositional_tracer_matches_trimmed_component_names)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+CT1 CO2 /
+WT  'WATER   ' /
+/
+)", "C1 'CO2     '");
+
+    const auto state = EclipseState{deck};
+    BOOST_CHECK_EQUAL(state.tracer()["CT1"].component.value(), "CO2");
+    BOOST_CHECK_EQUAL(state.tracer()["WT"].component.value(), "WATER");
+}
+
+BOOST_AUTO_TEST_CASE(Tracer_region_tables_use_SI_depth)
+{
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+FIELD
+DIMENS
+  1 1 1 /
+OIL
+WATER
+EQLDIMS
+  1 1* 1* 2 /
+GRID
+DXV
+  100 /
+DYV
+  100 /
+DZV
+  10 /
+DEPTHZ
+  4*1500 /
+PORO
+  0.25 /
+PROPS
+TRACER
+  SEA WAT /
+/
+REGIONS
+TNUMFSEA
+  2 /
+SOLUTION
+TVDPFSEA
+  1000 0
+  2000 0 /
+  1000 0
+  2000 1 /
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tables = state.tracer()["SEA"].free_tvdp;
+    BOOST_REQUIRE_EQUAL(tables.size(), 2U);
+    // 1500 ft is 457.2 m, halfway between the two input depths.
+    BOOST_CHECK_CLOSE(tables[1].evaluate("TRACER_CONCENTRATION", 457.2), 0.5, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(Compositional_tracer_needs_a_known_component)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+CT1  GAS /
+/
+)");
+
+    BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(Compositional_tracer_checks_active_regions)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+CT1 CO2 /
+/
+REGIONS
+TNUMCT1
+  1 3 /
+SOLUTION
+TVDPCT1
+  1000 0.1 /
+  1000 0.2 /
+)");
+    BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(Tracer_region_inherits_previous_depth_table)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+CT1 CO2 /
+/
+REGIONS
+TNUMCT1
+  1 2 /
+SOLUTION
+TVDPCT1
+  1000 0.0
+  3000 1.0 /
+/
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tracer = state.tracer()["CT1"];
+    const auto& regions = state.fieldProps().get_int(tracer.free_region());
+    BOOST_REQUIRE_EQUAL(tracer.free_tvdp.size(), 2U);
+    BOOST_REQUIRE_EQUAL(regions.at(1), 2);
+    const auto& table = tracer.free_tvdp.at(regions.at(1) - 1);
+    BOOST_CHECK_CLOSE(table.evaluate("TRACER_CONCENTRATION", 2000.0), 0.5, 1.0e-10);
+}
+
+BOOST_AUTO_TEST_CASE(Tracer_region_needs_first_depth_table)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+CT1 CO2 /
+/
+SOLUTION
+TVDPCT1
+/
+  1000 0.0
+  3000 1.0 /
+)");
+
+    BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(Component_tracer_summary_units_use_full_name)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+T1  CO2   KG /
+FT1 WATER MOL /
+ST1 CO2   G /
+/
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPTT1"), "KG");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPTFT1"), "MOL");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPTST1"), "G");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTPCT1"), "KG/KG");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "WTICFT1"), "MOL/SM3");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(state.getUnits(), "STFCST1"), "G/KG");
+    BOOST_CHECK(tc.findSummaryTracer("WTPCFFT1") == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(Padded_component_tracer_name_uses_matching_array)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+'CT1   ' CO2 /
+/
+SOLUTION
+TBLKCT1
+  1.0 2.0 /
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tracer = state.tracer()[0];
+    BOOST_CHECK_EQUAL(tracer.name, "CT1");
+    BOOST_REQUIRE(tracer.free_concentration.has_value());
+    BOOST_CHECK_EQUAL(tracer.free_concentration->at(1), 2.0);
+}
+
+BOOST_AUTO_TEST_CASE(Tracer_units_only_apply_to_tracer_vectors)
+{
+    const auto deck = createCompositionalTracerDeck(R"(
+R CO2   KG /
+T CO2   MOL /
+H WATER G /
+/
+)");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+    const auto& units = state.getUnits();
+
+    // These ordinary summary vectors end with the name of a tracer.
+    BOOST_CHECK(tc.get_unit_string(units, "WGVIR").empty());
+    BOOST_CHECK(tc.get_unit_string(units, "GGIMT").empty());
+    BOOST_CHECK(tc.get_unit_string(units, "WOPTH").empty());
+
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "WTPTR"), "KG");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "GTITT"), "MOL");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "FTPRH"), "G/DAY");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "STFRR"), "KG/DAY");
+    BOOST_CHECK_EQUAL(tc.get_unit_string(units, "STFCH"), "G/SM3");
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_tracer_arrays_require_a_phase_prefix)
+{
+    for (const auto* solution : {"TBLKOCE\n 12*0.5 /\n",
+                                 "EQUALS\n TBLKOCE 0.5 /\n/\n",
+                                 "TBLKSEA\n 12*0.5 /\n"})
+    {
+        const auto deck = createEqualsDeck(solution);
+        BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+    }
+
+    for (const auto* regions : {"TNUMOCE\n 12*1 /\n",
+                                "EQLNUM\n 12*1 /\nCOPY\n EQLNUM TNUMOCE /\n/\n"})
+    {
+        const auto deck = createEqualsDeck("TVDPFOCE\n 1000 0.1 /\n", regions);
+        BOOST_CHECK_THROW(EclipseState{deck}, OpmInputError);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Black_oil_tracer_names_can_overlap_prefixed_names)
+{
+    const auto deck = createEqualsDeck(R"(
+TBLKFEA
+  12*0.1 /
+TBLKSEA
+  12*0.2 /
+)", "TNUMSEA\n 12*1 /\n", "EA GAS /\nSEA WAT /\n");
+
+    const auto state = EclipseState{deck};
+    const auto& tc = state.tracer();
+    BOOST_CHECK_EQUAL(tc["EA"].free_concentration.value().front(), 0.1);
+    BOOST_CHECK_EQUAL(tc["EA"].solution_concentration.value().front(), 0.2);
+    BOOST_CHECK(!tc["SEA"].free_concentration.has_value());
+    BOOST_CHECK_EQUAL(state.fieldProps().get_int(tc["EA"].solution_region()).front(), 1);
+
+    BOOST_CHECK(tc.findSummaryTracer("WTPCFEA") == &tc["EA"]);
+    BOOST_CHECK(tc.findSummaryTracer("WTPCSEA") == &tc["SEA"]);
 }

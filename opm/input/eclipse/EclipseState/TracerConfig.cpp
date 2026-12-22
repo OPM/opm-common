@@ -48,6 +48,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -70,7 +71,59 @@ Opm::Phase phase_from_string(const std::string& phase_string)
     throw std::invalid_argument("Tracer: invalid fluid name " + phase_string);
 }
 
-/// Load a cell based tracer concentration array (TBLKFxxx or TBLKSxxx)
+// Unit lookup also receives ordinary summary keywords such as WGVIR.
+bool isTracerSummaryKeyword(const std::string_view keyword)
+{
+    if (keyword.size() <= 4) {
+        return false;
+    }
+
+    if (keyword.starts_with("STFR") || keyword.starts_with("STFC")) {
+        return true;
+    }
+
+    const auto quantity = keyword.substr(1, 3);
+    return (keyword[0] == 'W' || keyword[0] == 'G' || keyword[0] == 'F')
+        && (quantity == "TPR" || quantity == "TPT" || quantity == "TPC" ||
+            quantity == "TIR" || quantity == "TIT" || quantity == "TIC");
+}
+
+void checkBlackOilTracerArrays(const Opm::Deck&              deck,
+                               const Opm::FieldPropsManager& field_props,
+                               const Opm::TracerConfig&      tracers)
+{
+    using Entry = Opm::TracerConfig::TracerEntry;
+
+    for (const auto& tracer : tracers) {
+        const auto& name = tracer.name;
+        const auto block = "TBLK" + name;
+        const auto region = "TNUM" + name;
+
+        // Check the resulting properties so that array operations are covered too.
+        const bool hasBlock = field_props.has_double(block);
+        if (!hasBlock && !field_props.has_int(region)) {
+            continue;
+        }
+
+        // TBLKSEA is a valid solution array for EA even if SEA is also declared.
+        if ((name.starts_with('F') || name.starts_with('S')) &&
+            std::ranges::find(tracers, name.substr(1), &Entry::name) != tracers.end())
+        {
+            continue;
+        }
+
+        const auto& array = hasBlock ? block : region;
+        const auto prefix = array.substr(0, 4);
+        throw Opm::OpmInputError {
+            fmt::format("Invalid black-oil tracer array {0}. Use {1}F{2} for the free tracer "
+                        "or {1}S{2} for the tracer in solution.", array, prefix, name),
+            deck.hasKeyword(array) ? deck[array].back().location()
+                                   : deck.get<Opm::ParserKeywords::TRACER>().back().location()
+        };
+    }
+}
+
+/// Load a cell based tracer concentration array (TBLKxxx, TBLKFxxx or TBLKSxxx)
 /// from the field properties.
 ///
 /// The array is returned on the global (Cartesian) grid.  Returns nullopt
@@ -104,13 +157,66 @@ load_block_concentration(const std::string&            array_name,
     return concentration;
 }
 
+// One table per tracer region
+std::vector<Opm::TracerVdTable> depthTables(const Opm::Deck&              deck,
+                                            const Opm::FieldPropsManager& field_props,
+                                            const std::string&            table_name,
+                                            const std::string&            region_name,
+                                            const double                  inv_volume,
+                                            Opm::InfoLogger&              logger)
+{
+    if (!deck.hasKeyword(table_name)) {
+        return {};
+    }
+
+    const auto& keyword = deck[table_name].back();
+    logger(keyword.location().format(
+        "Loading tracer concentration from {keyword} in {file} line {line}"));
+
+    auto tables = std::vector<Opm::TracerVdTable>{};
+    tables.reserve(keyword.size());
+    for (std::size_t table = 0; table < keyword.size(); ++table) {
+        const auto& item = keyword.getRecord(table).getItem(0);
+        if (item.data_size() > 0) {
+            tables.emplace_back(item, inv_volume, static_cast<int>(table));
+        }
+        else if (!tables.empty()) {
+            // As for other simple tables, an empty record repeats the preceding region.
+            tables.push_back(tables.back());
+        }
+        else {
+            throw Opm::OpmInputError {
+                "The first tracer depth table cannot be defaulted", keyword.location()
+            };
+        }
+    }
+
+    // Check all active cells before grid distribution. A rank-local error
+    // during initialization could leave other ranks waiting in a collective.
+    if (field_props.has_int(region_name)) {
+        for (const int region : field_props.get_int(region_name)) {
+            if (region < 1 || static_cast<std::size_t>(region) > tables.size()) {
+                throw Opm::OpmInputError {
+                    fmt::format("{} selects region {} outside the range 1..{} for {}.",
+                                region_name, region, tables.size(), table_name),
+                    deck.hasKeyword(region_name) ? deck[region_name].back().location()
+                                                 : keyword.location()
+                };
+            }
+        }
+    }
+
+    return tables;
+}
+
 } // Anonymous namespace
 
 namespace Opm {
 
 TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
                            const Deck&                        deck,
-                           const FieldPropsManager&           field_props)
+                           const FieldPropsManager&           field_props,
+                           const std::vector<std::string>&    components)
 {
     using TR = ParserKeywords::TRACER;
 
@@ -125,19 +231,45 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
     OpmLog::info(
         keyword.location().format("\nInitializing tracers from {keyword} in {file} line {line}"));
 
+    // A compositional run associates a tracer with a component and names its
+    // concentration keywords after the tracer, e.g. TVDPT1. A black-oil run
+    // associates it with a phase and has free and solution keywords, e.g.
+    // TVDPFT1 and TVDPST1.
+    const bool compositional = !components.empty();
+
     InfoLogger logger("Tracer tables", 3);
     for (const auto& record : keyword) {
-        const auto& name = record.getItem<TR::NAME>().get<std::string>(0);
-        const auto phase = phase_from_string(record.getItem<TR::FLUID>().get<std::string>(0));
+        const auto name = record.getItem<TR::NAME>().getTrimmedString(0);
+        const auto fluid = record.getItem<TR::FLUID>().getTrimmedString(0);
 
-        double inv_volume = 1.0; // Default scaling (vol/vol).
+        auto phase = Phase::OIL;
+        auto component = std::optional<std::string>{};
+        if (compositional) {
+            if (fluid == "WATER") {
+                phase = Phase::WATER;
+            }
+            else if (std::ranges::find(components, fluid) == components.end()) {
+                throw OpmInputError {
+                    fmt::format("Tracer {} is associated with '{}', which is neither "
+                                "a component in CNAMES nor WATER.", name, fluid),
+                    keyword.location()
+                };
+            }
+            component = fluid;
+        }
+        else {
+            phase = phase_from_string(fluid);
+        }
+        const auto free_suffix = compositional ? name : "F" + name;
+
+        double inv_volume = 1.0; // Default scaling (volume/volume or mass/mass).
         auto unit_string = std::string {};
         if (!record.getItem<TR::UNIT>().defaultApplied(0)) {
             // Non-default tracer units can be "anything".  For now we just
             // keep it as a "tag", and make no attempt to relate it to
             // physical quantities recognized by the simulator.  We also
             // leave the denominator of the concentration fraction as is,
-            // and do not convert it to simulator-internal volume.  Thus
+            // and do not convert it to SI volume or mass.  Thus
             // concentrations will be _wrong_ in simulator units but
             // _correct_ in io-units during computations.  Since the passive
             // tracers currently considered have no physical impact, this
@@ -164,57 +296,31 @@ TracerConfig::TracerConfig([[maybe_unused]] const UnitSystem& unit_system,
             //    unit_system.getDimension(UnitSystem::measure::liquid_surface_volume).getSIScaling();
         }
 
-        if (auto free_concentration = load_block_concentration
-                ("TBLKF" + name, deck, field_props, inv_volume, logger);
-            free_concentration.has_value())
-        {
-            if (auto solution_concentration = load_block_concentration
-                    ("TBLKS" + name, deck, field_props, inv_volume, logger);
-                solution_concentration.has_value())
-            {
-                this->tracers.emplace_back(name,
-                                           unit_string,
-                                           phase,
-                                           std::move(*free_concentration),
-                                           std::move(*solution_concentration));
-                continue;
-            }
+        auto tracer = TracerEntry{name, unit_string, phase};
+        tracer.component = component;
 
-            this->tracers.emplace_back(name, unit_string, phase, std::move(*free_concentration));
-            continue;
+        // Block values take precedence independently for each concentration.
+        tracer.free_concentration = load_block_concentration
+            ("TBLK" + free_suffix, deck, field_props, inv_volume, logger);
+        if (!tracer.free_concentration) {
+            tracer.free_tvdp = depthTables(deck, field_props, "TVDP" + free_suffix,
+                                           tracer.free_region(), inv_volume, logger);
         }
 
-        if (std::string tracer_table = "TVDPF" + name; deck.hasKeyword(tracer_table)) {
-            const auto& tracer_keyword = deck[tracer_table].back();
-            const auto& deck_item = tracer_keyword.getRecord(0).getItem(0);
-            logger(tracer_keyword.location().format(
-                "Loading tracer concentration from {keyword} in {file} line {line}"));
-
-            if (std::string tracer_table_solution = "TVDPS" + name;
-                deck.hasKeyword(tracer_table_solution))
-            {
-                const auto& tracer_keyword_solution = deck[tracer_table_solution].back();
-                const auto& deck_item_solution = tracer_keyword_solution.getRecord(0).getItem(0);
-                logger(tracer_keyword_solution.location().format(
-                    "Loading tracer concentration from {keyword} in {file} line {line}"));
-
-                this->tracers.emplace_back(
-                    name,
-                    unit_string,
-                    phase,
-                    TracerVdTable(deck_item, inv_volume, this->tracers.size()),
-                    TracerVdTable(deck_item_solution, inv_volume, this->tracers.size()));
-                continue;
+        if (!compositional) {
+            tracer.solution_concentration = load_block_concentration
+                ("TBLKS" + name, deck, field_props, inv_volume, logger);
+            if (!tracer.solution_concentration) {
+                tracer.solution_tvdp = depthTables(deck, field_props, "TVDPS" + name,
+                                                   tracer.solution_region(), inv_volume, logger);
             }
-
-            this->tracers.emplace_back(name,
-                                       unit_string,
-                                       phase,
-                                       TracerVdTable(deck_item, inv_volume, this->tracers.size()));
-            continue;
         }
 
-        this->tracers.emplace_back(name, unit_string, phase);
+        this->tracers.push_back(std::move(tracer));
+    }
+
+    if (!compositional) {
+        checkBlackOilTracerArrays(deck, field_props, *this);
     }
 
     this->applyDiffusion(deck);
@@ -278,6 +384,7 @@ TracerConfig TracerConfig::serializationTestObject()
     result.tracers = {{"test", "", Phase::OIL, {1.0}}};
     result.tracers.front().free_diffusion_coefficient = 2.5e-9;
     result.tracers.front().solution_diffusion_coefficient = 3.5e-9;
+    result.tracers.front().component = "C1";
     result.supportsSolutionGasTracer_ = true;
     result.supportsVaporisedOilTracer_ = true;
 
@@ -320,41 +427,60 @@ bool TracerConfig::operator==(const TracerConfig& other) const
         ;
 }
 
+const TracerConfig::TracerEntry*
+TracerConfig::findSummaryTracer(const std::string_view keyword) const
+{
+    if (!isTracerSummaryKeyword(keyword)) {
+        return nullptr;
+    }
+
+    // A tracer name can itself start with F or S. Try the entire name first.
+    const auto name = keyword.substr(4);
+    const auto tracer = std::ranges::find(this->tracers, name, &TracerEntry::name);
+    if (tracer != this->tracers.end()) {
+        return &*tracer;
+    }
+
+    if (name.front() != 'F' && name.front() != 'S') {
+        return nullptr;
+    }
+
+    // Only black-oil tracers have free and solution aliases.
+    const auto base = std::ranges::find(this->tracers, name.substr(1), &TracerEntry::name);
+    return (base != this->tracers.end() && !base->component.has_value()) ? &*base : nullptr;
+}
+
 std::string TracerConfig::get_unit_string(const UnitSystem& unit_system,
                                          const std::string& tracer_kw) const
 {
-    if (tracer_kw.length() > 4 ) {
-        // Check two tracer names strings to allow for tracers starting with S or F
-        std::string tracer_name = tracer_kw.substr(4);
-        std::string tracer_name2 = tracer_kw.substr(5);
-        for (const auto& tracer : tracers) {
-            if (tracer.name == tracer_name ||
-                (tracer.name == tracer_name2 && (tracer_kw[4] == 'F' || tracer_kw[4] == 'S'))) {
-                std::string unit_string(tracer.unit_string);
-                if (tracer.unit_string != "") {
-                    if (tracer_kw[3] == 'R') {
-                       std::string rateName = unit_system.name(Opm::UnitSystem::measure::rate);
-                       std::size_t found = rateName.find('/');
-                       unit_string += rateName.substr(found);
-                    }
-                    else if (tracer_kw[3] == 'T') {
-                    }
-                    else if (tracer_kw[3] == 'C') {
-                        unit_string += "/";
-                        if (tracer.phase == Phase::GAS )
-                            unit_string += unit_system.name(Opm::UnitSystem::measure::gas_surface_volume);
-                        else /* OIL or WAT */
-                            unit_string += unit_system.name(Opm::UnitSystem::measure::liquid_surface_volume);
-                    }
-                    else {
-                        throw std::runtime_error("Tracer summary kw not recognized: " + tracer_kw);
-                    }
-                }
-                return unit_string;
-            }
-        }
+    const auto* tracer = this->findSummaryTracer(tracer_kw);
+    if (tracer == nullptr) {
+        return {};
     }
-    return std::string("");
+
+    using measure = UnitSystem::measure;
+    const auto& unit = tracer->unit_string;
+    if (tracer_kw[3] == 'C' && tracer->usesComponentMass()) {
+        const auto* mass = unit_system.name(measure::mass);
+        return fmt::format("{}/{}", unit.empty() ? mass : unit, mass);
+    }
+
+    if (unit.empty()) {
+        return {}; // Use the evaluator's unit.
+    }
+
+    if (tracer_kw[3] == 'R') {
+        const auto rateName = std::string_view{unit_system.name(measure::rate)};
+        return fmt::format("{}{}", unit, rateName.substr(rateName.find('/')));
+    }
+
+    if (tracer_kw[3] == 'C') {
+        const auto volume = tracer->phase == Phase::GAS
+            ? measure::gas_surface_volume : measure::liquid_surface_volume;
+        return fmt::format("{}/{}", unit, unit_system.name(volume));
+    }
+
+    return unit;
 }
 
 } // namespace Opm
