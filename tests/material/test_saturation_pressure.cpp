@@ -95,6 +95,12 @@ struct Fixture
     }
 };
 
+struct RestoreFloatEos
+{
+    const FloatFluidSystem::EOSType saved = FloatFluidSystem::eosRegion(0).eosType();
+    ~RestoreFloatEos() { FloatFluidSystem::setEosType(saved); }
+};
+
 // Equilibrium checks and composition distance. A zero distance can indicate a
 // trivial solution; pure-fluid saturation also requires checking the EOS roots.
 struct EquilibriumResidual
@@ -902,11 +908,7 @@ BOOST_AUTO_TEST_CASE(SinglePrecisionSupercriticalDewScans)
     // the single-precision cubic EOS could no longer distinguish Z from B.
     using Eos = Opm::CompositionalConfig::EOSType;
     using Composition = FloatSatP::CompVec;
-    struct RestoreFloatEos
-    {
-        const Eos saved = FloatFluidSystem::eosRegion(0).eosType();
-        ~RestoreFloatEos() { FloatFluidSystem::setEosType(saved); }
-    } restoreEos;
+    const RestoreFloatEos restoreEos;
 
     const Composition methane{0.0f, 1.0f, 0.0f};
     const Composition co2{1.0f, 0.0f, 0.0f};
@@ -945,10 +947,32 @@ BOOST_AUTO_TEST_CASE(SinglePrecisionDewPointFromBubbleBoundary)
     BOOST_CHECK_SMALL(res.fugacity, 1.0e-3);
 }
 
+BOOST_AUTO_TEST_CASE(SinglePrecisionMethaneDecaneDewPoint)
+{
+    const RestoreFloatEos restoreEos;
+    FloatFluidSystem::setEosType(FloatFluidSystem::EOSType::PRCORR);
+    constexpr float temp = 280.0f;
+    constexpr float methane = 0.8046586f;
+    const FloatSatP::CompVec vapor{0.0f, methane, 1.0f - methane};
+    float press{};
+    FloatSatP::CompVec liquid{};
+    BOOST_REQUIRE(FloatSatP::dewPressure(vapor, temp, /*eosRegionIdx=*/0, press, liquid));
+
+    // The double-precision solution has an almost pure decane liquid.
+    // Losing the small liquid root gave a near-copy of the feed at 364 Pa.
+    BOOST_CHECK_CLOSE_FRACTION(press, 286.14091f, 1.e-4f);
+    BOOST_CHECK_EQUAL(liquid[0], 0.0f);
+    BOOST_CHECK_CLOSE_FRACTION(liquid[1], 1.546307e-5f, 1.e-4f);
+    const auto res = equilibriumResidualFor<FloatFluidSystem>(
+        vapor, FloatFluidSystem::gasPhaseIdx, liquid, FloatFluidSystem::oilPhaseIdx, press, temp);
+    BOOST_CHECK_SMALL(res.closure, 2.0e-5);
+    BOOST_CHECK_SMALL(res.fugacity, 1.0e-3);
+}
+
 BOOST_AUTO_TEST_CASE(SinglePrecisionLowPressureTrials)
 {
-    // In these scans a liquid root can round onto the covolume below
-    // 300 Pa, during a bubble search and a dew trace respectively.
+    // Both searches reach pressures below 300 Pa, where the liquid
+    // root used to round onto the covolume.
     const float co2 = 29.0f / 30.0f;
     const FloatSatP::CompVec liquid{co2, 0.0f, 1.0f - co2};
     const FloatSatP::CompVec vapor{0.123241477f, 0.277648777f, 0.599109769f};
@@ -959,16 +983,13 @@ BOOST_AUTO_TEST_CASE(SinglePrecisionLowPressureTrials)
     BOOST_CHECK_EQUAL(press, -123.0f);
     BOOST_CHECK(incipient == sentinel);
 
-    // The double-precision dew point is around 17 Pa. The float trace
-    // may fail to resolve it, but must leave both outputs alone on failure.
-    if (FloatSatP::dewPressure(vapor, 260.0f, 0, press, incipient)) {
-        BOOST_CHECK_GT(press, 0.0f);
-        BOOST_CHECK_LT(press, 100.0f);
-    }
-    else {
-        BOOST_CHECK_EQUAL(press, -123.0f);
-        BOOST_CHECK(incipient == sentinel);
-    }
+    BOOST_REQUIRE(FloatSatP::dewPressure(vapor, 260.0f, 0, press, incipient));
+    BOOST_CHECK_CLOSE_FRACTION(press, 17.09846f, 1.e-4f);
+    BOOST_CHECK_GT(incipient[2], 0.99999f);
+    const auto res = equilibriumResidualFor<FloatFluidSystem>(
+        vapor, FloatFluidSystem::gasPhaseIdx, incipient, FloatFluidSystem::oilPhaseIdx, press, 260.0f);
+    BOOST_CHECK_SMALL(res.closure, 2.0e-5);
+    BOOST_CHECK_SMALL(res.fugacity, 1.0e-3);
 }
 
 BOOST_AUTO_TEST_CASE(DewPointAtTheTopOfATracedEnvelope)
