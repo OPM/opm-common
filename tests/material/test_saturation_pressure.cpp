@@ -398,6 +398,21 @@ BOOST_AUTO_TEST_CASE(SinglePrecisionRejectsTrivialBubbleRoot)
     }
 }
 
+BOOST_AUTO_TEST_CASE(SinglePrecisionSupercriticalGasHasNoDewPoint)
+{
+    // The dew searches for supercritical methane run through trivial trials
+    // to pressures where the float EOS has no finite fugacity coefficient.
+    // The solver must refuse rather than throw.
+    const FloatSatP::CompVec vapor{0.0f, 1.0f, 0.0f};
+    float press = -1.0f;
+    FloatSatP::CompVec liquid{};
+    bool found = true;
+    BOOST_CHECK_NO_THROW(found = FloatSatP::dewPressure(vapor, 373.15f, /*eosRegionIdx=*/0,
+                                                        press, liquid));
+    BOOST_CHECK(!found);
+    BOOST_CHECK_LT(press, 0.0f);
+}
+
 BOOST_AUTO_TEST_CASE(DewPressureLowerBranch)
 {
     // These mixtures have an ordinary envelope ending at a bubble boundary.
