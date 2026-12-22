@@ -72,6 +72,7 @@ using FluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, numComponents, fa
 using SatP = Opm::SaturationPressure<Scalar, FluidSystem>;
 using CompVec = SatP::CompVec;
 using PressureSearch = Opm::SaturationPressureDetail::PressureSearch<Scalar>;
+using PressureScalars = std::tuple<float, double>;
 using ScanDirection = Opm::SaturationPressureDetail::ScanDirection;
 
 using FloatFluidSystem = Opm::GenericOilGasWaterFluidSystem<float, numComponents, false>;
@@ -232,6 +233,22 @@ BOOST_AUTO_TEST_CASE(PressureSearchFromBelowRequiresAPositiveSecantSlope)
 
     // A falling residual sends the search back to the upward fixed-point step.
     BOOST_CHECK_CLOSE(search.advance(125.0, -0.2), 125.0 * std::exp(0.2), 1.e-10);
+}
+
+BOOST_AUTO_TEST_CASE_TEMPLATE(PressureSearchBisectsExtremePressures, Value, PressureScalars)
+{
+    using Search = Opm::SaturationPressureDetail::PressureSearch<Value>;
+    using Limits = std::numeric_limits<Value>;
+
+    // The products underflow and overflow, respectively. Powers of two
+    // give an exact geometric mean in both cases.
+    for (const Value lo : {Limits::min(), std::ldexp(Value{1}, Limits::max_exponent - 4)}) {
+        const Value hi = 4 * lo;
+        Search search(ScanDirection::FromAbove);
+        search.advance(lo, Value{0.5});
+        BOOST_CHECK_EQUAL(search.reject(hi), 2 * lo);
+        BOOST_CHECK_EQUAL(search.fixedPointStep(hi, Value{1}), 2 * lo);
+    }
 }
 
 BOOST_AUTO_TEST_CASE(StationaryTrialRespectsAbsentComponents)

@@ -33,6 +33,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace Opm::SaturationPressureDetail {
@@ -89,7 +90,7 @@ public:
     {
         outside_ = OutsidePoint{p, std::nullopt};
         lastSide_ = Side::None;
-        return inside_ ? std::sqrt(p * inside_->pressure)
+        return inside_ ? geometricMean_(p, inside_->pressure)
                        : p * (fromAbove_ ? scanStep_ : Scalar{1} / scanStep_);
     }
 
@@ -181,6 +182,18 @@ private:
         return lnp + (fromAbove_ ? f : -f);
     }
 
+    // Bisect in log pressure. Keep the usual rounding of sqrt(a*b) where
+    // the product is safe, and take the roots first at extreme pressures.
+    static Scalar geometricMean_(const Scalar a, const Scalar b)
+    {
+        using Limits = std::numeric_limits<Scalar>;
+        if (std::min(a, b) < std::sqrt(Limits::min()) ||
+            std::max(a, b) > std::sqrt(Limits::max())) {
+            return std::sqrt(a) * std::sqrt(b);
+        }
+        return std::sqrt(a * b);
+    }
+
     // Limit the step from lnp to a factor of two, then move a proposal
     // outside the bracket back inside it without changing either end.
     Scalar limited_(const Scalar p, const Scalar lnp, const Scalar lnpNext) const
@@ -189,13 +202,13 @@ private:
         if (inside_ && outside_) {
             const auto [lo, hi] = std::minmax(inside_->pressure, outside_->pressure);
             if (!(pNext > lo && pNext < hi)) {
-                pNext = std::sqrt(lo * hi);
+                pNext = geometricMean_(lo, hi);
             }
         }
         else if (outside_ && ((fromAbove_ && pNext >= outside_->pressure) ||
                                (!fromAbove_ && pNext <= outside_->pressure)))
         {
-            pNext = std::sqrt(p * outside_->pressure);
+            pNext = geometricMean_(p, outside_->pressure);
         }
         return pNext;
     }
