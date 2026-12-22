@@ -130,3 +130,17 @@ Opm::out::RegionCache::wells(const std::string& region_name,
         ? std::vector<std::string> {}
         : iter->second;
 }
+
+std::vector<int>
+Opm::out::RegionCache::regionIDs(const std::string& region_name) const
+{
+    auto ids = std::vector<int>{};
+
+    for (const auto& [region, connections] : this->connection_map) {
+        if ((region.first == region_name) && (region.second > 0)) {
+            ids.push_back(region.second);
+        }
+    }
+
+    return ids;
+}

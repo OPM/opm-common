@@ -128,6 +128,11 @@ public:
     double get_conn_var(const std::string& conn, const std::string& var, std::size_t global_index) const;
     double get_segment_var(const std::string& well, const std::string& var, std::size_t segment) const;
     double get_region_var(const std::string& regSet, const std::string& var, std::size_t region) const;
+
+    /// Sorted IDs of all regions, or pairs of regions, in a region set for
+    /// which a particular region level summary vector has a value.
+    std::vector<std::size_t> region_ids(const std::string& regSet, const std::string& var) const;
+
     double get_well_var(const std::string& well, const std::string& var, double) const;
     double get_group_var(const std::string& group, const std::string& var, double) const;
     double get_conn_var(const std::string& conn, const std::string& var, std::size_t global_index, double) const;

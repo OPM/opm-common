@@ -46,6 +46,7 @@
 #include <opm/io/eclipse/ERsm.hpp>
 #include <opm/io/eclipse/ESmry.hpp>
 #include <opm/io/eclipse/EclFile.hpp>
+#include <opm/io/eclipse/EclUtil.hpp>
 
 #include <opm/common/utility/TimeService.hpp>
 
@@ -3161,6 +3162,187 @@ BOOST_AUTO_TEST_CASE(region_production)
                       ecl_sum_get_general_var( resp , 2 , "CGPT:W_3:3,1,1"), 1e-5);
 }
 
+BOOST_AUTO_TEST_CASE(region_total_in_udq_counted_once)
+{
+    auto ropt = [](setup& cfg)
+    {
+        auto writer = out::Summary {
+            cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+        };
+
+        auto st = SummaryState {
+            TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+        };
+
+        auto values = out::Summary::DynamicSimulatorState{};
+        values.well_solution = &cfg.wells;
+        values.wbp = &cfg.wbp;
+        values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+        writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+        writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+        return st.get_region_var("FIPNUM", "ROPT", 1);
+    };
+
+    // In its own scope: setup's work area changes the working directory.
+    auto expect = 0.0;
+    {
+        setup inSummary { "region_total_in_summary" };
+        expect = ropt(inSummary);
+    }
+    BOOST_REQUIRE_GT(expect, 0.0);
+
+    WorkArea wa { "region_total_in_udq" };
+    wa.copyIn("summary_deck.DATA");
+
+    const auto replace = [](const std::string& from, const std::string& to)
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        const auto pos = deck.find(from);
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.replace(pos, from.size(), to);
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    };
+
+    // ROPT in SUMMARY, and as ROPT_NUM in a UDQ.
+    replace("UDQ\n", "UDQ\n  DEFINE FUROPT ROPT_NUM 1 /\n");
+    {
+        setup inBoth { "region_total_in_udq" };
+        BOOST_CHECK_CLOSE(ropt(inBoth), expect, 1.0e-8);
+    }
+
+    // ROPT not in SUMMARY, but used as ROPT_NUM in a UDQ.
+    replace("\nROPT\n/\n", "\n");
+    {
+        setup inUdq { "region_total_in_udq" };
+        BOOST_CHECK_CLOSE(ropt(inUdq), expect, 1.0e-8);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(region_solution_gas_with_disgas)
+{
+    auto rgprs = [](const std::string& name, const std::string& regionSet = "FIPNUM")
+    {
+        setup cfg { name };
+
+        auto writer = out::Summary {
+            cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+        };
+
+        auto st = SummaryState {
+            TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+        };
+
+        auto values = out::Summary::DynamicSimulatorState{};
+        values.well_solution = &cfg.wells;
+        values.wbp = &cfg.wbp;
+        values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+        writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+        writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+        return st.region_ids(regionSet, "RGPRS").empty()
+            ? std::optional<double>{}
+            : std::optional<double>{st.get_region_var(regionSet, "RGPRS", 1)};
+    };
+
+    auto insertBefore = [](const std::string& anchor, const std::string& text)
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        const auto pos = deck.find(anchor);
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.insert(pos, text);
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    };
+
+    // Not evaluated without dissolved gas.
+    BOOST_CHECK(! rgprs("region_solution_gas_no_disgas").has_value());
+
+    WorkArea wa { "region_solution_gas_with_disgas" };
+    wa.copyIn("summary_deck.DATA");
+    insertBefore("WATER\n", "DISGAS\n");
+
+    // Producing connections W_1:1,1,1 and W_2:2,1,1 in region 1.
+    {
+        const auto value = rgprs("region_solution_gas_with_disgas");
+        BOOST_REQUIRE(value.has_value());
+        BOOST_CHECK_CLOSE(*value, 100.4 + 200.4, 1.0e-5);
+    }
+
+    // W_1's efficiency factor applies as in RGPR.
+    insertBefore("COMPLUMP\n", "WEFAC\n  'W_1' 0.5 /\n/\n\n");
+    {
+        const auto value = rgprs("region_solution_gas_with_disgas");
+        BOOST_REQUIRE(value.has_value());
+        BOOST_CHECK_CLOSE(*value, 0.5*100.4 + 200.4, 1.0e-5);
+    }
+
+    // Also when SUMMARY names the vector of a region set with a three
+    // character name, which has no '_' before the name.  FIPABC is a copy
+    // of FIPNUM.
+    insertBefore("ROPT\n", "RGPRSABC\n  1 /\n");
+    {
+        const auto value = rgprs("region_solution_gas_with_disgas", "FIPABC");
+        BOOST_REQUIRE(value.has_value());
+        BOOST_CHECK_CLOSE(*value, 0.5*100.4 + 200.4, 1.0e-5);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(region_set_name_with_minus)
+{
+    WorkArea wa { "region_set_name_with_minus" };
+    wa.copyIn("summary_deck.DATA");
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        // FIP-A has the same regions as FIP_A.
+        const auto pos = deck.find("COPY\n");
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.insert(pos, "FIP-A\n  500*1\n  500*2\n/\n\n");
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    }
+
+    setup cfg { "region_set_name_with_minus" };
+
+    auto writer = out::Summary {
+        cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+    };
+
+    auto st = SummaryState {
+        TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+    };
+
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &cfg.wells;
+    values.wbp = &cfg.wbp;
+    values.group_and_nwrk_solution = &cfg.grp_nwrk;
+
+    writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+    writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+    const auto expect = st.get_region_var("FIP_A", "ROPT", 1);
+    BOOST_REQUIRE_GT(expect, 0.0);
+    BOOST_CHECK_CLOSE(st.get_region_var("FIP-A", "ROPT", 1), expect, 1.0e-8);
+}
+
 BOOST_AUTO_TEST_CASE(region_production_udef_regset)
 {
     setup cfg("region_vars_udef_regset");
@@ -3470,6 +3652,53 @@ BOOST_AUTO_TEST_CASE(inter_region_flows)
     BOOST_CHECK_CLOSE(ecl_sum_get_general_var(resp, 0, "RGFR:9-10"), 86400.0f * 3.1415926f, 1.0e-6f);
     BOOST_CHECK_CLOSE(ecl_sum_get_general_var(resp, 1, "RGFR:9-10"), 86400.0f * 3.1415926f, 1.0e-6f);
     BOOST_CHECK_CLOSE(ecl_sum_get_general_var(resp, 2, "RGFR:9-10"), 86400.0f * 3.1415926f, 1.0e-6f);
+}
+
+BOOST_AUTO_TEST_CASE(inter_region_flow_unconnected_pair)
+{
+    WorkArea wa { "inter_region_flow_unconnected_pair" };
+    wa.copyIn("summary_deck.DATA");
+    {
+        auto deck = std::string{};
+        {
+            std::ifstream is { "summary_deck.DATA" };
+            deck.assign(std::istreambuf_iterator<char>{is}, {});
+        }
+
+        // Regions 1 and 3 share no connection in interRegionFlows().
+        const auto keyword = std::string { "ROFT\n" };
+        const auto pos = deck.find(keyword + " 1 11 /\n");
+        BOOST_REQUIRE(pos != std::string::npos);
+        deck.insert(pos + keyword.size(), " 1  3 /\n");
+
+        std::ofstream { "summary_deck.DATA" } << deck;
+    }
+
+    setup cfg { "inter_region_flow_unconnected_pair" };
+
+    auto writer = out::Summary {
+        cfg.config, cfg.es, cfg.grid, cfg.schedule, cfg.name
+    };
+
+    auto st = SummaryState {
+        TimeService::now(), cfg.es.runspec().udqParams().undefinedValue()
+    };
+
+    const auto iregFlows = interRegionFlows();
+
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &cfg.wells;
+    values.wbp = &cfg.wbp;
+    values.group_and_nwrk_solution = &cfg.grp_nwrk;
+    values.interreg_flows = &iregFlows;
+
+    writer.eval(/* report_step = */ 0, /* secs_elapsed = */ 0.0*day, values, st);
+    writer.eval(/* report_step = */ 1, /* secs_elapsed = */ 1.0*day, values, st);
+
+    // Stored as zero: the restart file's net outflow needs every pair.
+    const auto pair = EclIO::combineSummaryNumbers(1, 3);
+    BOOST_REQUIRE(st.has_region_var("FIPNUM", "ROFT", pair));
+    BOOST_CHECK_EQUAL(st.get_region_var("FIPNUM", "ROFT", pair), 0.0);
 }
 
 BOOST_AUTO_TEST_CASE(inter_region_flows_user_def_regset)
