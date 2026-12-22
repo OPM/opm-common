@@ -10063,3 +10063,125 @@ WCONPROD
         BOOST_CHECK_EQUAL(conns[1].getK(), 2);
     }
 }
+
+// ---------------------------------------------------------------------------
+// VFPPROD tables in runs without an oil phase
+// ---------------------------------------------------------------------------
+
+namespace {
+
+    /// Deck with a single VFPPROD table in a run with the given phases.
+    ///
+    /// The BHP values depend on the water and gas fraction index, so that the
+    /// table varies along every axis that has more than one value.
+    ///
+    /// @param phases   RUNSPEC phase keywords, one per entry (e.g. "WATER").
+    /// @param flo      Rate type of the table (OIL, LIQ or GAS).
+    /// @param wfr      Water fraction type of the table (WOR, WCT or WGR).
+    /// @param gfr      Gas fraction type of the table (GOR, GLR or OGR).
+    /// @param wfr_axis Values of the water fraction axis. Must not be empty.
+    /// @param gfr_axis Values of the gas fraction axis. Must not be empty.
+    ///
+    /// @return The deck text.
+    std::string vfpProdDeck(const std::vector<std::string>& phases,
+                            const std::string& flo,
+                            const std::string& wfr,
+                            const std::string& gfr,
+                            const std::vector<double>& wfr_axis = {0.0},
+                            const std::vector<double>& gfr_axis = {0.0})
+    {
+        auto deck = std::string { "RUNSPEC\n" };
+        for (const auto& phase : phases) {
+            deck += phase + "\n";
+        }
+
+        const auto axis = [](const std::vector<double>& values)
+        {
+            auto line = std::string { " " };
+            for (const auto value : values) {
+                line += fmt::format("{} ", value);
+            }
+            return line + "/\n";
+        };
+
+        deck += fmt::format(R"(METRIC
+START
+ 1 JAN 2030 /
+
+SCHEDULE
+VFPPROD
+ 7 2000 {} {} {} THP ' ' METRIC BHP /
+ 10000 50000 /
+ 10 20 /
+{}{} 0 /
+)", flo, wfr, gfr, axis(wfr_axis), axis(gfr_axis));
+
+        for (auto thp = 1; thp <= 2; ++thp) {
+            for (auto iw = 1; iw <= static_cast<int>(wfr_axis.size()); ++iw) {
+                for (auto ig = 1; ig <= static_cast<int>(gfr_axis.size()); ++ig) {
+                    const auto bhp = 5.0 + 10.0*thp + 3.0*iw + 7.0*ig;
+                    deck += fmt::format(" {} {} {} 1  {} {} /\n", thp, iw, ig, bhp, bhp + 5.0);
+                }
+            }
+        }
+
+        return deck;
+    }
+
+    /// Whether an exception is an input error about an oil-dependent VFPPROD
+    /// table that also names the offending table items.
+    ///
+    /// @param offending  Text expected in the message, e.g. "FLO=OIL".
+    ///
+    /// @return Predicate for BOOST_CHECK_EXCEPTION.
+    auto isOilDependentTableError(const std::string& offending)
+    {
+        return [offending](const Opm::OpmInputError& e)
+        {
+            const std::string what = e.what();
+            return (what.find("VFPPROD table 7 depends on oil") != std::string::npos)
+                && (what.find(offending) != std::string::npos);
+        };
+    }
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(VFPPROD_OilFreeTableAcceptedWithoutOil)
+{
+    BOOST_CHECK_NO_THROW(make_schedule(vfpProdDeck({"WATER", "GAS"}, "GAS", "WGR", "OGR")));
+}
+
+BOOST_AUTO_TEST_CASE(VFPPROD_OilDependentTableRejectedWithoutOil)
+{
+    const auto phases = std::vector<std::string> {"WATER", "GAS"};
+
+    // FLO=OIL is rejected whatever the ratio axes look like.
+    BOOST_CHECK_EXCEPTION(make_schedule(vfpProdDeck(phases, "OIL", "WGR", "OGR")),
+                          Opm::OpmInputError, isOilDependentTableError("FLO=OIL"));
+
+    // WOR and GOR are rejected when their axis has more than one value. The
+    // other ratio axis keeps a single value, so a check against the wrong axis
+    // would be caught.
+    BOOST_CHECK_EXCEPTION(make_schedule(vfpProdDeck(phases, "GAS", "WOR", "OGR", {0.0, 0.1}, {0.0})),
+                          Opm::OpmInputError, isOilDependentTableError("WFR=WOR"));
+    BOOST_CHECK_EXCEPTION(make_schedule(vfpProdDeck(phases, "GAS", "WGR", "GOR", {0.0}, {0.0, 10000.0})),
+                          Opm::OpmInputError, isOilDependentTableError("GFR=GOR"));
+}
+
+BOOST_AUTO_TEST_CASE(VFPPROD_SingleValueOilRatioAxisAcceptedWithoutOil)
+{
+    // A ratio axis with a single value is not interpolated in, so the ratio
+    // does not affect the BHP and the table can be used without oil.
+    const auto phases = std::vector<std::string> {"WATER", "GAS"};
+
+    BOOST_CHECK_NO_THROW(make_schedule(vfpProdDeck(phases, "GAS", "WOR", "OGR")));
+    BOOST_CHECK_NO_THROW(make_schedule(vfpProdDeck(phases, "GAS", "WGR", "GOR")));
+}
+
+BOOST_AUTO_TEST_CASE(VFPPROD_OilDependentTableAcceptedWithOil)
+{
+    BOOST_CHECK_NO_THROW(make_schedule(vfpProdDeck({"OIL", "WATER", "GAS"}, "OIL", "WOR", "GOR",
+                                                   {0.0, 0.1}, {0.0, 10000.0})));
+    BOOST_CHECK_NO_THROW(make_schedule(vfpProdDeck({"OIL", "WATER"}, "OIL", "WOR", "GOR",
+                                                   {0.0, 0.1}, {0.0, 10000.0})));
+}
