@@ -331,6 +331,59 @@ struct MixtureEnthalpy {
     }
 
     /*!
+     * \brief The partial molar enthalpies [J/mol] of the components in the phase phaseIdx, under the eos_departure model, on
+     *        the cubic root of phase rootIdx (see departurePhaseEnthalpy): H_i = d(n h) / d n_i at fixed temperature and
+     *        pressure, with n h the enthalpy of the phase of n moles.
+     *
+     * The ideal-gas part of H_i is the enthalpy integral of the component, which carries the datum of the component. The
+     * departure part is the derivative of the departure enthalpy of the phase with respect to the mole number of the
+     * component, by AD of the closed form of departurePhaseEnthalpy with the mole numbers as the variables. The enthalpy
+     * of a phase is a homogeneous function of degree one in the mole numbers, so sum_i x_i H_i equals the molar enthalpy of
+     * the phase, and a shift of the datum of one component shifts that H_i alone. This is the enthalpy that a component
+     * takes with it when it is added to or removed from the phase.
+     *
+     * \param fluidState A state with the temperature, the pressure and the mole fractions of the phase phaseIdx. The value
+     *                   type of the state is not used for the result: only its values are.
+     * \param phaseIdx The phase whose composition is used.
+     * \param rootIdx The phase whose cubic root is used (stableRootIdx() for the single phase of a state, phaseIdx for a
+     *                phase of a two-phase state).
+     * \param cpTable The ideal-gas heat capacities of the components, in the order of the fluid system.
+     * \return The partial molar enthalpies of the components [J/mol].
+     */
+    template <class FluidState>
+    static std::array<Scalar, numComponents>
+    partialMolarEnthalpies(const FluidState& fluidState,
+                           const unsigned phaseIdx,
+                           const unsigned rootIdx,
+                           const CpTable<Scalar, numComponents>& cpTable)
+    {
+        using Eval = DenseAd::Evaluation<Scalar, numComponents>;
+
+        // the mole numbers n_j = x_j as the variables; the phase of N moles has the mole fractions n_j / N
+        std::array<Eval, numComponents> n{};
+        Eval total = 0.0;
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            n[compIdx] = Eval::createVariable(Opm::getValue(fluidState.moleFraction(phaseIdx, compIdx)), compIdx);
+            total += n[compIdx];
+        }
+        CompositionalFluidState<Eval, FluidSystem> state;
+        state.setEosRegionIndex(fluidState.eosRegionIndex());
+        state.setTemperature(Eval(Opm::getValue(fluidState.temperature(phaseIdx))));
+        state.setPressure(FluidSystem::oilPhaseIdx, Eval(Opm::getValue(fluidState.pressure(phaseIdx))));
+        state.setPressure(FluidSystem::gasPhaseIdx, Eval(Opm::getValue(fluidState.pressure(phaseIdx))));
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            state.setMoleFraction(phaseIdx, compIdx, n[compIdx] / total);
+        }
+        const Eval H = total * departurePhaseEnthalpy(state, phaseIdx, rootIdx, cpTable);
+
+        std::array<Scalar, numComponents> result{};
+        for (int compIdx = 0; compIdx < numComponents; ++compIdx) {
+            result[compIdx] = H.derivative(compIdx);
+        }
+        return result;
+    }
+
+    /*!
      * \brief The phase index of the cubic root of lower Gibbs energy of the
      *        single phase phaseIdx: oilPhaseIdx for the liquid root,
      *        gasPhaseIdx for the vapour root. Where the cubic has three
