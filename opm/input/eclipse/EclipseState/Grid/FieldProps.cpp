@@ -1921,25 +1921,52 @@ void FieldProps::handle_region_operation(const Section section,
     // each Array element for which the corresponding cell is in RegionID of
     // the specified RegionSet.
 
+    const auto mustExist = keyword.name() != ParserKeywords::EQUALS::keywordName;
+    const auto editSect  = section == Section::EDIT;
     const auto operation = fromString(keyword.name());
+
+    std::unordered_map<std::string, std::string> tran_fields;
 
     for (const auto& record : keyword) {
         const auto target_kw = Fieldprops::keywords::
             get_keyword_from_alias(record.getItem(0).getTrimmedString(0));
 
-        if (this->tran.find(target_kw) != this->tran.end()) {
-            throw std::logic_error {
-                "The region operations cannot be used for "
-                "manipulations of TRANX, TRANY or TRANZ"
-            };
-        }
-
         require_one_value_per_cell(keyword, target_kw);
 
         const int region_value = record.getItem("REGION_NUMBER").get<int>(0);
 
-        if (FieldProps::supported<double>(target_kw)) {
-            auto& field_data = this->init_get<double>(target_kw);
+        if (auto tran_iter = this->tran.find(target_kw);
+            FieldProps::supported<double>(target_kw) ||
+            (tran_iter != this->tran.end())) {
+            auto kw_info = Fieldprops::keywords::global_kw_info<double>
+                (target_kw, /* allow_unsupported = */ tran_iter != this->tran.end());
+
+            auto unique_name = target_kw;
+
+            // Check if the target array is one of TRANX, TRANY, or TRANZ.
+            if (tran_iter != this->tran.end()) {
+                // The transmissibility calculations are applied to one
+                // "work" array per direction and per array operation (i.e.,
+                // keyword.name()).  If we have not already seen this
+                // transmissibility direction while processing this keyword,
+                // then we register a new transmissibility calculator
+                // operation.
+                auto tran_field_iter = tran_fields.find(target_kw);
+                if (tran_field_iter == tran_fields.end()) {
+                    unique_name = tran_iter->second.next_name();
+
+                    tran_fields.emplace(target_kw, unique_name);
+                    tran_iter->second.add_action(operation, unique_name);
+
+                    kw_info = tran_iter->second.make_kw_info(operation, target_kw);
+                }
+                else {
+                    unique_name = tran_field_iter->second;
+                }
+            }
+
+            auto& field_data = this->init_get<double>
+                (unique_name, kw_info, /* multiplier_in_edit =*/ editSect && kw_info.multiplier);
 
             const auto reg_name = this->region_name(record.getItem("REGION_NAME"));
             const auto& [index_list, all_active] = this->region_index(reg_name, region_value);
