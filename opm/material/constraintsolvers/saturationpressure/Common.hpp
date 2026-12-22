@@ -29,6 +29,7 @@
 #ifndef OPM_SATURATION_PRESSURE_COMMON_HPP
 #define OPM_SATURATION_PRESSURE_COMMON_HPP
 
+#include <opm/material/Constants.hpp>
 #include <opm/material/eos/CubicEOS.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
@@ -42,6 +43,7 @@
 #include <numbers>
 #include <numeric>
 #include <optional>
+#include <type_traits>
 
 namespace Opm::SaturationPressureDetail {
 
@@ -81,6 +83,32 @@ struct Numerics
         return std::clamp(step, -std::numbers::ln2_v<Scalar>, std::numbers::ln2_v<Scalar>);
     }
 };
+
+// The cubic EOS evaluates ln(Z - B). In single precision an unbracketed
+// scan can run out of resolution before it runs out of iterations. Reject
+// that trial locally so the search can still try another boundary.
+template <class FluidState, class ParameterCache>
+bool resolvableRoot(const FluidState& fs, const ParameterCache& cache, const unsigned phase)
+{
+    using Scalar = typename FluidState::ValueType;
+    if constexpr (std::is_same_v<Scalar, float>) {
+        const Scalar B = cache.B(phase);
+        // At high pressure Z approaches B + 1. Since B = b p / (R T),
+        // bounding the roundoff in B limits pressure according to the
+        // mixture and temperature. Retain half the digits of the unit gap.
+        constexpr Scalar eps = std::numeric_limits<Scalar>::epsilon();
+        if (B * eps > std::sqrt(eps)) {
+            return false;
+        }
+
+        // At low pressure the small liquid root can round onto B. Use
+        // the same arithmetic as CubicEOS and allow any positive gap.
+        const Scalar RT = Constants<Scalar>::R * fs.temperature(phase);
+        const Scalar Z = fs.pressure(phase) * cache.molarVolume(phase) / RT;
+        return std::isfinite(Z) && Z > B;
+    }
+    return true;
+}
 
 // Types and composition helpers for one fluid system.
 template <class Scalar, class FluidSystem>
