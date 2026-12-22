@@ -745,10 +745,9 @@ Parameters::add(const std::string& keyword,
                 const int          num,
                 const std::string& unit)
 {
-    this->keywords.emplace_back(keyword);
-    this->wgnames .emplace_back(wgname);
-    this->nums    .push_back   (num);
-    this->units   .emplace_back(unit);
+    // Through the LGR-aware overload, so that a vector added after an LGR
+    // vector keeps the LGR arrays as long as the keyword list.
+    this->add(keyword, wgname, num, unit, std::nullopt);
 }
 
 void
@@ -759,7 +758,10 @@ Parameters::add(const std::string&                          keyword,
                 const std::string&                          unit,
                 const std::optional<Opm::EclIO::lgr_info>& lgr)
 {
-    this->add(keyword, wgname, num, unit);
+    this->keywords.emplace_back(keyword);
+    this->wgnames .emplace_back(wgname);
+    this->nums    .push_back   (num);
+    this->units   .emplace_back(unit);
 
     if (lgr.has_value()) {
         if (this->lgrs.empty()) {
