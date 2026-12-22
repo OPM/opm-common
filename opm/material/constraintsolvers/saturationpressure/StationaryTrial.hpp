@@ -43,21 +43,20 @@ namespace Opm::SaturationPressureDetail {
  * \brief Tangent-plane stationary trials at fixed temperature and pressure.
  */
 template <class Scalar, class FluidSystem>
-class StationaryTrial : private Common<Scalar, FluidSystem>
+class StationaryTrial
 {
-    using Base = Common<Scalar, FluidSystem>;
-    using typename Base::FluidState;
-    using typename Base::ParameterCache;
-    using typename Base::Vector;
-    using typename Base::Matrix;
-    using typename Base::CompVec;
-    using typename Base::Stability;
-    using Base::numComponents;
-    using Base::nonlinearTolerance;
-    using Base::stabilityTolerance;
-    using Base::positiveFinite;
-    using Base::limitLogStep;
-    using Base::trialAmounts;
+    using Common = SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
+
+    using FluidState = typename Common::FluidState;
+    using ParameterCache = typename Common::ParameterCache;
+    using Vector = typename Common::Vector;
+    using Matrix = typename Common::Matrix;
+    using CompVec = typename Common::CompVec;
+    using PhaseIndices = typename Common::PhaseIndices;
+    using Stability = typename Common::Stability;
+
+    static constexpr int numComponents = FluidSystem::numComponents;
 
 public:
     enum class Status { Converged, Unconverged, Failed };
@@ -100,8 +99,8 @@ public:
      * \param[in] fs State at the trial temperature and pressure with the known
      *               phase at \p z.
      * \param[in] z Composition of the known phase.
-     * \param[in] knownPhase EOS root used to evaluate \f$\phi_i(T,p,z)\f$.
-     * \param[in] trialPhase EOS root used to evaluate \f$\phi_i(T,p,w)\f$.
+     * \param[in] phases EOS roots for the known composition \f$z\f$ and
+     *                   trial composition \f$w\f$, respectively.
      * \param[in] start Initial trial amounts, positive for every present
      *                  component.
      * \param[in] substitutions Substitution passes before Newton steps.
@@ -112,17 +111,16 @@ public:
      */
     static Result solve(const FluidState& fs,
                         const CompVec& z,
-                        const unsigned knownPhase,
-                        const unsigned trialPhase,
+                        const PhaseIndices phases,
                         const CompVec& start,
                         const int substitutions)
     {
         const Result failed{Status::Failed, start, Scalar{0}};
-        Residual residual(fs, z, knownPhase, trialPhase);
+        Residual residual(fs, z, phases);
         Vector u(0.0);
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
-                if (!positiveFinite(start[c])) {
+                if (!Numerics::positiveFinite(start[c])) {
                     return failed;
                 }
                 u[c] = std::log(start[c]);
@@ -164,20 +162,23 @@ public:
      * \param[in] z Composition of the phase being tested.
      * \param[in] knownPhaseIdx EOS phase/root used by the known phase and trial.
      * \param[in] K Wilson equilibrium-ratio estimate at the trial pressure.
-     * \param[in] knownIsLiquid Selects the heavy or light Wilson trial direction.
      */
     static Stability knownPhaseStability(const FluidState& fs,
                                          const CompVec& z,
                                          const unsigned knownPhaseIdx,
-                                         const CompVec& K,
-                                         const bool knownIsLiquid)
+                                         const CompVec& K)
     {
-        const auto trial = solve(fs, z, knownPhaseIdx, knownPhaseIdx,
-                                 trialAmounts(K, z, !knownIsLiquid), maxSubstitutions);
+        const PhaseIndices phases{.known = knownPhaseIdx, .trial = knownPhaseIdx};
+        const auto start = Common::trialAmounts(K, z, phases.trial);
+        if (!start) {
+            return Stability::Indeterminate;
+        }
+        const auto trial = solve(fs, z, phases, *start, maxSubstitutions);
         if (trial.status != Status::Converged) {
             return Stability::Indeterminate;
         }
-        return trial.sum > 1.0 + stabilityTolerance ? Stability::Unstable : Stability::Stable;
+        return trial.sum > 1.0 + Numerics::stabilityTolerance
+            ? Stability::Unstable : Stability::Stable;
     }
 
 private:
@@ -194,21 +195,18 @@ private:
     class Residual
     {
     public:
-        Residual(const FluidState& fs,
-                 const CompVec& z,
-                 const unsigned knownPhase,
-                 const unsigned trialPhase)
+        Residual(const FluidState& fs, const CompVec& z, const PhaseIndices phases)
             : z_(z)
             , trial_(fs)
-            , trialPhase_(trialPhase)
+            , trialPhase_(phases.trial)
             , cache_(fs.eosRegionIndex())
             , target_(0.0)
         {
-            cache_.updatePhase(fs, knownPhase);
+            cache_.updatePhase(fs, phases.known);
             for (int c = 0; c < numComponents; ++c) {
                 if (z[c] > 0.0) {
                     target_[c] = std::log(z[c])
-                        + std::log(FluidSystem::fugacityCoefficient(fs, cache_, knownPhase, c));
+                        + std::log(FluidSystem::fugacityCoefficient(fs, cache_, phases.known, c));
                 }
             }
         }
@@ -220,12 +218,12 @@ private:
             Scalar total = 0.0;
             for (int c = 0; c < numComponents; ++c) {
                 amounts[c] = z_[c] > 0.0 ? std::exp(u[c]) : Scalar{0};
-                if (z_[c] > 0.0 && !positiveFinite(amounts[c])) {
+                if (z_[c] > 0.0 && !Numerics::positiveFinite(amounts[c])) {
                     return false;
                 }
                 total += amounts[c];
             }
-            if (!positiveFinite(total)) {
+            if (!Numerics::positiveFinite(total)) {
                 return false;
             }
             for (int c = 0; c < numComponents; ++c) {
@@ -292,13 +290,13 @@ private:
     {
         const Scalar num = d.dot(dPrev);
         const Scalar den = dPrev.dot(dPrev);
-        if (!positiveFinite(den) || !positiveFinite(num)) {
+        if (!Numerics::positiveFinite(den) || !Numerics::positiveFinite(num)) {
             return;
         }
         const Scalar ratio = std::min(num / den, maxAccelerationRatio_);
         const Scalar remaining = ratio / (1.0 - ratio);
         for (int c = 0; c < numComponents; ++c) {
-            u[c] += limitLogStep(remaining * d[c]);
+            u[c] += Numerics::limitLogStep(remaining * d[c]);
         }
     }
 
@@ -314,7 +312,7 @@ private:
             if (!residual(u, r)) {
                 return Status::Failed;
             }
-            if (r.infinity_norm() < nonlinearTolerance) {
+            if (r.infinity_norm() < Numerics::nonlinearTolerance) {
                 return Status::Converged;
             }
             evaluated = u;
@@ -393,7 +391,7 @@ private:
             if (!residual(u, r)) {
                 return false;
             }
-            if (r.infinity_norm() < nonlinearTolerance) {
+            if (r.infinity_norm() < Numerics::nonlinearTolerance) {
                 return true;
             }
             Matrix jac(0.0);
@@ -402,7 +400,7 @@ private:
             }
             if (!dampedNewtonStep_(residual, jac, r, u)) {
                 for (int c = 0; c < numComponents; ++c) {
-                    u[c] -= limitLogStep(r[c]);
+                    u[c] -= Numerics::limitLogStep(r[c]);
                 }
             }
         }
