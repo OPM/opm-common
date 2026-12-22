@@ -522,8 +522,8 @@ namespace Opm {
         /// TUNING and other small settings, events, and the output (RPT, RFT
         /// and restart), oil vaporisation, BHP default, SOURCE, WCYCLE and
         /// reservoir coupling configurations. The wells, groups, VFP tables,
-        /// networks and the rest are left out and throw std::logic_error when
-        /// accessed.
+        /// networks, well and group events, geometry keywords and the rest
+        /// are left out and throw std::logic_error when accessed.
         ScheduleState reduced() const;
 
         /// Makes the left-out parts of a copy made by reduced() throw again
@@ -811,6 +811,14 @@ namespace Opm {
         }
 
     private:
+        /// Throws for an access to a part that reduced() leaves out.
+        void checkHeld() const
+        {
+            if (this->m_reduced) {
+                throwScheduleStateNotHeld();
+            }
+        }
+
         time_point m_start_time{};
         std::optional<time_point> m_end_time{};
 
@@ -828,6 +836,8 @@ namespace Opm {
         WellGroupEvents m_wellgroup_events{};
         WellCompletionEvents m_wellcompletion_events{};
         std::vector<DeckKeyword> m_geo_keywords{};
+        /// Whether this is a copy made by reduced(); not compared or serialized.
+        bool m_reduced{false};
         MessageLimits m_message_limits{};
         WellProducerCMode m_whistctl_mode = WellProducerCMode::CMODE_UNDEFINED;
         std::optional<double> m_sumthin{};

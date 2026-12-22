@@ -595,6 +595,60 @@ BOOST_AUTO_TEST_CASE(ReducedState)
     BOOST_CHECK_THROW(reduced.wlist_manager(), std::logic_error);
     BOOST_CHECK_THROW(reduced.udq(), std::logic_error);
     BOOST_CHECK_THROW(reduced.network(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wellgroup_events(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.wellcompletion_events(), std::logic_error);
+    BOOST_CHECK_THROW(reduced.geo_keywords(), std::logic_error);
+
+    // Copies stay reduced.
+    const auto copy = reduced;
+    BOOST_CHECK_THROW(copy.wellgroup_events(), std::logic_error);
+    BOOST_CHECK_THROW(copy.wells.size(), std::logic_error);
+}
+
+BOOST_AUTO_TEST_CASE(PartialScheduleSerialization)
+{
+    auto sched = make_schedule(WTEST_deck);
+
+    // Unpacking the base into a schedule that holds everything leaves
+    // nothing of it in the steps that are not held.
+    auto partial = sched;
+    {
+        MessageSerializer sender(true);
+        MessageSerializer receiver(true);
+        sender.pack(PartialBase{sched});
+        receiver.receive(sender);
+        auto message = PartialBase{partial};
+        receiver.unpack(message);
+    }
+    BOOST_CHECK(partial.isPartial());
+    for (std::size_t step = 0; step + 1 < partial.size(); ++step) {
+        BOOST_CHECK(! partial.hasReportStep(step));
+        BOOST_CHECK_THROW(partial[step].wells.size(), std::logic_error);
+        BOOST_CHECK_THROW(partial[step].wtest_config(), std::logic_error);
+        BOOST_CHECK_THROW(partial[step].wellgroup_events(), std::logic_error);
+    }
+
+    // A partial schedule cannot be serialized in full.
+    {
+        Opm::Serialization::MemPacker packer;
+        Opm::Serializer ser(packer);
+        BOOST_CHECK_THROW(ser.pack(partial), std::logic_error);
+    }
+
+    // Unpacking a full schedule into a partial one makes it full.
+    {
+        Opm::Serialization::MemPacker packer;
+        Opm::Serializer ser(packer);
+        ser.pack(sched);
+        ser.unpack(partial);
+    }
+    BOOST_CHECK(! partial.isPartial());
+    BOOST_CHECK(partial == sched);
+    for (std::size_t step = 0; step < partial.size(); ++step) {
+        BOOST_CHECK_EQUAL(partial[step].wells.size(), sched[step].wells.size());
+        BOOST_CHECK(partial[step].wtest_config() == sched[step].wtest_config());
+        BOOST_CHECK(partial[step].wellgroup_events() == sched[step].wellgroup_events());
+    }
 }
 
 BOOST_AUTO_TEST_CASE(PartialSchedule)

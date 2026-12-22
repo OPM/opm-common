@@ -147,6 +147,7 @@ ScheduleState ScheduleState::reduced() const
 
 void ScheduleState::markReduced()
 {
+    this->m_reduced = true;
     this->vfpprod.setNotHeld();
     this->vfpinj.setNotHeld();
     this->gptable.setNotHeld();
@@ -365,10 +366,12 @@ void ScheduleState::update_geo_keywords(std::vector<DeckKeyword> geo_keywords) {
 }
 
 std::vector<DeckKeyword>& ScheduleState::geo_keywords() {
+    this->checkHeld();
     return this->m_geo_keywords;
 }
 
 const std::vector<DeckKeyword>& ScheduleState::geo_keywords() const {
+    this->checkHeld();
     return this->m_geo_keywords;
 }
 
@@ -593,18 +596,22 @@ const Events& ScheduleState::events() const {
 }
 
 WellGroupEvents& ScheduleState::wellgroup_events() {
+    this->checkHeld();
     return this->m_wellgroup_events;
 }
 
 const WellGroupEvents& ScheduleState::wellgroup_events() const {
+    this->checkHeld();
     return this->m_wellgroup_events;
 }
 
 WellCompletionEvents& ScheduleState::wellcompletion_events() {
+    this->checkHeld();
     return this->m_wellcompletion_events;
 }
 
 const WellCompletionEvents& ScheduleState::wellcompletion_events() const {
+    this->checkHeld();
     return this->m_wellcompletion_events;
 }
 

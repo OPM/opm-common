@@ -234,6 +234,12 @@ public:
     //! references to objects it no longer has (see unresolvedPointers()),
     //! which the sender must then send again in full. Changes the message
     //! format, which both sides must agree on.
+    //! Identity is kept across messages for the outermost shared objects
+    //! only. A shared object inside them is sent with every outermost object
+    //! that refers to it, so on the unpacking side outermost objects that
+    //! share it get separate copies, and it must not also be an outermost
+    //! object itself. This suits data that the unpacking side only reads, and
+    //! that is changed by sending it again, such as a schedule.
     void setPersistentPointers(const bool persistent)
     {
         m_persistent = persistent;

@@ -44,6 +44,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -482,6 +483,19 @@ namespace Opm {
         template<class Serializer>
         void serializeOp(Serializer& serializer)
         {
+            // A partial schedule has no schedule keywords and leaves out parts
+            // of report steps; see serializePartialBase().
+            if (serializer.isSerializing()) {
+                if (this->isPartial()) {
+                    throw std::logic_error("A schedule held in part cannot be serialized in full");
+                }
+            }
+            else {
+                // Into fresh report steps, so none stays reduced.
+                this->snapshots.clear();
+                this->m_held.clear();
+            }
+
             serializer(this->m_static);
             serializer(this->m_sched_deck);
             serializer(this->action_wgnames);
@@ -549,7 +563,11 @@ namespace Opm {
                 serializer(reduced);
             }
             else {
-                serializer(this->snapshots);
+                // Into fresh snapshots: pointers left empty on the wire must
+                // not keep data from earlier ones.
+                auto snapshots = std::vector<ScheduleState>{};
+                serializer(snapshots);
+                this->snapshots = std::move(snapshots);
                 for (auto& snapshot : this->snapshots) {
                     snapshot.markReduced();
                 }
