@@ -789,8 +789,10 @@ namespace {
             iWell[Ix::item9] = any_flowing_conn
                 ? iWell[Ix::ActWCtrl] : -1;
 
-            iWell[Ix::Status] = any_flowing_conn
-                ? Value::Open : Value::Shut;
+            // A well can be open without a rate, for example if its group
+            // has a target of zero.  It must be open after a restart too.
+            iWell[Ix::Status] = xw.connections.empty()
+                ? Value::Shut : Value::Open;
         }
     } // IWell
 
