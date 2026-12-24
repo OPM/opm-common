@@ -2225,6 +2225,114 @@ BOOST_AUTO_TEST_CASE_TEMPLATE(HysteresisCarlsonGasOilScanning, Scalar, Types)
     }
 }
 
+// The gas-oil curves of a three-phase run count the connate water with the gas.
+// It must not enter the gas that is trapped or stranded, whatever the hysteresis
+// model. Nothing is trapped on the drainage curve. The stranded gas is what is
+// left without the mobile gas, which has the same relative permeability on the
+// drainage curve.
+BOOST_AUTO_TEST_CASE_TEMPLATE(HysteresisGasLeftBehindWithConnateWater, Scalar, Types)
+{
+    using MaterialLaw = typename Fixture<Scalar>::MaterialLaw;
+    using MaterialLawManager = typename Fixture<Scalar>::MaterialLawManager;
+    constexpr auto gasPhaseIdx = Fixture<Scalar>::gasPhaseIdx;
+    constexpr Scalar connate = 0.12;
+    constexpr Scalar mobileRange = 0.84; // from the critical to the maximum gas saturation
+    constexpr Scalar tol = 1e-5;
+
+    const auto deck = [](const std::string& threePhase, const std::string& ehystr)
+    {
+        return R"(
+    RUNSPEC
+    DIMENS
+       1 1 1 /
+    TABDIMS
+     2 /
+    OIL
+    GAS
+    WATER
+    GRID
+    DX
+       1*1000 /
+    DY
+       1*1000 /
+    DZ
+       1*50 /
+    TOPS
+       1*0 /
+    PORO
+      1*0.15 /
+    EHYSTR
+      )" + ehystr + R"(
+    SATOPTS
+      HYSTER /
+    PROPS
+    )" + threePhase + R"(
+    SWOF
+    0.12   0    1.0   0
+    1      1.0  0.0   0 /
+    0.12   0    1.0   0
+    1      1.0  0.0   0 /
+    SGOF
+    0      0    1.0   0
+    0.04   0    0.9   0
+    0.88   1.0  0.0   0 /
+    0      0    1.0   0
+    0.2    0    0.7   0
+    0.88   1.0  0.0   0 /
+    REGIONS
+    SATNUM
+    1*1 /
+    IMBNUM
+    1*2 / )";
+    };
+
+    for (const auto* threePhase : {"", "STONE1", "STONE2"}) {
+        for (const auto* ehystr : {"0.1 0 0.1 1* KR /", "0.1 1 0.1 1* KR /", "0.1 0 0.1 1* BOTH /",
+                                   "0.1 2 0.1 1* KR /", "0.1 3 0.1 1* KR /", "0.1 4 0.1 1* KR /"})
+        {
+            BOOST_TEST_CONTEXT(threePhase << " EHYSTR " << ehystr) {
+                const Opm::EclipseState eclState(Opm::Parser{}.parseString(deck(threePhase, ehystr)));
+                MaterialLawManager hysteresis;
+                hysteresis.initFromState(eclState);
+                hysteresis.initParamsForElements(eclState, 1, doOldLookup, doNothing);
+                auto& param = hysteresis.materialLawParams(0);
+
+                const auto krgAt = [&](const Scalar Sg) {
+                    typename Fixture<Scalar>::FluidState fs;
+                    fs.setSaturation(Fixture<Scalar>::waterPhaseIdx, connate);
+                    fs.setSaturation(Fixture<Scalar>::oilPhaseIdx, 1 - connate - Sg);
+                    fs.setSaturation(gasPhaseIdx, Sg);
+                    std::array<Scalar, Fixture<Scalar>::numPhases> kr{};
+                    MaterialLaw::updateHysteresis(param, fs);
+                    MaterialLaw::relativePermeabilities(kr, param, fs);
+                    return kr[gasPhaseIdx];
+                };
+
+                // Without mobile gas the gas present is the limit.
+                const auto strandedAt = [&param](const Scalar Sg, const Scalar krg) {
+                    return std::min(Sg, MaterialLaw::strandedGasSaturation(param, Sg, krg));
+                };
+
+                for (int i = 0; i <= 50; ++i) {
+                    const Scalar Sg = Scalar(i) / 100;
+                    const Scalar krg = krgAt(Sg);
+                    BOOST_CHECK_SMALL(MaterialLaw::trappedGasSaturation(param, false), tol);
+                    BOOST_CHECK_SMALL(strandedAt(Sg, krg) - (Sg - krg * mobileRange), tol);
+                }
+                for (int i = 49; i >= 0; --i) {
+                    const Scalar Sg = Scalar(i) / 100;
+                    const Scalar krg = krgAt(Sg);
+                    const Scalar trapped = MaterialLaw::trappedGasSaturation(param, false);
+                    BOOST_CHECK_GT(trapped, Scalar(0.04));
+                    BOOST_CHECK_LT(trapped, Scalar(0.2) + tol);
+                    BOOST_CHECK_EQUAL(krg > tol, Sg > trapped + tol);
+                    BOOST_CHECK_SMALL(strandedAt(Sg, krg) - (Sg - krg * mobileRange), tol);
+                }
+            }
+        }
+    }
+}
+
 BOOST_AUTO_TEST_CASE_TEMPLATE(HysteresisKilloughOilWater, Scalar, Types)
 {
     using MaterialLaw = typename Fixture<Scalar>::MaterialLaw;
