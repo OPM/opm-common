@@ -140,12 +140,37 @@ BOOST_AUTO_TEST_CASE(GasWatModeAndPhaseNames)
     BOOST_CHECK(!FS::isGasWat());
 }
 
+BOOST_AUTO_TEST_CASE(CpaAndGasWatAreMutuallyExclusive)
+{
+    addComponents<FS>();
+    FS::setCpa(FS::CPA{});
+    BOOST_CHECK_THROW(FS::setGasWat(gasWatProps()), std::logic_error);
+    BOOST_CHECK_THROW(FS::setEosType(FS::EOSType::PRSW), std::logic_error);
+    BOOST_CHECK(!FS::isGasWat());
+    BOOST_CHECK(FS::eosRegion(0).cpa() != nullptr);
+
+    addComponents<FS>();
+    FS::setGasWat(gasWatProps());
+    BOOST_CHECK_THROW(FS::setCpa(FS::CPA{}), std::logic_error);
+    BOOST_CHECK(FS::isGasWat());
+    BOOST_CHECK(FS::eosRegion(0).cpa() == nullptr);
+
+    addComponents<FS>();
+    FS::setEosType(FS::EOSType::PRSW);
+    BOOST_CHECK_THROW(FS::setCpa(FS::CPA{}), std::logic_error);
+}
+
 BOOST_AUTO_TEST_CASE(GasWatModeFromDeck)
 {
+    // Loading a GASWAT deck must discard a previous CPA configuration.
+    addComponents<FS>();
+    FS::setCpa(FS::CPA{});
     const auto deck = gasWatDeck();
     const Opm::EclipseState eclState {deck};
     const Opm::Schedule schedule {deck, eclState};
     BOOST_REQUIRE_NO_THROW(FS::initFromState(eclState, schedule));
+    BOOST_CHECK(FS::eosRegion(0).cpa() == nullptr);
+    BOOST_CHECK(FS::eosRegion(0).eosType() == FS::EOSType::PRSW);
     BOOST_CHECK(FS::isGasWat());
     BOOST_CHECK(FS::isWaterComponent(H2O));
     BOOST_CHECK_EQUAL(FS::phaseName(FS::oilPhaseIdx), "w");
