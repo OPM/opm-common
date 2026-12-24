@@ -1,0 +1,27 @@
+{
+  "name": "CPAION",
+  "description": "Ions of the CPA equation of state, with the Debye-Hueckel and Born terms. CHARGE is the charge number, DIAMETER the Debye-Hueckel diameter and BORN_RADIUS the Born radius, both in Angstrom. Ions stay in the liquid phase; the static permittivity comes from CPADIEL.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT",
+      "value_type": "STRING"
+    },
+    {
+      "name": "CHARGE",
+      "value_type": "INT"
+    },
+    {
+      "name": "DIAMETER",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    },
+    {
+      "name": "BORN_RADIUS",
+      "value_type": "DOUBLE",
+      "dimension": "1"
+    }
+  ]
+}
