@@ -1,0 +1,23 @@
+{
+  "name": "CPAHV",
+  "description": "Huron-Vidal interaction energy over the gas constant, U/R = sum_m U_m Tr^m, of a pair of CPA components, with Tr the temperature over the critical temperature of COMPONENT1. The pair takes a_ij = (a_i b_j / b_i + a_j b_i / b_j) / 2 - (b_i + b_j) R U / (2 ln 2) in place of sqrt(a_i a_j) (1 - k_ij), and must not be in CPABIC. In a pair of a molecule and an ion, COMPONENT1 is the molecule. Two ions with energies in CPAHV need a record for their own pair, in CPAHV or CPABIC.",
+  "sections": [
+    "PROPS"
+  ],
+  "items": [
+    {
+      "name": "COMPONENT1",
+      "value_type": "STRING"
+    },
+    {
+      "name": "COMPONENT2",
+      "value_type": "STRING"
+    },
+    {
+      "name": "COEFFICIENTS",
+      "value_type": "DOUBLE",
+      "size_type": "ALL",
+      "dimension": "AbsoluteTemperature"
+    }
+  ]
+}
