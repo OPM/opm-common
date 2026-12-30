@@ -521,9 +521,12 @@ UDQASTNode::eval_segment_expression(const std::string& string_value,
     const auto selected_segments = context.segments(this->selector);
     if (selected_segments.empty()) {
         // No matching segments.  Could be because the 'selector' only
-        // applies to MS wells that are no yet online, or because the
-        // segments don't yet exist.
-        return UDQSet::empty(string_value);
+        // applies to MS wells that are no yet online, because the
+        // segments don't yet exist, or because the selector names a well
+        // that is not a MS well.  The result is undefined, as for a named
+        // well with no value, rather than a set without a type that no
+        // UDQ can take.
+        return UDQSet::scalar(string_value, std::nullopt);
     }
     else if (selected_segments.isScalar()) {
         // Selector matches a single segment in a single MS well.
