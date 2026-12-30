@@ -33,6 +33,7 @@
 #include <opm/input/eclipse/EclipseState/Tables/TableManager.hpp>
 #include <opm/input/eclipse/Schedule/Schedule.hpp>
 
+#include <opm/material/common/PhaseWideOperations.hpp>
 #include <opm/material/Constants.hpp>
 #include <opm/material/eos/CubicEOS.hpp>
 #include <opm/material/fluidsystems/blackoilpvt/WaterPvtMultiplexer.hpp>
@@ -832,11 +833,6 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             return decay<LhsEval>(translate_(fugCoeff, paramCache, phaseIdx, compIdx));
         }
 
-        // PTFlash uses fugacityCoefficients() only for the named system.
-        // A derived system can redeclare this alias with its own type if
-        // the batch method agrees with its fugacityCoefficient().
-        using BatchFugacitySystem = GenericOilGasWaterFluidSystem;
-
         /*!
          * \brief The fugacity coefficients of all components in the oil or
          *        gas phase, each as fugacityCoefficient() gives it.
@@ -1120,6 +1116,10 @@ compositionalRegionParams(const CompositionalConfig& config, const std::size_t e
             return result;
         }
     };
+
+    template <class Scalar, int NumComp, bool enableWater>
+    inline constexpr bool
+        enablePhaseWideFugacity<GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>> = true;
 
     template <class Scalar, int NumComp, bool enableWater>
     std::vector<typename GenericOilGasWaterFluidSystem<Scalar, NumComp, enableWater>::EosRegion>

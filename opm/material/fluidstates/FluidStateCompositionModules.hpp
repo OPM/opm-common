@@ -133,11 +133,6 @@ public:
         }
     }
 
-    // PTFlash uses setMoleFractions() only for the named state.
-    // A derived state can redeclare this alias with its own type if
-    // the batch method preserves any extra work in setMoleFraction().
-    using BatchCompositionState = Implementation;
-
     /*!
      * \brief Set the mole fractions of all components in a phase []
      *        and update the average molar mass [kg/mol] once

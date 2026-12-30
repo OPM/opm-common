@@ -37,6 +37,7 @@
 #include <opm/material/densead/Evaluation.hpp>
 #include <opm/material/densead/Math.hpp>
 #include <opm/material/common/MathToolbox.hpp>
+#include <opm/material/common/PhaseWideOperations.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/Constants.hpp>
 #include <opm/material/eos/CubicEOS.hpp>
@@ -52,7 +53,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <numeric>
@@ -62,27 +62,6 @@
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
-
-namespace Opm::PTFlashConcepts {
-
-// Inheriting a batch method must not bypass a derived type's per-component
-// customization. Only the type named by the alias opts in.
-template <class System, class State, class Cache>
-concept SupportsBatchFugacity =
-    std::same_as<System, typename System::BatchFugacitySystem>
-    && requires (State& state, const Cache& cache, const unsigned phaseIdx,
-                 std::array<typename State::ValueType, System::numComponents>& coefficients) {
-        System::fugacityCoefficients(state, cache, phaseIdx, coefficients);
-    };
-
-template <class State, class Composition>
-concept SupportsBatchComposition =
-    std::same_as<State, typename State::BatchCompositionState>
-    && requires (State& state, const unsigned phaseIdx, const Composition& composition) {
-        state.setMoleFractions(phaseIdx, composition);
-    };
-
-} // namespace Opm::PTFlashConcepts
 
 namespace Opm {
 
@@ -1177,7 +1156,7 @@ protected:
                                             const ParamCache& param_cache,
                                             const unsigned phase_idx)
     {
-        if constexpr (PTFlashConcepts::SupportsBatchFugacity<FluidSystem, FlashFluidState, ParamCache>) {
+        if constexpr (enablePhaseWideFugacity<FluidSystem>) {
             std::array<typename FlashFluidState::ValueType, numComponents> coefficients;
             FluidSystem::fugacityCoefficients(fluid_state, param_cache, phase_idx, coefficients);
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {
@@ -1503,7 +1482,7 @@ protected:
                                        const unsigned phase_idx,
                                        const Composition& composition)
     {
-        if constexpr (PTFlashConcepts::SupportsBatchComposition<FluidState, Composition>) {
+        if constexpr (enablePhaseWideComposition<FluidState>) {
             fluid_state.setMoleFractions(phase_idx, composition);
         } else {
             for (unsigned comp_idx = 0; comp_idx < numComponents; ++comp_idx) {

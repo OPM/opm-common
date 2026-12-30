@@ -286,7 +286,7 @@ struct OneByOneFluidState : Opm::CompositionalFluidState<Value, FluidSystem>
     void setMoleFractions(unsigned, const Container&) = delete;
 };
 
-// These adapters inherit the batch operations but customize only the
+// These adapters inherit the phase-wide operations but customize only the
 // per-component operations that the flash must still use.
 constexpr unsigned methaneIdx = 1;
 
@@ -319,6 +319,13 @@ struct TrackingFluidState : Opm::CompositionalFluidState<Value, FluidSystem>
 
     Value gasMethane = 0.0;
 };
+
+static_assert(Opm::enablePhaseWideFugacity<FluidSystem>);
+static_assert(!Opm::enablePhaseWideFugacity<CorrectedFluidSystem>);
+static_assert(Opm::enablePhaseWideComposition<Opm::CompositionalFluidState<Scalar, FluidSystem>>);
+static_assert(
+    Opm::enablePhaseWideComposition<Opm::CompositionalFluidState<Scalar, FluidSystem, false>>);
+static_assert(!Opm::enablePhaseWideComposition<TrackingFluidState<Scalar>>);
 
 } // anonymous namespace
 
