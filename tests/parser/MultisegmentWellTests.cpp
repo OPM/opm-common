@@ -2304,10 +2304,69 @@ BOOST_AUTO_TEST_CASE(WELSEGS_Branch_With_Fork)
     BOOST_CHECK_EQUAL(sched[0].wells("PROD01").getSegments().size(), std::size_t{5});
 }
 
-BOOST_AUTO_TEST_CASE(loadCOMPTRAJTESTSPE1_MSW) {
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_SPE1_Matches_COMPDAT_COMPSEGS) {
   Opm::Parser parser;
 
-  const auto deck = parser.parseFile("SPE1CASE1_WELTRAJ_MSW.DATA");
+  const auto deck = parser.parseString(R"(RUNSPEC
+DIMENS
+  10 10 3 /
+OIL
+GAS
+WATER
+FIELD
+START
+  1 'JAN' 2015 /
+WELLDIMS
+  2 9 1 2 /
+WSEGDIMS
+  2 10 1 1 /
+GRID
+MAPUNITS
+  'FEET' /
+MAPAXES
+  2000.0 3100.0 2000.0 3000.0 2100.0 3000.0 /
+DX
+  300*1000 /
+DY
+  300*1000 /
+DZ
+  100*20 100*30 100*50 /
+TOPS
+  100*8325 /
+PORO
+  300*0.3 /
+PERMX
+  100*500 100*50 100*200 /
+PERMY
+  100*500 100*50 100*200 /
+PERMZ
+  100*500 100*50 100*200 /
+SCHEDULE
+WELSPECS
+  'INJ' 'G1' 1* 1* 1* 'GAS' /
+  'PROD' 'G1' 2 2 1* 'OIL' /
+/
+WELSEGS
+  INJ 8325.0 8325.0 1* ABS 'HF-' /
+/
+WELSEGS
+  PROD 8325.0 8325.0 1* ABS 'HF-' /
+/
+WELTRAJ
+  'INJ' 1* 10400 11600 0.0 0.0 /
+  'INJ' 1* 10400 11600 8325.0 8325.0 /
+  'INJ' 1* 10400 11600 8425.0 8425.0 /
+  'PROD' 1* 3400.00 4500.00 8325.00 8325.0 /
+  'PROD' 1* 3858.19 4688.67 8374.60 8822.99 /
+  'PROD' 1* 5326.76 6005.95 8403.97 10796.0 /
+  'PROD' 1* 6500.00 7300.00 8410.00 12542.7 /
+/
+COMPTRAJ
+  'INJ' 1* 8325.0 8425.0 1* 1* 1* 1* 1* 0.5 1* 0.1 1* /
+  'PROD' 1* 8325.0 12542.7 1* 1* 1* 1* 1* 0.5 1* 0.1 1* /
+/
+END
+)");
   auto python = std::make_shared<Opm::Python>();
   Opm::EclipseState state(deck);
   Opm::Schedule sched(deck, state, python);
@@ -2321,9 +2380,9 @@ BOOST_AUTO_TEST_CASE(loadCOMPTRAJTESTSPE1_MSW) {
         WELLNAME: 'PROD'
         # X   Y    TVDMSL   MDMSL
         3400.00     4500.00     8325.00     8325.00
-        3858.19     4688.67     8374.60     8825.00
-        5326.76     6005.95     8403.97     10825.00
-        6500.00     7300.00     8410.00     12571.74
+        3858.19     4688.67     8374.60     8822.99
+        5326.76     6005.95     8403.97     10796.0
+        6500.00     7300.00     8410.00     12542.7
         -999
      and adjusting the completion data in agreement with the COMPTRAJ data in the input file
    */
@@ -2338,7 +2397,7 @@ BOOST_AUTO_TEST_CASE(loadCOMPTRAJTESTSPE1_MSW) {
   }
 
   const std::array<double, 10> lengths{
-    8325.0, 8425.8, 8689.4, 8935.1, 9157.9, 9838.8, 10597.0, 11321.0, 11997.0, 12369.0
+    8325.0, 8425.4, 8687.8, 8931.7, 9151.4, 9823.1, 10572.0, 11292.7, 11968.0, 12340.2
   };
   BOOST_CHECK_EQUAL(segments.size(), 10);
   for (std::size_t i = 0; i < segments.size(); ++i) {

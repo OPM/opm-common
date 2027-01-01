@@ -13,8 +13,7 @@
       "item": 2,
       "name": "BRANCH_NUMBER",
       "value_type": "INT",
-      "default": 1,
-      "comment": "Not used"
+      "default": 1
     },
     {
       "item": 3,
@@ -35,7 +34,7 @@
       "dimension": "Length"
     },
     {
-      "item": 5,
+      "item": 6,
       "name": "MD",
       "value_type": "DOUBLE",
       "dimension": "Length"
