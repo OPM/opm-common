@@ -29,6 +29,7 @@
 #ifndef OPM_SATURATION_PRESSURE_COMMON_HPP
 #define OPM_SATURATION_PRESSURE_COMMON_HPP
 
+#include <opm/common/Exceptions.hpp>
 #include <opm/material/eos/CubicEOS.hpp>
 #include <opm/material/fluidstates/CompositionalFluidState.hpp>
 
@@ -175,6 +176,22 @@ struct Common : Numerics<Scalar>
             distance += std::abs(w[c] - z[c]);
         }
         return distance;
+    }
+
+    // A state where the EOS has no finite fugacity coefficient gives NaN
+    // instead of an exception, so that callers treat it as a failed
+    // evaluation.
+    static Scalar fugacityCoefficient(const FluidState& fs,
+                                      const ParameterCache& cache,
+                                      const unsigned phaseIdx,
+                                      const unsigned compIdx)
+    {
+        try {
+            return FluidSystem::fugacityCoefficient(fs, cache, phaseIdx, compIdx);
+        }
+        catch (const NumericalProblem&) {
+            return std::numeric_limits<Scalar>::quiet_NaN();
+        }
     }
 
     // Whether w is vapour-like relative to z, from its enrichment along the

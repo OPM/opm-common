@@ -56,6 +56,7 @@ class StationaryTrial : private Common<Scalar, FluidSystem>
     using Base::nonlinearTolerance;
     using Base::stabilityTolerance;
     using Base::positiveFinite;
+    using Base::fugacityCoefficient;
     using Base::limitLogStep;
     using Base::trialAmounts;
 
@@ -119,6 +120,9 @@ public:
     {
         const Result failed{Status::Failed, start, Scalar{0}};
         Residual residual(fs, z, knownPhase, trialPhase);
+        if (!residual.knownPhaseFinite()) {
+            return failed;
+        }
         Vector u(0.0);
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
@@ -207,10 +211,17 @@ private:
             cache_.updatePhase(fs, knownPhase);
             for (int c = 0; c < numComponents; ++c) {
                 if (z[c] > 0.0) {
-                    target_[c] = std::log(z[c])
-                        + std::log(FluidSystem::fugacityCoefficient(fs, cache_, knownPhase, c));
+                    const Scalar phi = fugacityCoefficient(fs, cache_, knownPhase, c);
+                    knownPhaseFinite_ = knownPhaseFinite_ && positiveFinite(phi);
+                    target_[c] = std::log(z[c]) + std::log(phi);
                 }
             }
+        }
+
+        // Whether every fugacity coefficient of the known phase is finite.
+        bool knownPhaseFinite() const
+        {
+            return knownPhaseFinite_;
         }
 
         // False when an amount, their sum or a residual is not finite.
@@ -237,8 +248,7 @@ private:
             cacheInitialized_ = true;
             for (int c = 0; c < numComponents; ++c) {
                 if (z_[c] > 0.0) {
-                    const Scalar phi
-                        = FluidSystem::fugacityCoefficient(trial_, cache_, trialPhase_, c);
+                    const Scalar phi = fugacityCoefficient(trial_, cache_, trialPhase_, c);
                     r[c] = u[c] + std::log(phi) - target_[c];
                 }
                 else {
@@ -259,6 +269,7 @@ private:
         // ln z_i + ln phi_i^known(z)
         Vector target_;
         bool cacheInitialized_ = false;
+        bool knownPhaseFinite_ = true;
     };
 
     static Result trialAt_(const Status status, const CompVec& z, const Vector& u)
