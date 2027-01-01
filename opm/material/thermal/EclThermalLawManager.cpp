@@ -33,6 +33,7 @@
 #include <opm/material/fluidsystems/BlackOilDefaultFluidSystemIndices.hpp>
 #include <opm/material/fluidsystems/BlackOilFluidSystem.hpp>
 #include <opm/material/fluidsystems/GenericOilGasWaterFluidSystem.hpp>
+#include <opm/material/fluidsystems/SteamFluidSystem.hpp>
 
 #include <cassert>
 #include <cstddef>
@@ -293,5 +294,6 @@ template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double
 template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 3, true>>;
 template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 4, true>>;
 template class EclThermalLawManager<double, GenericOilGasWaterFluidSystem<double, 5, true>>;
+template class EclThermalLawManager<double, SteamFluidSystem<double>>;
 
 } // namespace Opm
