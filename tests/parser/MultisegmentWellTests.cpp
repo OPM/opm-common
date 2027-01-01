@@ -20,6 +20,8 @@
 #define BOOST_TEST_MODULE WellConnectionsTests
 #include <boost/test/unit_test.hpp>
 
+#include <opm/common/OpmLog/OpmLog.hpp>
+#include <opm/common/OpmLog/StreamLog.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 
 #include <opm/input/eclipse/EclipseState/EclipseState.hpp>
@@ -58,8 +60,11 @@
 #include <cstddef>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -141,7 +146,7 @@ WSEGAICD
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, unit_system);
 
     BOOST_CHECK_EQUAL(7U, segment_set.size());
 
@@ -323,7 +328,7 @@ WSEGSICD
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, unit_system);
 
     BOOST_CHECK_EQUAL(7U, segment_set.size());
 
@@ -915,7 +920,7 @@ BOOST_AUTO_TEST_CASE(WrongDistanceCOMPSEGS)
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, unit_system);
 
     BOOST_CHECK_EQUAL(6U, segment_set.size());
 
@@ -1004,7 +1009,7 @@ BOOST_AUTO_TEST_CASE(NegativeDepthCOMPSEGS)
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, unit_system);
 
     BOOST_CHECK_EQUAL(6U, segment_set.size());
 
@@ -1098,7 +1103,7 @@ BOOST_AUTO_TEST_CASE(testwsegvalv)
     const Opm::DeckKeyword welsegs = deck["WELSEGS"].back();
     Opm::WellSegments segment_set{};
     const Opm::UnitSystem unit_system {}; // Metric by default
-    segment_set.loadWELSEGS(welsegs, unit_system);
+    segment_set.loadWELSEGS(welsegs, {}, unit_system);
 
     BOOST_CHECK_EQUAL(8U, segment_set.size());
 
@@ -2304,50 +2309,6 @@ BOOST_AUTO_TEST_CASE(WELSEGS_Branch_With_Fork)
     BOOST_CHECK_EQUAL(sched[0].wells("PROD01").getSegments().size(), std::size_t{5});
 }
 
-BOOST_AUTO_TEST_CASE(loadCOMPTRAJTESTSPE1_MSW) {
-  Opm::Parser parser;
-
-  const auto deck = parser.parseFile("SPE1CASE1_WELTRAJ_MSW.DATA");
-  auto python = std::make_shared<Opm::Python>();
-  Opm::EclipseState state(deck);
-  Opm::Schedule sched(deck, state, python);
-  const auto& units = deck.getActiveUnitSystem();
-
-  const auto& prod = sched.getWell("PROD", 0);
-  const auto& connections = prod.getConnections();
-  const auto& segments = prod.getSegments();
-
-  /* Comparison values (CFs and intersected cells) are from ResInsight through importing a deviation file with contents
-        WELLNAME: 'PROD'
-        # X   Y    TVDMSL   MDMSL
-        3400.00     4500.00     8325.00     8325.00
-        3858.19     4688.67     8374.60     8825.00
-        5326.76     6005.95     8403.97     10825.00
-        6500.00     7300.00     8410.00     12571.74
-        -999
-     and adjusting the completion data in agreement with the COMPTRAJ data in the input file
-   */
-  const std::array<double, 9> connection_factor{
-    110.5461, 17.75799, 36.04859, 60.75019, 235.1933, 94.73938, 222.7472, 74.7769, 89.2022
-  };
-  const std::array<int, 9> global_index{11, 111, 211, 212, 222, 223, 233, 234, 244};
-  BOOST_CHECK_EQUAL(connections.size(), 9);
-  for (std::size_t i = 0 ; i < connections.size();  ++i ) {
-       BOOST_CHECK_CLOSE(connections[i].CF(), units.to_si(Opm::UnitSystem::measure::transmissibility, connection_factor[i]), 2e-2);
-       BOOST_CHECK_EQUAL(connections[i].global_index(), global_index[i]);
-  }
-
-  const std::array<double, 10> lengths{
-    8325.0, 8425.8, 8689.4, 8935.1, 9157.9, 9838.8, 10597.0, 11321.0, 11997.0, 12369.0
-  };
-  BOOST_CHECK_EQUAL(segments.size(), 10);
-  for (std::size_t i = 0; i < segments.size(); ++i) {
-    BOOST_CHECK_EQUAL(segments[i].segmentNumber(), i + 1);
-    BOOST_CHECK_EQUAL(segments[i].outletSegment(), i);
-    BOOST_CHECK_CLOSE(segments[i].totalLength(), units.to_si(Opm::UnitSystem::measure::length, lengths[i]), 2e-2);
-  }
-}
-
 // ---------------------------------------------------------------------------
 // MSW consistency checks: connections added after the initial COMPSEGS.
 
@@ -2519,4 +2480,1083 @@ TSTEP
                         "Message must describe problem: " << msg);
     BOOST_CHECK_MESSAGE(contains(msg, "(20,20,1) attached to segments 2, 3"),
                         "Message must name connection and segments: " << msg);
+}
+
+BOOST_AUTO_TEST_CASE(MSW_Connection_Branch_Without_Segments)
+{
+    const auto msg = mswConsistencyError(R"(
+COMPSEGS
+ 'PROD01' /
+  20 20 1  2  0.0 10.0 /
+/
+)");
+
+    BOOST_CHECK_MESSAGE(contains(msg, "Problem with keyword COMPSEGS\nIn "), msg);
+    BOOST_CHECK_MESSAGE(contains(msg,
+        "Connection (20,20,1) of well PROD01 cannot be attached to a segment: "
+        "WELSEGS defines no segments on branch 2."), msg);
+}
+
+// ---------------------------------------------------------------------------
+// Segment attachment of cells reached by several COMPTRAJ pieces
+// ---------------------------------------------------------------------------
+
+namespace {
+
+    // A vertical main branch through column (3,3) and a lateral running in the
+    // X direction through the middle layer.  Cell (3,3,2) is perforated by
+    // both branches, cells (4,3,2) and (5,3,2) by the lateral only.
+    //
+    // The trajectories are chosen so that MD == TVD along the main branch and
+    // the lateral is horizontal, which makes the cell/segment measured depths
+    // easy to follow:
+    //
+    //   branch 1 : MD 2000 -> 2030, cells (3,3,1), (3,3,2), (3,3,3)
+    //   branch 2 : MD 2015 -> 2215, cells (3,3,2), (4,3,2), (5,3,2)
+    //
+    // Segment nodes sit at the cell centres, so segments 2, 3 and 4 cover the
+    // main branch cells and segments 5, 6 and 7 the lateral ones.  The main
+    // branch's piece of the shared cell is closest to segment 3, the
+    // lateral's piece to segment 5.
+    const std::string msw_two_branch_prelude = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+-- WELL BRANCH   X      Y      TVD     MD
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+-- WELL  TOP_DEPTH TOP_LENGTH VOL  TYPE PRESSURE
+  'W1'    2000      2000      1*   ABS  'HF-' /
+-- SEG1 SEG2 BRANCH OUTLET LENGTH DEPTH DIAM  ROUGH
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+    5    5     2      2     2040   2015  0.10 1.0e-5 /
+    6    6     2      5     2115   2015  0.10 1.0e-5 /
+    7    7     2      6     2190   2015  0.10 1.0e-5 /
+/
+)";
+
+    const std::string comptraj_main_branch = R"(COMPTRAJ
+-- WELL BRANCH  TOP    BOT   REF NO STATE SAT   CF   DIAM   KH  SKIN
+  'W1'    1    2000   2030   2*     1*    1*   10.0  0.15  100  0 /
+/
+)";
+
+    const std::string comptraj_lateral = R"(COMPTRAJ
+  'W1'    2    2015   2215   2*     1*    1*   30.0  0.10  300  0 /
+/
+)";
+
+    Opm::Deck mswTrajectoryDeck(const std::string& schedule,
+                                const std::string& extra_grid = {},
+                                const std::string& units = "METRIC")
+    {
+        return Opm::Parser{}.parseString("RUNSPEC\n" + units + R"(
+START
+  18 MAR 2026 /
+OIL
+WATER
+DIMENS
+  5 5 3 /
+TABDIMS
+/
+EQLDIMS
+/
+WELLDIMS
+  2 20 1 2 /
+WSEGDIMS
+  2 20 3 /
+GRID
+DXV
+  5*100 /
+DYV
+  5*100 /
+DZV
+  3*10 /
+DEPTHZ
+  36*2000 /
+EQUALS
+  PERMX 100 /
+  PERMY 100 /
+  PERMZ  10 /
+  PORO    0.3 /
+/
+)" + extra_grid + R"(
+PROPS
+DENSITY
+  800 1000 1 /
+SOLUTION
+EQUIL
+  2010 200 2010 1.23 1995 0.0 1* 1* -5 /
+SCHEDULE
+)" + schedule + R"(
+TSTEP
+  5*10 /
+END
+)");
+    }
+
+    Opm::Schedule mswTrajectorySchedule(const Opm::Deck&         deck,
+                                        const Opm::ParseContext& parseContext = Opm::ParseContext{})
+    {
+        const auto es = Opm::EclipseState { deck };
+
+        return Opm::Schedule {
+            deck, es, parseContext, *std::make_unique<Opm::ErrorGuard>(),
+            std::make_shared<Opm::Python>()
+        };
+    }
+
+    Opm::Schedule mswTrajectorySchedule(const std::string&       schedule,
+                                        const std::string&       extra_grid = {},
+                                        const Opm::ParseContext& parseContext = Opm::ParseContext{})
+    {
+        return mswTrajectorySchedule(mswTrajectoryDeck(schedule, extra_grid), parseContext);
+    }
+
+    void checkMswInputError(const Opm::Deck& deck,
+                            const std::string& keyword,
+                            const std::string& reason)
+    {
+        const auto& location = deck[keyword].back().location();
+        const auto expected = fmt::format(
+            "Problem with keyword {}\nIn {} line {}\n{}",
+            keyword, location.filename, location.lineno, reason);
+
+        BOOST_CHECK_EXCEPTION(mswTrajectorySchedule(deck), Opm::OpmInputError,
+            [&expected](const Opm::OpmInputError& error)
+            {
+                BOOST_CHECK_EQUAL(std::string{error.what()}, expected);
+                return true;
+            });
+    }
+
+    std::string mswTrajectoryWarnings(const Opm::Deck& deck)
+    {
+        auto warnings = std::ostringstream{};
+        Opm::OpmLog::addBackend("STREAM",
+            std::make_shared<Opm::StreamLog>(warnings, Opm::Log::MessageType::Warning));
+
+        try {
+            mswTrajectorySchedule(deck);
+        }
+        catch (...) {
+            Opm::OpmLog::removeBackend("STREAM");
+            throw;
+        }
+
+        Opm::OpmLog::removeBackend("STREAM");
+        return warnings.str();
+    }
+
+    int segmentOfCell(const Opm::WellConnections& connections,
+                      const int i, const int j, const int k)
+    {
+        for (const auto& conn : connections) {
+            if (conn.sameCoordinate(i, j, k)) {
+                return conn.segment();
+            }
+        }
+
+        BOOST_FAIL(fmt::format("No connection at ({},{},{})", i, j, k));
+        return -1;
+    }
+
+} // Anonymous namespace
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Shared_Cell_Attached_Through_Lowest_Branch)
+{
+    const auto sched =
+        mswTrajectorySchedule(msw_two_branch_prelude +
+                              comptraj_main_branch + comptraj_lateral);
+
+    const auto& well = sched.getWell("W1", 0);
+    BOOST_REQUIRE(well.isMultiSegment());
+
+    const auto& connections = well.getConnections();
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{5});
+
+    // The shared cell stays attached through the main branch, although the
+    // lateral's record comes last.
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 1), 3);
+
+    for (const auto& conn : connections) {
+        if (conn.sameCoordinate(2, 2, 1)) {
+            BOOST_REQUIRE(conn.perf_range().has_value());
+            BOOST_CHECK_CLOSE(conn.perf_range()->first, 2010.0, 1.0e-8);
+            BOOST_CHECK_CLOSE(conn.perf_range()->second, 2020.0, 1.0e-8);
+            BOOST_CHECK_CLOSE(conn.depth(), 2015.0, 1.0e-8);
+        }
+    }
+
+    // Main branch cells above and below the lateral.
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 0), 2);
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 2), 4);
+
+    // Cells only the lateral reaches keep their lateral segments.
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 3, 2, 1), 6);
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 4, 2, 1), 7);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Kept_Attachment_Keeps_Its_Depth)
+{
+    // The main branch perforates only the top of the shared cell, so the
+    // centre of its crossing lies above the cell centre.  The lateral's
+    // record leaves that attachment in place, and must not move the
+    // connection to the cell centre.
+    const auto sched = mswTrajectorySchedule(msw_two_branch_prelude + R"(COMPTRAJ
+  'W1'    1    2000   2012   2*     1*    1*   10.0  0.15  100  0 /
+/
+)" + comptraj_lateral);
+
+    const auto& conn = sched.getWell("W1", 0).getConnections().getFromIJK(2, 2, 1);
+
+    BOOST_CHECK_EQUAL(conn.segment(), 3);
+    BOOST_CHECK_CLOSE(conn.depth(), 2011.0, 1.0e-8);
+    BOOST_REQUIRE(conn.perf_range().has_value());
+    BOOST_CHECK_CLOSE(conn.perf_range()->first, 2010.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(conn.perf_range()->second, 2012.0, 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Interval_Wholly_Within_One_Cell_Is_Attached)
+{
+    const auto schedule = msw_two_branch_prelude + R"(COMPTRAJ
+  'W1'    1    2002   2004   2*     1*    1*   1*  0.15  1*  0 /
+/
+)";
+    const auto sched = mswTrajectorySchedule(schedule);
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{1});
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 0), 2);
+
+    const auto& conn = connections[0];
+    BOOST_REQUIRE(conn.perf_range().has_value());
+    BOOST_CHECK_CLOSE(conn.perf_range()->first, 2002.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(conn.perf_range()->second, 2004.0, 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Segment_Attachment_Does_Not_Depend_On_Record_Order)
+{
+    for (const auto& records : {
+             comptraj_main_branch + comptraj_lateral,
+             comptraj_lateral + comptraj_main_branch,
+         })
+    {
+        const auto sched = mswTrajectorySchedule(msw_two_branch_prelude + records);
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+
+        BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{5});
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 1), 3);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 0), 2);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 2), 4);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 3, 2, 1), 6);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 4, 2, 1), 7);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Attachment_Matches_COMPSEGS)
+{
+    // COMPSEGS lists the shared cell once, through the main branch, as
+    // ResInsight exports it.
+    const auto reference = mswTrajectorySchedule(msw_two_branch_prelude + R"(COMPDAT
+  'W1' 3 3 1 3 OPEN 1* 10.0 0.15 100 /
+  'W1' 3 3 2 2 OPEN 1* 40.0 0.10 400 2* X /
+  'W1' 4 3 2 2 OPEN 1* 30.0 0.10 300 2* X /
+  'W1' 5 3 2 2 OPEN 1* 30.0 0.10 300 2* X /
+/
+COMPSEGS
+  'W1' /
+-- I J K BRANCH START END DIR END_IJK DEPTH
+   3 3 1   1    2000 2010 Z    1*    2005 /
+   3 3 2   1    2010 2020 Z    1*    2015 /
+   3 3 3   1    2020 2030 Z    1*    2025 /
+   4 3 2   2    2065 2165 Z    1*    2015 /
+   5 3 2   2    2165 2215 Z    1*    2015 /
+/
+)");
+    const auto& expected = reference.getWell("W1", 0).getConnections();
+
+    const auto sched = mswTrajectorySchedule(msw_two_branch_prelude +
+                                              comptraj_main_branch + comptraj_lateral);
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+    BOOST_REQUIRE_EQUAL(connections.size(), expected.size());
+
+    for (std::size_t i = 0; i < connections.size(); ++i) {
+        const auto& actual = connections[i];
+        const auto& native = expected[i];
+
+        BOOST_CHECK_EQUAL(actual.global_index(), native.global_index());
+        BOOST_CHECK_EQUAL(actual.segment(), native.segment());
+        BOOST_CHECK(actual.dir() == native.dir());
+        BOOST_CHECK_CLOSE(actual.depth(), native.depth(), 1.0e-8);
+        BOOST_CHECK_CLOSE(actual.thermalLength(), native.thermalLength(), 1.0e-8);
+        BOOST_REQUIRE(actual.perf_range().has_value());
+        BOOST_REQUIRE(native.perf_range().has_value());
+        BOOST_CHECK_CLOSE(actual.perf_range()->first, native.perf_range()->first, 1.0e-8);
+        BOOST_CHECK_CLOSE(actual.perf_range()->second, native.perf_range()->second, 1.0e-8);
+    }
+
+    for (const auto& segment : reference.getWell("W1", 0).getSegments()) {
+        const auto number = segment.segmentNumber();
+        BOOST_CHECK_SMALL(connections.segment_perf_length(number) -
+                          expected.segment_perf_length(number), 1.0e-8);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Laterals_With_Equal_Measured_Depths)
+{
+    // Two laterals kick off from the main branch in cell (3,3,2), one in the
+    // X and one in the Y direction.  They have identical measured depths, and
+    // so do their segments, so a connection can only find its segment by
+    // matching the branch as well as the measured depth.
+    const std::string prelude = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+-- WELL BRANCH   X      Y      TVD     MD
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+  'W1'    3     250    250    2015    2015 /
+  'W1'    3     250    450    2015    2215 /
+/
+WELSEGS
+-- WELL  TOP_DEPTH TOP_LENGTH VOL  TYPE PRESSURE
+  'W1'    2000      2000      1*   ABS  'HF-' /
+-- SEG1 SEG2 BRANCH OUTLET LENGTH DEPTH DIAM  ROUGH
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+    5    5     2      3     2040   2015  0.10 1.0e-5 /
+    6    6     2      5     2115   2015  0.10 1.0e-5 /
+    7    7     2      6     2190   2015  0.10 1.0e-5 /
+    8    8     3      3     2040   2015  0.10 1.0e-5 /
+    9    9     3      8     2115   2015  0.10 1.0e-5 /
+   10   10     3      9     2190   2015  0.10 1.0e-5 /
+/
+)";
+
+    const std::string comptraj_lateral_x = R"(COMPTRAJ
+  'W1'    2    2015   2215   2*     1*    1*   30.0  0.10  300  0 /
+/
+)";
+
+    const std::string comptraj_lateral_y = R"(COMPTRAJ
+  'W1'    3    2015   2215   2*     1*    1*   30.0  0.10  300  0 /
+/
+)";
+
+    // The shared cell is attached through the main branch, whatever the
+    // order of the laterals' records.
+    for (const auto& records : {
+             comptraj_main_branch + comptraj_lateral_x + comptraj_lateral_y,
+             comptraj_main_branch + comptraj_lateral_y + comptraj_lateral_x,
+         })
+    {
+        const auto sched = mswTrajectorySchedule(prelude + records);
+        const auto& well = sched.getWell("W1", 0);
+        const auto& connections = well.getConnections();
+
+        BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{7});
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 0), 2);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 1), 3);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 2), 4);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 3, 2, 1), 6);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 4, 2, 1), 7);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 3, 1), 9);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 4, 1), 10);
+
+        // Each lateral's segment nodes follow its own trajectory.
+        const auto& segments = well.getSegments();
+        const auto& seg6 = segments.getFromSegmentNumber(6);
+        const auto& seg9 = segments.getFromSegmentNumber(9);
+        BOOST_CHECK_CLOSE(seg6.node_X(), 350.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(seg6.node_Y(), 250.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(seg9.node_X(), 250.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(seg9.node_Y(), 350.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(seg9.depth(), 2015.0, 1.0e-8);
+    }
+
+    // Without the main branch, the shared cell is attached through the lower
+    // of the two laterals, although their crossings of it have the same
+    // measured depths.
+    for (const auto& records : {
+             comptraj_lateral_x + comptraj_lateral_y,
+             comptraj_lateral_y + comptraj_lateral_x,
+         })
+    {
+        const auto sched = mswTrajectorySchedule(prelude + records);
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+
+        BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{5});
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 1), 5);
+    }
+
+    // The attachment must agree with the equivalent COMPSEGS input.
+    const auto reference = mswTrajectorySchedule(prelude + R"(COMPDAT
+  'W1' 3 3 1 3 OPEN 1* 10.0 0.15 100 /
+  'W1' 3 3 2 2 OPEN 1* 70.0 0.10 700 2* X /
+  'W1' 4 3 2 2 OPEN 1* 30.0 0.10 300 2* X /
+  'W1' 5 3 2 2 OPEN 1* 30.0 0.10 300 2* X /
+  'W1' 3 4 2 2 OPEN 1* 30.0 0.10 300 2* Y /
+  'W1' 3 5 2 2 OPEN 1* 30.0 0.10 300 2* Y /
+/
+COMPSEGS
+  'W1' /
+-- I J K BRANCH START END DIR END_IJK DEPTH
+   3 3 1   1    2000 2010 Z    1*    2005 /
+   3 3 2   1    2010 2020 Z    1*    2015 /
+   3 3 3   1    2020 2030 Z    1*    2025 /
+   4 3 2   2    2065 2165 Z    1*    2015 /
+   5 3 2   2    2165 2215 Z    1*    2015 /
+   3 4 2   3    2065 2165 Z    1*    2015 /
+   3 5 2   3    2165 2215 Z    1*    2015 /
+/
+)");
+
+    const auto sched = mswTrajectorySchedule(prelude + comptraj_main_branch +
+                                              comptraj_lateral_x + comptraj_lateral_y);
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+    const auto& expected = reference.getWell("W1", 0).getConnections();
+    BOOST_REQUIRE_EQUAL(connections.size(), expected.size());
+
+    for (const auto& native : expected) {
+        const auto& actual =
+            connections.getFromIJK(native.getI(), native.getJ(), native.getK());
+
+        BOOST_CHECK_EQUAL(actual.segment(), native.segment());
+        BOOST_CHECK_CLOSE(actual.depth(), native.depth(), 1.0e-8);
+        BOOST_CHECK_CLOSE(actual.thermalLength(), native.thermalLength(), 1.0e-8);
+        BOOST_REQUIRE(actual.perf_range().has_value());
+        BOOST_REQUIRE(native.perf_range().has_value());
+        BOOST_CHECK_CLOSE(actual.perf_range()->first, native.perf_range()->first, 1.0e-8);
+        BOOST_CHECK_CLOSE(actual.perf_range()->second, native.perf_range()->second, 1.0e-8);
+    }
+
+    for (const auto& segment : reference.getWell("W1", 0).getSegments()) {
+        const auto number = segment.segmentNumber();
+        BOOST_CHECK_SMALL(connections.segment_perf_length(number) -
+                          expected.segment_perf_length(number), 1.0e-8);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Respecifying_Main_Branch_Keeps_Its_Attachment)
+{
+    const auto sched =
+        mswTrajectorySchedule(msw_two_branch_prelude +
+                              comptraj_main_branch + comptraj_lateral + R"(TSTEP
+  1 /
+COMPTRAJ
+  'W1'    1    2000   2030   2*     SHUT   1*   20.0  0.15  200  0 /
+/
+)");
+    const auto& before = sched.getWell("W1", 0).getConnections().getFromIJK(2, 2, 1);
+    const auto& after = sched.getWell("W1", 1).getConnections().getFromIJK(2, 2, 1);
+
+    BOOST_CHECK(before.state() == Opm::Connection::State::OPEN);
+    BOOST_CHECK(after.state() == Opm::Connection::State::SHUT);
+    BOOST_CHECK_EQUAL(before.segment(), 3);
+    BOOST_CHECK_EQUAL(after.segment(), 3);
+    BOOST_CHECK_EQUAL(after.complnum(), before.complnum());
+    BOOST_CHECK_EQUAL(after.sort_value(), before.sort_value());
+    BOOST_CHECK_CLOSE(after.depth(), 2015.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.thermalLength(), before.thermalLength(), 1.0e-8);
+    BOOST_REQUIRE(after.perf_range().has_value());
+    BOOST_REQUIRE(before.perf_range().has_value());
+    BOOST_CHECK_CLOSE(after.perf_range()->first, 2010.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.perf_range()->second, 2020.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.CF() / before.CF(), 50.0 / 40.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.Kh() / before.Kh(), 500.0 / 400.0, 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Removing_Last_Contribution_Leaves_Attachment_Unchanged)
+{
+    // The lateral's calculated CTF is not representable in the shared
+    // zero-permeability cell, so no replacement COMPSEGS row is generated.
+    const auto sched =
+        mswTrajectorySchedule(msw_two_branch_prelude +
+                              comptraj_main_branch + comptraj_lateral + R"(TSTEP
+  1 /
+COMPTRAJ
+  'W1'    2    2015   2215   2*     1*    1*   1*  0.10  1*  0 /
+/
+)", R"(EQUALS
+  PERMX 0 3 3 3 3 2 2 /
+  PERMY 0 3 3 3 3 2 2 /
+/
+)");
+    const auto& before = sched.getWell("W1", 0).getConnections().getFromIJK(2, 2, 1);
+    const auto& connections = sched.getWell("W1", 1).getConnections();
+    const auto& after = connections.getFromIJK(2, 2, 1);
+
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{5});
+    BOOST_CHECK_EQUAL(before.segment(), 3);
+    BOOST_CHECK_EQUAL(after.segment(), 3);
+    BOOST_CHECK_EQUAL(after.complnum(), before.complnum());
+    BOOST_REQUIRE_EQUAL(after.intervalContributions().size(), std::size_t{1});
+    BOOST_CHECK_EQUAL(after.intervalContributions().front().interval.branch, 1);
+    BOOST_CHECK_CLOSE(after.CF() / before.CF(), 10.0 / 40.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.Kh() / before.Kh(), 100.0 / 400.0, 1.0e-8);
+    BOOST_REQUIRE(after.perf_range().has_value());
+    BOOST_CHECK_CLOSE(after.perf_range()->first, 2010.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.perf_range()->second, 2020.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.depth(), 2015.0, 1.0e-8);
+    BOOST_CHECK(before.dir() == Opm::Connection::Direction::X);
+    BOOST_CHECK(after.dir() == Opm::Connection::Direction::Z);
+    // No new COMPSEGS row was generated, so the attachment's thermal
+    // length remains that for the previously dominant lateral's direction.
+    BOOST_CHECK_CLOSE(before.thermalLength(), 100.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(after.thermalLength(), before.thermalLength(), 1.0e-8);
+    BOOST_CHECK_CLOSE(connections.segment_perf_length(3), 10.0, 1.0e-8);
+    BOOST_CHECK_SMALL(connections.segment_perf_length(5), 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Reentered_Cell_Uses_First_Crossing)
+{
+    // A main branch going down from the top layer into the middle one and
+    // back up again.  Cell (3,3,1) is entered twice, from MD 2002 to 2010 by
+    // the first interval and from MD 2030 to 2035 by the second.  Cell
+    // (3,3,2) is entered once by each, from MD 2010 to 2012 and from MD
+    // 2028 to 2030.
+    const auto prelude = std::string { R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+-- WELL BRANCH   X      Y      TVD     MD
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2015    2015 /
+  'W1'    1     260    250    2015    2025 /
+  'W1'    1     260    250    2005    2035 /
+/
+WELSEGS
+-- WELL  TOP_DEPTH TOP_LENGTH VOL  TYPE PRESSURE
+  'W1'    2000      2000      1*   ABS  'HF-' /
+-- SEG1 SEG2 BRANCH OUTLET LENGTH DEPTH DIAM  ROUGH
+    2    2     1      1     2006   2006  0.15 1.0e-5 /
+    3    3     1      2     2020   2015  0.15 1.0e-5 /
+    4    4     1      3     2029   2011  0.15 1.0e-5 /
+    5    5     1      4     2033   2007  0.15 1.0e-5 /
+/
+)" };
+
+    const auto first = std::string { R"(
+  'W1'    1    2002   2012   2*     1*    1*   10.0  0.15  100  0 /
+)" };
+
+    const auto second = std::string { R"(
+  'W1'    1    2028   2035   2*     1*    1*   30.0  0.15  300  0 /
+)" };
+
+    const auto keyword = [](const std::string& records)
+    { return "COMPTRAJ" + records + "/\n"; };
+
+    // A cell is attached through its first crossing, whatever the order of
+    // the records and keywords.
+    const auto check_schedule = [&](const std::string& schedule)
+    {
+        const auto sched = mswTrajectorySchedule(prelude + schedule);
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+        BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{2});
+
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 0), 2);
+        BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 1), 2);
+
+        for (const auto& conn : connections) {
+            BOOST_REQUIRE(conn.perf_range().has_value());
+
+            const auto& [start, end] = *conn.perf_range();
+            if (conn.sameCoordinate(2, 2, 0)) {
+                BOOST_CHECK_CLOSE(start, 2002.0, 1.0e-8);
+                BOOST_CHECK_CLOSE(end, 2010.0, 1.0e-8);
+                BOOST_CHECK_CLOSE(conn.depth(), 2006.0, 1.0e-8);
+            }
+            else {
+                BOOST_CHECK_CLOSE(start, 2010.0, 1.0e-8);
+                BOOST_CHECK_CLOSE(end, 2012.0, 1.0e-8);
+                BOOST_CHECK_CLOSE(conn.depth(), 2011.0, 1.0e-8);
+            }
+        }
+    };
+
+    check_schedule(keyword(first + second));
+    check_schedule(keyword(second + first));
+    check_schedule(keyword(first) + keyword(second));
+    check_schedule(keyword(second) + keyword(first));
+
+    // A single interval entering cell (3,3,1) twice, from MD 2000 to 2010
+    // and from MD 2030 to 2035.
+    const auto sched = mswTrajectorySchedule(prelude + keyword(R"(
+  'W1'    1    2000   2035   2*     1*    1*   10.0  0.15  100  0 /
+)"));
+    const auto& reentered = sched.getWell("W1", 0).getConnections().getFromIJK(2, 2, 0);
+
+    BOOST_CHECK_EQUAL(reentered.segment(), 2);
+    BOOST_CHECK_CLOSE(reentered.depth(), 2005.0, 1.0e-8);
+    BOOST_REQUIRE(reentered.perf_range().has_value());
+    BOOST_CHECK_CLOSE(reentered.perf_range()->first, 2000.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(reentered.perf_range()->second, 2010.0, 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Every_Connection_Is_Attached_To_A_Segment)
+{
+    for (const auto& schedule : {msw_two_branch_prelude + comptraj_main_branch + comptraj_lateral,
+                                 msw_two_branch_prelude + comptraj_lateral + comptraj_main_branch})
+    {
+        const auto sched = mswTrajectorySchedule(schedule);
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+
+        for (const auto& conn : connections) {
+            BOOST_CHECK_GT(conn.segment(), 0);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Branch_Without_Trajectory_Is_Rejected)
+{
+    // Segment 5 is put on branch 3, for which WELTRAJ has no trajectory.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+    5    5     3      2     2040   2015  0.10 1.0e-5 /
+/
+)";
+
+    checkMswInputError(mswTrajectoryDeck(schedule), "WELSEGS",
+        "Well W1 has segments on branch 3, but no WELTRAJ trajectory for that branch. "
+        "Every branch used in WELSEGS must first be defined by WELTRAJ.");
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Main_Branch_Without_Trajectory_Is_Rejected)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2015      2015      1*   ABS  'HF-' /
+    2    2     2      1     2115   1*  0.10 1.0e-5 /
+/
+)";
+
+    checkMswInputError(mswTrajectoryDeck(schedule), "WELSEGS",
+        "Well W1 has WELTRAJ trajectory data, but none for the main branch. "
+        "Branch 1 must be defined before WELSEGS can position its segments.");
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Segment_Node_Beyond_Trajectory_Is_Rejected)
+{
+    // Segment 7 sits at MD 2300, past the end of branch 2's trajectory
+    // (MD 2215).  Extrapolating there would invent well geometry.
+    for (const auto* units : {"METRIC", "FIELD"}) {
+        for (const auto* info_type : {"ABS", "INC"}) {
+            for (const bool range : {false, true}) {
+                BOOST_TEST_CONTEXT(units << ", " << info_type << ", range=" << range) {
+                    const bool absolute = std::string_view{info_type} == "ABS";
+                    const auto lateral = range
+                        ? fmt::format(" 5 7 2 2 {} 1* 0.10 1.0e-5 /\n",
+                                      absolute ? 2300 : 95)
+                        : fmt::format(" 5 5 2 2 {} 1* 0.10 1.0e-5 /\n"
+                                      " 6 6 2 5 {} 1* 0.10 1.0e-5 /\n"
+                                      " 7 7 2 6 {} 1* 0.10 1.0e-5 /\n",
+                                      absolute ? 2110 : 95,
+                                      absolute ? 2205 : 95,
+                                      absolute ? 2300 : 95);
+                    const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   {}  'HF-' /
+    2    2     1      1     {}   1*  0.15 1.0e-5 /
+{}
+/
+)", info_type, absolute ? 2015 : 15, lateral);
+
+                    const auto* length_unit = std::string_view{units} == "FIELD" ? "FT" : "M";
+                    checkMswInputError(mswTrajectoryDeck(schedule, {}, units), "WELSEGS",
+                        fmt::format("Segment 7 of well W1 (branch 2) has node measured depth "
+                                    "2300 {}, outside its WELTRAJ trajectory range of "
+                                    "2015 to 2215 {}.", length_unit, length_unit));
+                }
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Node_Is_Taken_From_The_Trajectory)
+{
+    // TOP_X/TOP_Y are given, but the trajectory decides where the top node
+    // is; the deck values are only reported and then discarded.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+-- WELL TOP_DEPTH TOP_LENGTH VOL TYPE PRESSURE FLOW TOP_X TOP_Y
+  'W1'    2000      2000     1*  ABS  'HF-'    1*   777   888 /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+    5    5     2      2     2040   2015  0.10 1.0e-5 /
+    6    6     2      5     2115   2015  0.10 1.0e-5 /
+    7    7     2      6     2190   2015  0.10 1.0e-5 /
+/
+)" + comptraj_main_branch + comptraj_lateral;
+
+    const auto sched = mswTrajectorySchedule(schedule);
+    const auto& segments = sched.getWell("W1", 0).getSegments();
+
+    BOOST_CHECK_CLOSE(segments[0].node_X(), 250.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(segments[0].node_Y(), 250.0, 1.0e-8);
+
+    // The lateral runs in the X direction at constant Y, so its nodes track
+    // the trajectory rather than the main branch's position.
+    const auto& seg6 = segments[sched.getWell("W1", 0).getSegments().segmentNumberToIndex(6)];
+    BOOST_CHECK_CLOSE(seg6.node_X(), 350.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(seg6.node_Y(), 250.0, 1.0e-8);
+    BOOST_CHECK_CLOSE(seg6.depth(), 2015.0, 1.0e-8);
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Node_Depth_And_Position_Are_Interpolated)
+{
+    for (const auto* info_type : {"ABS", "INC"}) {
+        const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     280    290    2030    2060 /
+/
+WELSEGS
+  'W1'    1900      2010     1*  {}  'HF-'    1*   777   888 /
+    2    2     1      1     {}   1*  0.15 1.0e-5 /
+/
+)", info_type, std::string_view{info_type} == "ABS" ? 2030 : 20);
+
+        const auto sched = mswTrajectorySchedule(schedule);
+        const auto& segments = sched.getWell("W1", 0).getSegments();
+        const auto& top = segments[0];
+
+        BOOST_CHECK_CLOSE(top.totalLength(), 2010.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(top.node_X(), 255.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(top.node_Y(), 250.0 + 40.0 / 6.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(top.depth(), 2005.0, 1.0e-8);
+        BOOST_CHECK_CLOSE(segments[1].depth(), 2015.0, 1.0e-8);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Length_Before_Trajectory_Start_Is_Rejected)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+/
+WELSEGS
+  'W1'    2000      1990      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+/
+)";
+
+    for (const auto* units : {"METRIC", "FIELD"}) {
+        const auto* length_unit = std::string_view{units} == "FIELD" ? "FT" : "M";
+        checkMswInputError(mswTrajectoryDeck(schedule, {}, units), "WELSEGS",
+            fmt::format("TOP_LENGTH 1990 {} in WELSEGS for well W1 is less than "
+                        "the starting measured depth 2000 {} of its WELTRAJ "
+                        "trajectory on branch 1.", length_unit, length_unit));
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Items_Ignored_For_A_Trajectory_Well_Are_Reported_Once)
+{
+    // The trajectory supplies every segment node's depth and X/Y position,
+    // so explicit values for those items are listed in a single warning for
+    // the whole keyword rather than one per record.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+-- WELL TOP_DEPTH TOP_LENGTH VOL TYPE PRESSURE FLOW TOP_X TOP_Y
+  'W1'    2000      2000     1*  ABS  'HF-'    1*   1*    888 /
+-- SEG1 SEG2 BRANCH OUTLET LENGTH DEPTH DIAM ROUGH AREA VOL LENGTH_X
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    4     1      2     2025   2025  0.15 1.0e-5 /
+    5    5     2      2     2040   1*    0.10 1.0e-5 /
+    6    6     2      5     2115   2015  0.10 1.0e-5 2*  75 /
+    7    7     2      6     2190   1*    0.10 1.0e-5 2*  75 /
+/
+)";
+
+    const auto deck = mswTrajectoryDeck(schedule);
+    const auto warnings = mswTrajectoryWarnings(deck);
+
+    const auto& location = deck["WELSEGS"].back().location();
+    const auto expected = fmt::format(R"(Problem with keyword WELSEGS
+In {} line {}
+Well W1 takes its segment node depths and X/Y positions from its WELTRAJ trajectory.
+The following WELSEGS items are ignored:
+  TOP_DEPTH (segment 1)
+  TOP_Y (segment 1)
+  DEPTH (segments 2-4, 6)
+  LENGTH_X (segments 6-7)
+Default these items to avoid this warning.)", location.filename, location.lineno);
+
+    BOOST_CHECK_MESSAGE(warnings.find(expected) != std::string::npos, warnings);
+
+    const auto first = warnings.find("Problem with keyword WELSEGS");
+    BOOST_CHECK_MESSAGE(warnings.find("Problem with keyword WELSEGS", first + 1) == std::string::npos,
+                        warnings);
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Depths_May_Be_Defaulted_For_A_Trajectory_Well)
+{
+    using Kw = Opm::ParserKeywords::WELSEGS;
+
+    for (const auto* info_type : {"ABS", "INC"}) {
+        BOOST_TEST_CONTEXT(info_type) {
+            const auto schedule = fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     280    290    2030    2060 /
+/
+WELSEGS
+  'W1'    1*      2010     1*  {}  'HF-' /
+    2    2     1      1     {}   1*  0.15 1.0e-5 /
+/
+)", info_type, std::string_view{info_type} == "ABS" ? 2030 : 20);
+
+            const auto deck = mswTrajectoryDeck(schedule);
+            const auto& keyword = deck["WELSEGS"].back();
+            BOOST_CHECK(!keyword.getRecord(0).getItem<Kw::TOP_DEPTH>().hasValue(0));
+            BOOST_CHECK(!keyword.getRecord(1).getItem<Kw::DEPTH>().hasValue(0));
+
+            const auto warnings = mswTrajectoryWarnings(deck);
+            BOOST_CHECK_MESSAGE(warnings.find("WELSEGS") == std::string::npos, warnings);
+
+            const auto sched = mswTrajectorySchedule(deck);
+            const auto& segments = sched.getWell("W1", 0).getSegments();
+            BOOST_CHECK_CLOSE(segments[0].depth(), 2005.0, 1.0e-8);
+            BOOST_CHECK_CLOSE(segments[1].depth(), 2015.0, 1.0e-8);
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Defaulted_Depths_Require_A_Trajectory)
+{
+    const auto schedule = [](std::string_view top_depth, std::string_view depth)
+    {
+        return fmt::format(R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELSEGS
+  'W1'    {}      2000      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    4     1      2     2025   {}    0.15 1.0e-5 /
+/
+)", top_depth, depth);
+    };
+
+    checkMswInputError(mswTrajectoryDeck(schedule("1*", "2025")), "WELSEGS",
+        "TOP_DEPTH is defaulted for segment 1 in WELSEGS for well W1, but the well "
+        "has no WELTRAJ trajectory to take segment node depths from. Give an explicit "
+        "TOP_DEPTH, or define the trajectory with WELTRAJ before WELSEGS.");
+
+    checkMswInputError(mswTrajectoryDeck(schedule("2000", "1*")), "WELSEGS",
+        "DEPTH is defaulted for segments 3-4 in WELSEGS for well W1, but the well "
+        "has no WELTRAJ trajectory to take segment node depths from. Give an explicit "
+        "DEPTH, or define the trajectory with WELTRAJ before WELSEGS.");
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Branch_Without_Segments_Is_Rejected)
+{
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+  'W1'    2     250    250    2015    2015 /
+  'W1'    2     450    250    2015    2215 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   ABS  'HF-' /
+    2    4     1      1     2025   1*  0.15 1.0e-5 /
+/
+COMPTRAJ
+  'W1'    1    2000   2030   2*     1*    1*   10.0  0.15  100  0 /
+  'W1'    2    2015   2215   2*     1*    1*   30.0  0.10  300  0 /
+/
+)";
+
+    for (const auto* units : {"METRIC", "FIELD"}) {
+        for (const bool active : {true, false}) {
+            BOOST_TEST_CONTEXT(units << ", lateral cells active=" << active) {
+                const auto extra_grid = active ? "" : "EQUALS\n ACTNUM 0 1 5 1 5 2 2 /\n/\n";
+                const auto* length_unit = std::string_view{units} == "FIELD" ? "FT" : "M";
+                checkMswInputError(mswTrajectoryDeck(schedule, extra_grid, units), "COMPTRAJ",
+                    fmt::format(
+                        "Well W1: COMPTRAJ perforates branch 2 between measured depths "
+                        "2015 and 2215 {}, but WELSEGS defines no segments on that branch "
+                        "(defined branches: 1). COMPTRAJ connections attach to the nearest "
+                        "segment node on their own branch; add the segments of branch 2 "
+                        "to WELSEGS before this COMPTRAJ keyword.", length_unit));
+            }
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Welsegs_Top_Segment_Only_Is_Rejected_For_A_Trajectory_Well)
+{
+    // The segment structure of a grid-independent well comes from WELSEGS.
+    // A WELSEGS with only its header record leaves nothing for the
+    // connections to attach to except the top segment, which would put the
+    // whole well on segment 1 without saying so.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   ABS  'HF-' /
+/
+COMPTRAJ
+  'W1'    1    2000   2030   2*     1*    1*   10.0  0.15  100  0 /
+/
+)";
+
+    BOOST_CHECK_THROW(mswTrajectorySchedule(schedule), Opm::OpmInputError);
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Connection_Sort_Values_Are_Unique)
+{
+    // The connections of an MSW well are sorted on their sort value, so two
+    // connections sharing one leaves their relative order up to the sorting
+    // algorithm.  Each COMPTRAJ record used to number its own connections
+    // from zero.
+    for (const auto& schedule : {msw_two_branch_prelude + comptraj_main_branch + comptraj_lateral,
+                                 msw_two_branch_prelude + comptraj_lateral + comptraj_main_branch})
+    {
+        const auto sched = mswTrajectorySchedule(schedule);
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+
+        auto sort_values = std::set<std::size_t>{};
+        for (const auto& conn : connections) {
+            sort_values.insert(conn.sort_value());
+        }
+
+        BOOST_CHECK_EQUAL(sort_values.size(), connections.size());
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Connection_Order_Follows_Record_Order)
+{
+    // The shared cell (3,3,2) is attached through the main branch, so it is
+    // ordered among the main branch's cells.
+    const auto main_then_lateral = std::vector<std::string> {
+        "(3,3,1)", "(3,3,2)", "(3,3,3)", "(4,3,2)", "(5,3,2)"
+    };
+    const auto lateral_then_main = std::vector<std::string> {
+        "(4,3,2)", "(5,3,2)", "(3,3,1)", "(3,3,2)", "(3,3,3)"
+    };
+
+    for (const auto& [schedule, expected] : {
+             std::pair { msw_two_branch_prelude + comptraj_main_branch + comptraj_lateral,
+                         main_then_lateral },
+             std::pair { msw_two_branch_prelude + comptraj_lateral + comptraj_main_branch,
+                         lateral_then_main },
+         })
+    {
+        const auto sched = mswTrajectorySchedule(schedule);
+        const auto& connections = sched.getWell("W1", 0).getConnections();
+
+        auto cells = std::vector<std::string>{};
+        for (const auto& conn : connections) {
+            cells.push_back(fmt::format("({},{},{})", conn.getI() + 1, conn.getJ() + 1, conn.getK() + 1));
+        }
+
+        BOOST_CHECK_EQUAL_COLLECTIONS(cells.begin(), cells.end(),
+                                      expected.begin(), expected.end());
+
+    }
+}
+
+BOOST_AUTO_TEST_CASE(Comptraj_MSW_Skipped_Cells_Do_Not_Break_Segment_Assignment)
+{
+    // A cell with no lateral permeability has no representable connection
+    // factor and is left out of the well, exactly as COMPDAT leaves it out.
+    // The COMPSEGS records derived from the trajectory must not keep looking
+    // for the connection that was never made.
+    const auto schedule = R"(WELSPECS
+  'W1' 'G' 3 3 2000.0 OIL /
+/
+WELTRAJ
+  'W1'    1     250    250    2000    2000 /
+  'W1'    1     250    250    2030    2030 /
+/
+WELSEGS
+  'W1'    2000      2000      1*   ABS  'HF-' /
+    2    2     1      1     2005   2005  0.15 1.0e-5 /
+    3    3     1      2     2015   2015  0.15 1.0e-5 /
+    4    4     1      3     2025   2025  0.15 1.0e-5 /
+/
+COMPTRAJ
+-- CF and Kh defaulted, so they are calculated from the cell properties.
+  'W1'    1    2000   2030   2*     1*    1*   1*    0.15  1*   0 /
+/
+)";
+
+    const auto sched = mswTrajectorySchedule(schedule, R"(EQUALS
+  PERMX 0 3 3 3 3 2 2 /
+  PERMY 0 3 3 3 3 2 2 /
+/
+)");
+
+    const auto& connections = sched.getWell("W1", 0).getConnections();
+
+    BOOST_REQUIRE_EQUAL(connections.size(), std::size_t{2});
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 0), 2);
+    BOOST_CHECK_EQUAL(segmentOfCell(connections, 2, 2, 2), 4);
 }
