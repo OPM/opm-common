@@ -51,6 +51,7 @@
 #include <opm/input/eclipse/Deck/DeckKeyword.hpp>
 #include <opm/input/eclipse/Deck/DeckRecord.hpp>
 #include <opm/input/eclipse/Deck/DeckView.hpp>
+#include <opm/input/eclipse/Deck/value_status.hpp>
 
 #include <opm/input/eclipse/Parser/ParserKeywords/A.hpp>
 #include <opm/input/eclipse/Parser/ParserKeywords/B.hpp>
@@ -80,6 +81,7 @@
 #include <stdexcept>
 #include <utility>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -266,6 +268,20 @@ public:
         }
     }
 
+    // TOPS: one value for each cell of the input box, in the box's order. A
+    // defaulted value leaves its cell unset. With DPGRID the values may cover
+    // the matrix half of the grid only.
+    void assign(const DeckKeyword& keyword, const Box& box)
+    {
+        const auto& data = keyword.getSIDoubleData();
+        const auto& status = keyword.getValueStatus();
+        for (const auto& cell : box.global_index_list()) {
+            if ((cell.data_index < data.size()) && value::has_value(status[cell.data_index])) {
+                this->set(cell.global_index, data[cell.data_index]);
+            }
+        }
+    }
+
     // EQUALS record: one value for the cells of the box.
     void assign(const Box& box, const double value)
     {
@@ -335,8 +351,43 @@ private:
     }
 };
 
+// TOPS takes one value for each cell of its input box: the whole grid, or the
+// current BOX. With DPGRID in a dual-porosity run it may give the matrix layers
+// only, as ZCORN may.
+void checkTOPSCount(const DeckKeyword& keyword, const Box& box,
+                    const GridDims& dims, const bool matrixHalf)
+{
+    const auto values = keyword.getSIDoubleData().size();
+    const auto cells = box.size();
+    if ((values == cells) || (matrixHalf && box.isGlobal() && (2 * values == cells))) {
+        return;
+    }
+
+    const auto count = [](const std::size_t n, const std::string_view noun) {
+        return fmt::format("{} {}{}", n, noun, (n == 1) ? "" : "s");
+    };
+    std::string msg = box.isGlobal()
+        ? fmt::format("TOPS gives {}, but the grid has {}",
+                      count(values, "value"), count(cells, "cell"))
+        : fmt::format("TOPS gives {}, but BOX {} {} {} {} {} {} has {}",
+                      count(values, "value"),
+                      box.I1() + 1, box.I2() + 1, box.J1() + 1,
+                      box.J2() + 1, box.K1() + 1, box.K2() + 1,
+                      count(cells, "cell"));
+    if (matrixHalf && box.isGlobal()) {
+        msg += fmt::format(", or {} with DPGRID", count(cells / 2, "matrix cell"));
+    }
+    msg += ".\nTOPS takes one value for each cell of the current input box.";
+    if (box.isGlobal()) {
+        msg += fmt::format(" To give the top layer only, "
+                           "put TOPS inside BOX 1 {} 1 {} 1 1 / ... ENDBOX.",
+                           dims.getNX(), dims.getNY());
+    }
+    throw OpmInputError(msg, keyword.location());
+}
+
 // Reads DX, DY, DZ and TOPS from the GRID section, in that order, honouring
-// BOX for the EQUALS records. The arrays are not yet completed.
+// BOX for TOPS and the EQUALS records. The arrays are not yet completed.
 std::array<CartesianArray, 4> readCartesianArrays(const Deck& deck, const GridDims& dims)
 {
     auto arrays = std::array {
@@ -353,6 +404,10 @@ std::array<CartesianArray, 4> readCartesianArrays(const Deck& deck, const GridDi
     };
 
     const auto& length = deck.getActiveUnitSystem().parse("Length");
+
+    const bool matrixHalf = (dims.getNZ() % 2 == 0)
+        && deck.hasKeyword<ParserKeywords::DPGRID>()
+        && PorosityModel{ deck }.dualContinuum();
 
     Box box(dims,
             [](const std::size_t) { return true; },
@@ -379,6 +434,10 @@ std::array<CartesianArray, 4> readCartesianArrays(const Deck& deck, const GridDi
                     array->assign(recordBox, length.convertRawToSi(value));
                 }
             }
+        }
+        else if (name == ParserKeywords::TOPS::keywordName) {
+            checkTOPSCount(keyword, box, dims, matrixHalf);
+            arrays[3].assign(keyword, box);
         }
         else if (auto array = find(name); array != arrays.end()) {
             array->assign(keyword);
@@ -1623,7 +1682,6 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
 
         const std::vector<double>& drv     = deck.get<ParserKeywords::DRV>().back().getSIDoubleData();
         const std::vector<double>& dthetav = deck.get<ParserKeywords::DTHETAV>().back().getSIDoubleData();
-        const std::vector<double>& tops    = deck.get<ParserKeywords::TOPS>().back().getSIDoubleData();
         OpmLog::info(fmt::format("\nCreating {} grid from keywords DRV, DTHETAV, DZV and TOPS", kind));
 
         if (drv.size() != this->getNX())
@@ -1649,8 +1707,12 @@ EclipseGrid::EclipseGrid(const Deck& deck, const int * actnum)
                 std::fill_n(dz.begin() + k*area, area, dzv[k]);
         }
 
-        if (tops.size() != (this->getNX() * this->getNY()))
-            throw std::invalid_argument("TOPS keyword should have exactly " + std::to_string( this->getNX() * this->getNY() ) + " elements");
+        // TOPS is read as for a Cartesian grid; the layers below the top layer
+        // take their depths from DZ.
+        auto topsArray = std::move(readCartesianArrays(deck, *this)[3]);
+        topsArray.complete(&dz);
+        const std::vector<double> tops(topsArray.values().begin(),
+                                       topsArray.values().begin() + area);
 
         {
             double total_angle = std::accumulate(dthetav.begin(), dthetav.end(), 0.0);
