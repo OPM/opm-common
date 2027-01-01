@@ -85,9 +85,9 @@ public:
     {
         using field_type = typename Vector::field_type;
 
-        const auto compositionTotal = validateInputs(K, z);
+        const auto [compositionTotal, hasNonVolatile] = validateInputs(K, z);
 
-        if (const auto endpoint = singlePhaseEndpoint(K, z, compositionTotal)) {
+        if (const auto endpoint = singlePhaseEndpoint(K, z, compositionTotal, hasNonVolatile)) {
             return reportSolution(static_cast<field_type>(*endpoint), verbosity, " (endpoint)");
         }
 
@@ -106,14 +106,15 @@ private:
     /*!
      * \brief Reject input that has no determinate phase split.
      *
-     * \return The sum of the overall mole fractions.
+     * \return The composition total and whether a non-volatile component is present.
      */
     template <class Vector>
-    static WorkingScalar<Vector> validateInputs(const Vector& K, const Vector& z)
+    static std::pair<WorkingScalar<Vector>, bool> validateInputs(const Vector& K, const Vector& z)
     {
         validateSizes(K, z);
 
         bool allRatiosAreOne = true;
+        bool hasNonVolatile = false;
         WorkingScalar<Vector> compositionTotal = 0;
         for (std::size_t compIdx = 0; compIdx < K.size(); ++compIdx) {
             if (!std::isfinite(z[compIdx])) {
@@ -133,6 +134,7 @@ private:
                                 "component {}",
                                 compIdx));
             }
+            hasNonVolatile = hasNonVolatile || (K[compIdx] == 0);
             allRatiosAreOne = allRatiosAreOne && (K[compIdx] == 1);
         }
 
@@ -148,7 +150,7 @@ private:
                             "ratios are one");
         }
 
-        return compositionTotal;
+        return {compositionTotal, hasNonVolatile};
     }
 
     //! \brief Reject vectors that are empty or differ in length.
@@ -203,13 +205,17 @@ private:
      */
     template <class Vector>
     static std::optional<WorkingScalar<Vector>>
-    singlePhaseEndpoint(const Vector& K, const Vector& z, WorkingScalar<Vector> compositionTotal)
+    singlePhaseEndpoint(const Vector& K,
+                        const Vector& z,
+                        WorkingScalar<Vector> compositionTotal,
+                        bool hasNonVolatile)
     {
         using field_type = WorkingScalar<Vector>;
         if (residual(K, field_type {0}, z, compositionTotal).first <= 0) {
             return field_type {1};
         }
-        if (residual(K, field_type {1}, z, compositionTotal).first >= 0) {
+        // A present component with K = 0 rules out all vapour and gives g a pole at V = 1.
+        if (!hasNonVolatile && residual(K, field_type {1}, z, compositionTotal).first >= 0) {
             return field_type {0};
         }
         return std::nullopt;
@@ -274,7 +280,7 @@ private:
             const auto delta = r / negativeSlope;
             V += delta;
 
-            if (!(V >= Vmin && V <= Vmax)) {
+            if (!(V > Vmin && V < Vmax)) {
                 if (verbosity == 3 || verbosity == 4) {
                     OpmLog::debug(fmt::format("V = {} is not within the range [Vmin, Vmax], "
                                               "solve using Bisection method!", V));

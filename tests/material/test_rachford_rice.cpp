@@ -37,6 +37,7 @@
 #include <dune/common/fvector.hh>
 
 #include <array>
+#include <cfenv>
 #include <cmath>
 #include <cstddef>
 #include <limits>
@@ -231,6 +232,20 @@ BOOST_AUTO_TEST_CASE(NegativeZeroRatio)
 
     BOOST_CHECK_CLOSE_FRACTION(Opm::RachfordRice::solve(K, z), 0.75, 1e-12);
 }
+
+#ifdef FE_DIVBYZERO
+BOOST_AUTO_TEST_CASE(NonVolatileEndpoint)
+{
+    const Dune::FieldVector<double, 4> K {0.01, 15.0, 0.0, 0.0};
+    const Dune::FieldVector<double, 4> z {0.72, 0.26, 0.01, 0.01};
+
+    std::feclearexcept(FE_DIVBYZERO);
+    const double liquid = Opm::RachfordRice::solve(K, z);
+    BOOST_CHECK_EQUAL(std::fetestexcept(FE_DIVBYZERO), 0);
+    BOOST_CHECK_GT(liquid, 0.0);
+    BOOST_CHECK_LT(liquid, 1.0);
+}
+#endif
 
 BOOST_AUTO_TEST_CASE(SinglePhaseLimits)
 {
