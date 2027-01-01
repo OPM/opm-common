@@ -39,6 +39,8 @@
 
 #include <external/resinsight/LibGeometry/cvfBoundingBox.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <map>
 
@@ -46,10 +48,12 @@ namespace external {
 
  RigEclipseWellLogExtractor::RigEclipseWellLogExtractor( const RigWellPath* wellpath,
                                                          const Opm::EclipseGrid& grid,
-                                                         cvf::ref<cvf::BoundingBoxTree>& cellSearchTree )
+                                                         cvf::ref<cvf::BoundingBoxTree> cellSearchTree,
+                                                         double lengthThreshold )
     : RigWellLogExtractor( wellpath, "" )
       ,m_grid(grid)
       ,m_cellSearchTree(cellSearchTree)
+      ,m_lengthThreshold(lengthThreshold)
 {
     calculateIntersection();
 }
@@ -61,7 +65,7 @@ void RigEclipseWellLogExtractor::calculateIntersection()
 
     if ( m_wellPathGeometry->wellPathPoints().empty() ) return;
 
-    buildCellSearchTree();
+    const double tolerance = m_lengthThreshold;
 
     for ( std::size_t wpp = 0; wpp < m_wellPathGeometry->wellPathPoints().size() - 1; ++wpp )
     {
@@ -92,7 +96,7 @@ void RigEclipseWellLogExtractor::calculateIntersection()
         double md1 = m_wellPathGeometry->measuredDepths()[wpp];
         double md2 = m_wellPathGeometry->measuredDepths()[wpp + 1];
 
-        insertIntersectionsInMap( intersections, p1, md1, p2, md2, &uniqueIntersections );
+        insertIntersectionsInMap( intersections, p1, md1, p2, md2, tolerance, &uniqueIntersections );
     }
 
     this->populateReturnArrays( uniqueIntersections );
@@ -199,17 +203,16 @@ void RigEclipseWellLogExtractor::hexCornersOpmToResinsight( cvf::Vec3d hexCorner
 }
 
 // Modified version of ApplicationLibCode\ReservoirDataModel\RigMainGrid.cpp
-void RigEclipseWellLogExtractor::buildCellSearchTree()
+cvf::ref<cvf::BoundingBoxTree>
+RigEclipseWellLogExtractor::createCellSearchTree(const Opm::EclipseGrid& grid)
 {
-    if (m_cellSearchTree.isNull()) {
+    auto nx = grid.getNX();
+    auto ny = grid.getNY();
+    auto nz = grid.getNZ();
 
-        auto nx = m_grid.getNX();
-        auto ny = m_grid.getNY();
-        auto nz = m_grid.getNZ();
-
-        std::size_t cellCount = nx * ny * nz;
-        std::vector<std::size_t>           cellIndicesForBoundingBoxes;
-        std::vector<cvf::BoundingBox> cellBoundingBoxes;
+    std::size_t cellCount = nx * ny * nz;
+    std::vector<std::size_t> cellIndicesForBoundingBoxes;
+    std::vector<cvf::BoundingBox> cellBoundingBoxes;
 
 // #pragma omp parallel
 //         {
@@ -226,10 +229,10 @@ void RigEclipseWellLogExtractor::buildCellSearchTree()
 
 // #pragma omp for
             for (int cIdx = 0; cIdx < (int)cellCount; ++cIdx) {
-                const auto[i,j,k] = m_grid.getIJK(cIdx);
+                const auto[i,j,k] = grid.getIJK(cIdx);
                 cvf::BoundingBox cellBB;
                 for (std::size_t l = 0; l < 8; l++) {
-                     cornerPointArray = m_grid.getCornerPos(i,j,k,l);
+                     cornerPointArray = grid.getCornerPos(i,j,k,l);
                      cornerPoint = cvf::Vec3d(cornerPointArray[0], cornerPointArray[1], cornerPointArray[2]);
                      cellBB.add(cornerPoint);
                 }
@@ -251,9 +254,9 @@ void RigEclipseWellLogExtractor::buildCellSearchTree()
              cellBoundingBoxes.insert( cellBoundingBoxes.end(), threadBoundingBoxes.begin(), threadBoundingBoxes.end() );
         //  }
     // } #pragma omp parallel
-         m_cellSearchTree = new cvf::BoundingBoxTree;
-         m_cellSearchTree->buildTreeFromBoundingBoxes( cellBoundingBoxes, &cellIndicesForBoundingBoxes );
-    }
+    cvf::ref<cvf::BoundingBoxTree> cellSearchTree { new cvf::BoundingBoxTree };
+    cellSearchTree->buildTreeFromBoundingBoxes( cellBoundingBoxes, &cellIndicesForBoundingBoxes );
+    return cellSearchTree;
 }
 
 // From ApplicationLibCode\ReservoirDataModel\RigMainGrid.cpp
@@ -272,8 +275,4 @@ std::vector<std::size_t> RigEclipseWellLogExtractor::findCloseCellIndices( const
     return closeCells;
 }
 
- cvf::ref<cvf::BoundingBoxTree> RigEclipseWellLogExtractor::getCellSearchTree()
- {
-    return m_cellSearchTree;
- }
  } //namespace external
