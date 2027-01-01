@@ -103,6 +103,66 @@ bool ScheduleState::save() const {
     return this->m_save_step;
 }
 
+void throwScheduleStateNotHeld()
+{
+    throw std::logic_error("This process holds only part of the schedule, "
+                           "and not the data of this report step");
+}
+
+ScheduleState ScheduleState::reduced() const
+{
+    auto state = ScheduleState{};
+    state.m_start_time = this->m_start_time;
+    state.m_end_time = this->m_end_time;
+    state.m_sim_step = this->m_sim_step;
+    state.m_month_num = this->m_month_num;
+    state.m_year_num = this->m_year_num;
+    state.m_first_in_month = this->m_first_in_month;
+    state.m_first_in_year = this->m_first_in_year;
+    state.m_save_step = this->m_save_step;
+    state.m_tuning = this->m_tuning;
+    state.m_tuning_dp = this->m_tuning_dp;
+    state.m_nupcol = this->m_nupcol;
+    state.m_events = this->m_events;
+    state.m_message_limits = this->m_message_limits;
+    state.m_whistctl_mode = this->m_whistctl_mode;
+    state.m_sumthin = this->m_sumthin;
+    state.m_rptonly = this->m_rptonly;
+    state.m_lgr_active = this->m_lgr_active;
+    state.aqufluxs = this->aqufluxs;
+    state.bcstate = this->bcstate;
+    state.target_wellpi = this->target_wellpi;
+    state.next_tstep = this->next_tstep;
+    state.rescoup = this->rescoup;
+    state.rpt_config = this->rpt_config;
+    state.rft_config = this->rft_config;
+    state.rst_config = this->rst_config;
+    state.oilvap = this->oilvap;
+    state.bhp_defaults = this->bhp_defaults;
+    state.source = this->source;
+    state.wcycle = this->wcycle;
+    state.markReduced();
+    return state;
+}
+
+void ScheduleState::markReduced()
+{
+    this->m_reduced = true;
+    this->vfpprod.setNotHeld();
+    this->vfpinj.setNotHeld();
+    this->gptable.setNotHeld();
+    this->groups.setNotHeld();
+    this->wells.setNotHeld();
+    this->satelliteProduction.setNotHeld();
+    this->satelliteInjection.setNotHeld();
+    this->injectionNetwork.setNotHeld();
+    this->wseed.setNotHeld();
+    this->inj_streams.setNotHeld();
+    this->group_gas_inj_streams.setNotHeld();
+    this->well_gas_inj_streams.setNotHeld();
+    this->well_oil_inj_streams.setNotHeld();
+}
+
 ScheduleState::ScheduleState(const time_point& t1)
     : m_start_time(t1)
     , m_first_in_month(true)
@@ -306,10 +366,12 @@ void ScheduleState::update_geo_keywords(std::vector<DeckKeyword> geo_keywords) {
 }
 
 std::vector<DeckKeyword>& ScheduleState::geo_keywords() {
+    this->checkHeld();
     return this->m_geo_keywords;
 }
 
 const std::vector<DeckKeyword>& ScheduleState::geo_keywords() const {
+    this->checkHeld();
     return this->m_geo_keywords;
 }
 
@@ -534,18 +596,22 @@ const Events& ScheduleState::events() const {
 }
 
 WellGroupEvents& ScheduleState::wellgroup_events() {
+    this->checkHeld();
     return this->m_wellgroup_events;
 }
 
 const WellGroupEvents& ScheduleState::wellgroup_events() const {
+    this->checkHeld();
     return this->m_wellgroup_events;
 }
 
 WellCompletionEvents& ScheduleState::wellcompletion_events() {
+    this->checkHeld();
     return this->m_wellcompletion_events;
 }
 
 const WellCompletionEvents& ScheduleState::wellcompletion_events() const {
+    this->checkHeld();
     return this->m_wellcompletion_events;
 }
 

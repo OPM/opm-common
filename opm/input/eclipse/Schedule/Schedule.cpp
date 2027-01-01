@@ -448,7 +448,11 @@ namespace Opm {
     }
 
     time_point Schedule::getStartTime() const {
-        return this->m_sched_deck[0].start_time();
+        // A partial schedule has no schedule keywords, but the first report
+        // step starts at the same time.
+        return this->isPartial()
+            ? this->snapshots.front().start_time()
+            : this->m_sched_deck[0].start_time();
     }
 
     time_point Schedule::getEndTime() const {
@@ -2603,6 +2607,9 @@ File {} line {}.)", pattern, location.keyword, location.filename, location.linen
 
         std::vector<Well *> unique_wells;
         for (std::size_t step = reportStep; step < this->snapshots.size(); step++) {
+            if (! this->hasReportStep(step)) {
+                continue;
+            }
             auto& well = this->snapshots[step].wells.get(well_name);
             if (unique_wells.empty() || (!(*unique_wells.back() == well)))
                 unique_wells.push_back( &well );
@@ -3420,6 +3427,21 @@ bool Schedule::cmp(const Schedule& sched1, const Schedule& sched2, std::size_t r
 
 const ScheduleState& Schedule::back() const {
     return this->snapshots.back();
+}
+
+void Schedule::dropReportSteps(const std::size_t begin, const std::size_t end)
+{
+    if (! this->isPartial() || this->snapshots.empty()) {
+        return;
+    }
+
+    const auto stop = std::min(end, this->snapshots.size() - 1);
+    for (std::size_t step = begin; step < stop; ++step) {
+        if (this->m_held[step]) {
+            this->snapshots[step] = this->snapshots[step].reduced();
+            this->m_held[step] = false;
+        }
+    }
 }
 
 const ScheduleState& Schedule::operator[](std::size_t index) const {
