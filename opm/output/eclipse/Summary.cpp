@@ -4171,6 +4171,7 @@ static const auto funs = std::unordered_map<std::string, ofun> {
 
 static const auto single_values_units = UnitTable {
     {"TCPU"     , Opm::UnitSystem::measure::runtime },
+    {"EFF_TCPU" , Opm::UnitSystem::measure::runtime },
     {"ELAPSED"  , Opm::UnitSystem::measure::identity },
     {"NEWTON"   , Opm::UnitSystem::measure::identity },
     {"NLINERS"  , Opm::UnitSystem::measure::identity },
