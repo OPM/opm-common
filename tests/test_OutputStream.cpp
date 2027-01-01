@@ -2671,6 +2671,60 @@ BOOST_AUTO_TEST_CASE(LGR_SingleGrid)
     }
 }
 
+BOOST_AUTO_TEST_CASE(LGR_PlainVectorsAfterLGRVector)
+{
+    // A plain vector added after an LGR vector, as the summary writer does,
+    // keeps LGRS/NUMLX/NUMLY/NUMLZ as long as KEYWORDS.
+
+    using SMSpec = ::Opm::EclIO::OutputStream::SummarySpecification;
+    using lgr = Opm::EclIO::lgr_info;
+
+    const auto rset     = RSet("LGRFIRST");
+    const auto fmt      = ::Opm::EclIO::OutputStream::Formatted{ false };
+    const auto cartDims = std::array<int,3>{ 10, 10, 5 };
+
+    {
+        auto prm = SMSpec::Parameters{};
+        prm.add("LBPR",  ":+:+:+:+", 5, "BARSA", lgr{"LGR1", {1, 2, 3}});
+        prm.add("FOPR",  ":+:+:+:+", 0, "SM3/DAY");
+        prm.add("WOPR",  "PROD01",   0, "SM3/DAY");
+
+        auto smspec = SMSpec {
+            rset, fmt, SMSpec::UnitConvention::Metric, cartDims,
+            noRestart(),
+            start(2020, 1, 1, 0, 0, 0),
+            start(2020, 1, 1, 0, 0, 0)
+        };
+
+        smspec.write(prm, false, 1, 0);
+    }
+
+    auto smspec = ::Opm::EclIO::EclFile{
+        ::Opm::EclIO::OutputStream::outputFileName(rset, "SMSPEC")
+    };
+    smspec.loadData();
+
+    const auto& L = smspec.get<std::string>("LGRS");
+    const auto& X = smspec.get<int>("NUMLX");
+    const auto& Y = smspec.get<int>("NUMLY");
+    const auto& Z = smspec.get<int>("NUMLZ");
+    BOOST_CHECK_EQUAL(smspec.get<std::string>("KEYWORDS").size(), 3u);
+    BOOST_CHECK_EQUAL(L.size(), 3u);
+    BOOST_CHECK_EQUAL(X.size(), 3u);
+    BOOST_CHECK_EQUAL(Y.size(), 3u);
+    BOOST_CHECK_EQUAL(Z.size(), 3u);
+
+    BOOST_CHECK_EQUAL(L[0], "LGR1");
+    BOOST_CHECK_EQUAL(L[1], "");
+    BOOST_CHECK_EQUAL(L[2], "");
+    BOOST_CHECK_EQUAL(X[0], 1);
+    BOOST_CHECK_EQUAL(Y[0], 2);
+    BOOST_CHECK_EQUAL(Z[0], 3);
+    BOOST_CHECK_EQUAL(X[2], 0);
+    BOOST_CHECK_EQUAL(Y[2], 0);
+    BOOST_CHECK_EQUAL(Z[2], 0);
+}
+
 BOOST_AUTO_TEST_CASE(LGR_TwoGrids)
 {
     // Verify LGRVEC and LGRTIMES for two LGRs:
