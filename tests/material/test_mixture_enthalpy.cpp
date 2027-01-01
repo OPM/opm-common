@@ -841,3 +841,80 @@ BOOST_AUTO_TEST_CASE(EnthalpyModelNames)
     BOOST_CHECK_EQUAL(Opm::enthalpyModelToString(Opm::EnthalpyModel::eos_departure),
                       "eos_departure");
 }
+
+namespace {
+
+using PlainStateF1 = Opm::CompositionalFluidState<Scalar, FluidSystemF1>;
+
+// a state of plain doubles with the composition x in the phase phaseIdx
+PlainStateF1 plainState(const double pressure, const double temperature, const unsigned phaseIdx,
+                        const std::array<double, numComponentsF1>& x)
+{
+    PlainStateF1 state;
+    state.setEosRegionIndex(0);
+    state.setTemperature(temperature);
+    state.setPressure(FluidSystemF1::oilPhaseIdx, pressure);
+    state.setPressure(FluidSystemF1::gasPhaseIdx, pressure);
+    for (int compIdx = 0; compIdx < numComponentsF1; ++compIdx) {
+        state.setMoleFraction(phaseIdx, compIdx, x[compIdx]);
+    }
+    return state;
+}
+
+} // namespace
+
+// The partial molar enthalpies of the phases of the two-phase anchor: the Euler relation (the molar enthalpy of the phase is the
+// sum of x_i H_i, since the enthalpy of a phase is homogeneous of degree one in the mole numbers), and the derivative of
+// n h with respect to n_i by central differences.
+BOOST_AUTO_TEST_CASE(PartialMolarEnthalpiesAreTheDerivativesOfTheMoleNumbers)
+{
+    FlashCase<numComponentsF1> testCase{"partial enthalpy anchor", f1Pressure, Opm::FlashTest::f1Temperature, f1Z};
+    const auto outcome = runFlash<FluidSystemF1, EvaluationF1>(testCase);
+    BOOST_REQUIRE(outcome.summary.L > 0. && outcome.summary.L < 1.);
+    const auto cpTable = Opm::FlashTest::f1CpTable();
+    const double T = Opm::FlashTest::f1Temperature;
+
+    for (const unsigned phaseIdx : {static_cast<unsigned>(FluidSystemF1::oilPhaseIdx),
+                                    static_cast<unsigned>(FluidSystemF1::gasPhaseIdx)}) {
+        const auto x = phaseComposition<FluidSystemF1>(outcome.state, phaseIdx);
+        const auto H = EnthalpyF1::partialMolarEnthalpies(outcome.state, phaseIdx, phaseIdx, cpTable);
+
+        // Euler
+        const auto state = plainState(f1Pressure, T, phaseIdx, x);
+        const double h = Opm::getValue(EnthalpyF1::departurePhaseEnthalpy(state, phaseIdx, phaseIdx, cpTable));
+        double sum = 0.;
+        for (int compIdx = 0; compIdx < numComponentsF1; ++compIdx) {
+            sum += x[compIdx] * H[compIdx];
+        }
+        BOOST_CHECK_CLOSE(sum, h, 1e-8); // [%]
+
+        // central differences of n h(x = n / sum n) in the mole number of each component
+        for (int compIdx = 0; compIdx < numComponentsF1; ++compIdx) {
+            const double eps = 1e-6;
+            double nh[2];
+            for (int side = 0; side < 2; ++side) {
+                auto n = x;
+                n[compIdx] += (side == 0 ? -eps : eps);
+                const double total = n[0] + n[1];
+                std::array<double, numComponentsF1> xs{n[0] / total, n[1] / total};
+                const auto s = plainState(f1Pressure, T, phaseIdx, xs);
+                nh[side] = total * Opm::getValue(EnthalpyF1::departurePhaseEnthalpy(s, phaseIdx, phaseIdx, cpTable));
+            }
+            const double fd = (nh[1] - nh[0]) / (2. * eps);
+            BOOST_CHECK_CLOSE(H[compIdx], fd, 1e-4); // [%]
+        }
+    }
+}
+
+// Where the departure vanishes (a dilute gas) the partial enthalpy of a component is its own enthalpy integral: it carries the
+// datum of the component, so that a shift of the datum of one component shifts only its partial enthalpy.
+BOOST_AUTO_TEST_CASE(PartialMolarEnthalpyOfADiluteGasIsTheEnthalpyIntegral)
+{
+    const double T = 400.;
+    const auto cpTable = Opm::FlashTest::f1CpTable();
+    const auto state = plainState(10., T, FluidSystemF1::gasPhaseIdx, {0.3, 0.7});
+    const auto H = EnthalpyF1::partialMolarEnthalpies(state, FluidSystemF1::gasPhaseIdx, FluidSystemF1::gasPhaseIdx, cpTable);
+    for (int compIdx = 0; compIdx < numComponentsF1; ++compIdx) {
+        BOOST_CHECK_CLOSE(H[compIdx], cpTable[compIdx].enthalpyIntegral(T), 1e-3); // [%]
+    }
+}
