@@ -1,17 +1,35 @@
 name: Verify manual labels
 
 on:
-  pull_request_target:
-      types: [opened, labeled, unlabeled, synchronize]
+  pull_request:
+      types: [opened, reopened, synchronize, labeled, unlabeled]
+
+permissions: {}
 
 jobs:
   dispatch:
     runs-on: ubuntu-latest
     steps:
     - name: Verify labels
-      uses: jesusvasquez333/verify-pr-label-action@v1.4.0
-      with:
-        github-token: '${{ secrets.GITHUB_TOKEN }}'
-        valid-labels: 'manual:bugfix, manual:enhancement, manual:new-feature, manual:irrelevant'
-        disable-reviews: 'true'
-        pull-request-number: '${{ github.event.pull_request.number }}'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        AUTHOR: ${{ github.event.pull_request.user.login }}
+        ACTION: ${{ github.event.action }}
+        LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+      run: |
+        # Only authors with triage permission can set labels. The event's
+        # author_association shows private organization members as
+        # CONTRIBUTOR, so ask for the permission instead.
+        if [ "$ACTION" != labeled ] && [ "$ACTION" != unlabeled ]; then
+          role=$(gh api "repos/$REPO/collaborators/$AUTHOR/permission" --jq .role_name)
+          case "$role" in
+            triage|write|maintain|admin) ;;
+            *) echo "Author cannot set labels ($role), not checked"; exit 0 ;;
+          esac
+        fi
+        valid='["manual:bugfix", "manual:enhancement", "manual:new-feature", "manual:irrelevant"]'
+        if ! jq -e --argjson valid "$valid" 'any(.[]; . as $l | $valid | index($l))' <<< "$LABELS" > /dev/null; then
+          echo "::error::The PR needs one of the labels $valid"
+          exit 1
+        fi
