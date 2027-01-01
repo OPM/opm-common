@@ -1,0 +1,55 @@
+{
+  "name": "SPHYST",
+  "sections": ["PROPS"],
+  "size": 1,
+  "items": [
+    {
+      "item": 1,
+      "name": "AlphaSP",
+      "value_type": "DOUBLE",
+      "default": 0.0,
+      "min": 0.0,
+      "max": 1.0,
+      "dimension": "1",
+      "comment": "0 <= AlphaSP <= 1"
+    },
+    {
+      "item": 2,
+      "name": "BetaSP",
+      "value_type": "DOUBLE",
+      "default": 0.0,
+      "min": 0.0,
+      "dimension": "1",
+      "comment": "BetaSP >= 0"
+    },
+    {
+      "item": 3,
+      "name": "GammaSP",
+      "value_type": "DOUBLE",
+      "default": 0.0,
+      "min": -2.0,
+      "max": 3.0,
+      "dimension": "1",
+      "comment": "-2 <= GammaSP <= 3"
+    },
+    {
+      "item": 4,
+      "name": "ShiftSP",
+      "value_type": "DOUBLE",
+      "default": 0.0,
+      "min": 0.0,
+      "max": 1000.0,
+      "dimension": "1",
+      "comment": "0 = Spiteri model; > 0 = Land parameter C for the Carlson model (flowing saturation formulation)"
+    },
+    {
+      "item": 5,
+      "name": "REMOB_FAC",
+      "value_type": "DOUBLE",
+      "default": 1.0,
+      "min": 0.0,
+      "dimension": "1",
+      "comment": "REMOB_FAC > 0, typically 1-2; multiplies BetaSP and adjusts GammaSP (1 = no remobilization)"
+    }
+  ]
+}
