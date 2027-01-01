@@ -44,6 +44,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <map>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -222,12 +223,14 @@ namespace {
 
                 if (segment_number == 0) {
                     throw std::runtime_error {
-                        fmt::format("Connection ({},{},{}) for well {} cannot "
-                                    "be allocated to a well segment based on MD",
+                        fmt::format("Connection ({},{},{}) of well {} cannot "
+                                    "be attached to a segment: WELSEGS defines "
+                                    "no segments on branch {}.",
                                     compseg.m_i + 1,
                                     compseg.m_j + 1,
                                     compseg.m_k + 1,
-                                    well_name)
+                                    well_name,
+                                    compseg.m_branch_number)
                     };
                 }
 
@@ -433,33 +436,31 @@ Well: {}, connection: ({},{},{}))", well_name, I+1, J+1 , K+1);
     }
 
     std::vector<Record>
-    compsegsFromTrajectory(std::string_view                                     well_name,
-                           const std::vector<Opm::Compsegs::TrajectorySegment>& trajectory_segments,
-                           const Opm::WellSegments&                             segments)
+    compsegsFromTrajectory(std::string_view                                        well_name,
+                           const std::vector<Opm::Compsegs::TrajectoryConnection>& trajectory_connections,
+                           const Opm::WellSegments&                                segments,
+                           const std::size_t                                       sequence_index_offset)
     {
         auto compsegs = std::vector<Record> {};
+        compsegs.reserve(trajectory_connections.size());
 
-        compsegs.reserve(trajectory_segments.size());
-
-        for (const auto& trajectory_point : trajectory_segments) {
+        for (const auto& trajectory_point : trajectory_connections) {
             // Defaulted values:
             const auto direction = Opm::Connection::Direction::X;
-            const auto center_depth = 0.0;
             // Thermal length (COMPSEGS item 10); left unset here, then filled
             // in process_compsegs_records().
             const auto thermal_length = std::optional<double>{};
             const auto segment_number = 0;
-            const auto branch = 1;
 
-            const auto seqIndex = compsegs.size();
+            const auto seqIndex = sequence_index_offset + compsegs.size();
 
             compsegs.emplace_back(trajectory_point.ijk[0],
                                   trajectory_point.ijk[1],
                                   trajectory_point.ijk[2],
-                                  branch,
+                                  trajectory_point.branch,
                                   trajectory_point.startMD, trajectory_point.endMD,
                                   direction,
-                                  center_depth,
+                                  trajectory_point.centerTVD,
                                   thermal_length,
                                   segment_number, seqIndex);
         }
@@ -467,6 +468,78 @@ Well: {}, connection: ({},{},{}))", well_name, I+1, J+1 , K+1);
         processCOMPSEGS__(well_name, segments, compsegs);
 
         return compsegs;
+    }
+
+    // A cell crossed by several branches, or several times by one branch,
+    // has a single connection, attached to a single segment.  It is attached
+    // through the crossing on the lowest branch and, on that branch, through
+    // the one entering the cell at the lowest measured depth.  A cell shared
+    // by a lateral and the branch it leaves is thereby attached through that
+    // branch, as in ResInsight's COMPSEGS export, whatever the order of the
+    // COMPTRAJ records.
+    //
+    // Returns one record per cell crossed by 'compsegs'.  If the crossing
+    // through which the cell's connection is already attached is preferred,
+    // the record reproduces that attachment, including the connection's
+    // position in the connection order.  Only its defaulted thermal length
+    // then follows the connection's current direction.
+    std::vector<Record>
+    preferredTrajectoryCrossings(const std::vector<Record>&  compsegs,
+                                 const Opm::WellConnections& connections,
+                                 const Opm::WellSegments&    segments)
+    {
+        const auto preference = [](const Record& crossing)
+        {
+            return std::pair { crossing.m_branch_number, crossing.m_distance_start };
+        };
+
+        const auto current_crossing = [&connections, &segments](const Record& compseg)
+            -> std::optional<Record>
+        {
+            const auto conn = std::ranges::find_if(connections,
+                [&compseg](const Opm::Connection& c)
+                { return c.sameCoordinate(compseg.m_i, compseg.m_j, compseg.m_k); });
+
+            if ((conn == connections.end()) || !conn->attachedToSegment() ||
+                !conn->perf_range().has_value() ||
+                (segments.segmentNumberToIndex(conn->segment()) < 0))
+            {
+                return std::nullopt;
+            }
+
+            const auto& [start, end] = *conn->perf_range();
+
+            return Record {
+                compseg.m_i, compseg.m_j, compseg.m_k,
+                segments.getFromSegmentNumber(conn->segment()).branchNumber(),
+                start, end,
+                Opm::Connection::Direction::X,
+                conn->depth(),
+                std::nullopt,
+                conn->segment(),
+                conn->sort_value()
+            };
+        };
+
+        auto preferred = std::vector<Record>{};
+        auto cell_slot = std::map<std::array<int, 3>, std::size_t>{};
+
+        for (const auto& compseg : compsegs) {
+            const auto [slot, is_new] =
+                cell_slot.try_emplace({ compseg.m_i, compseg.m_j, compseg.m_k },
+                                      preferred.size());
+
+            if (is_new) {
+                preferred.push_back(current_crossing(compseg).value_or(compseg));
+            }
+
+            auto& best = preferred[slot->second];
+            if (preference(compseg) < preference(best)) {
+                best = compseg;
+            }
+        }
+
+        return preferred;
     }
 
     // ---------------------------------------------------------------------------
@@ -659,17 +732,20 @@ namespace Opm::Compsegs {
     }
 
     WellConnections
-    getConnectionsAndSegmentsFromTrajectory(std::string_view                      well_name,
-                                            const std::vector<TrajectorySegment>& trajectory_segments,
-                                            const WellSegments&                   segments,
-                                            const WellConnections&                input_connections,
-                                            const ScheduleGrid&                   grid,
-                                            const KeywordLocation&                location,
-                                            const ParseContext&                   parseContext,
-                                            ErrorGuard&                           errors)
+    getConnectionsToSegmentsFromTrajectory(std::string_view                         well_name,
+                                           const std::vector<TrajectoryConnection>& trajectory_connections,
+                                           const std::size_t                         sequence_index_offset,
+                                           const WellSegments&                      segments,
+                                           const WellConnections&                   input_connections,
+                                           const ScheduleGrid&                      grid,
+                                           const KeywordLocation&                   location,
+                                           const ParseContext&                      parseContext,
+                                           ErrorGuard&                              errors)
     {
-        const auto compsegs_vector =
-            compsegsFromTrajectory(well_name, trajectory_segments, segments);
+        const auto compsegs_vector = preferredTrajectoryCrossings
+            (compsegsFromTrajectory(well_name, trajectory_connections, segments,
+                                    sequence_index_offset),
+             input_connections, segments);
 
         return process_compsegs_records(well_name, compsegs_vector, input_connections,
                                         grid, location, parseContext, errors,

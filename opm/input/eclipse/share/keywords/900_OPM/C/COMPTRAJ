@@ -14,8 +14,7 @@
       "item": 2,
       "name": "BRANCH_NUMBER",
       "value_type": "INT",
-      "default": 1,
-      "comment": "Not used"
+      "default": 1
     },
     {
       "item": 3,
@@ -85,8 +84,7 @@
       "item": 13,
       "name": "D_FACTOR",
       "value_type": "DOUBLE",
-      "dimension": "1",
-      "comment": "Not used"
+      "dimension": "1"
     }
   ]
 }
