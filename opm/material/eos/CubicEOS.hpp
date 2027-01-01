@@ -33,6 +33,8 @@
 #include <fmt/format.h>
 
 #include <cmath>
+#include <limits>
+#include <type_traits>
 
 namespace Opm
 {
@@ -212,23 +214,26 @@ public:
         Evaluation Vm = 0;
         Valgrind::SetUndefined(Vm);
         Evaluation Z[3] = {0.0, 0.0, 0.0};
-        int numSol = cubicRoots(Z, a1, a2, a3, a4);
-
-        // pick correct root
-        const Evaluation RT_p = R * T / p;
-        // cubicRoots() returns one or three roots; with one, both phase
-        // labels use it.
-        Evaluation root = Z[0];
-        if (numSol == 3) {
-            // the EOS has three intersections with the pressure,
-            // i.e. the molar volume of gas is the largest one and the
-            // molar volume of liquid is the smallest one above the covolume.
-            // A root at or below B is not a phase: its volume is unphysical
-            // and ln(Z - B) is undefined. The cubic is -(1 + m1)(1 + m2) B^2 < 0
-            // at Z = B, so either all three roots exceed B or only Z[2] does;
-            // the middle root, which is unstable, is never taken.
-            root = (isGasPhase || !(Z[0] > B)) ? Z[2] : Z[0];
+        const auto numSol = cubicRoots(Z, a1, a2, a3, a4);
+        const Evaluation& vapour = Z[numSol - 1];
+        Evaluation liquid = Z[0];
+        if constexpr (std::is_same_v<Evaluation, float>) {
+            // At low pressure two roots shrink with B. Their squared
+            // separation can lose half the float digits or more in the
+            // cubic discriminant, even changing the reported root count.
+            // For PR and RK the roots sum to at most one. A vapour root
+            // above 3/4 is well separated from any two positive small roots.
+            const float smallB = std::sqrt(std::sqrt(std::numeric_limits<float>::epsilon()));
+            if (!isGasPhase && B < smallB && vapour > 0.75f) {
+                liquid = lowPressureLiquidRoot_(vapour, a3, a4);
+            }
         }
+
+        // At Z = B the cubic is -(1 + m1)(1 + m2) B^2 < 0. Either all
+        // three roots exceed B or only the largest does. Never select the
+        // unstable middle root or evaluate ln(Z - B) below the covolume.
+        const Evaluation& root = (isGasPhase || !(liquid > B)) ? vapour : liquid;
+        const Evaluation RT_p = R * T / p;
         Vm = max(minMolarVolume, root * RT_p);
 
         Valgrind::CheckDefined(Vm);
@@ -248,9 +253,27 @@ public:
                             scalarValue(B)));
         }
         return Vm;
-
     }
 
+private:
+    // Factor the well-resolved vapour root out of the monic cubic.
+    // Vieta's relations give the product and sum of the other two roots
+    // without subtracting the vapour root from a nearly equal coefficient.
+    static float lowPressureLiquidRoot_(const float vapour,
+                                        const double linear,
+                                        const double constant)
+    {
+        const double product = -constant / vapour;
+        const double sum = (linear - product) / vapour;
+        const double discriminant = sum * sum - 4 * product;
+        if (sum <= 0 || discriminant < 0) {
+            return vapour;
+        }
+
+        // Divide the product by the larger quadratic root to avoid
+        // cancellation in the smaller one.
+        return static_cast<float>(2 * product / (sum + std::sqrt(discriminant)));
+    }
 };  // class CubicEOS
 
 }  // namespace Opm
