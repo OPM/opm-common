@@ -1548,11 +1548,15 @@ namespace XGrp {
                     WaterCallback&&          processWaterTracer,
                     HCCallback&&             processHCTracer)
     {
-        auto ix = std::size_t {0};
-
-        ix += processTemperature(&xGroup[ix]);
+        auto ix = processTemperature(xGroup.data());
 
         for (const auto& tracer : tracers) {
+            // The restart arrays hold the tracers declared in TRACERS, which
+            // does not cover component tracers.
+            if (tracer.component.has_value()) {
+                continue;
+            }
+
             if (tracer.phase == Opm::Phase::WATER) {
                 ix += processWaterTracer(tracer, &xGroup[ix]);
             }

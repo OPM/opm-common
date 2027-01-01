@@ -1329,6 +1329,11 @@ namespace {
             }
 
             for (const auto& tracer : tracer_config) {
+                // Component tracers have no slots in the restart arrays.
+                if (tracer.component.has_value()) {
+                    continue;
+                }
+
                 if (tracer.phase == Opm::Phase::WATER) {
                     updateCumulative(type, tracer.name, nextCumulative());
                 }

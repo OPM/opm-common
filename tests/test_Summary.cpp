@@ -3885,6 +3885,161 @@ BOOST_AUTO_TEST_CASE(EXTRA)
                         R"(Summary vector "FOPR" must be positive)");
 }
 
+BOOST_AUTO_TEST_CASE(ComponentTracerConcentrations)
+{
+    WorkArea ta{"component_tracer_summary"};
+    const auto deck = Parser{}.parseString(R"(RUNSPEC
+FIELD
+OIL
+GAS
+WATER
+COMPS
+ 2 /
+UNIFOUT
+DIMENS
+ 3 1 1 /
+WELLDIMS
+ 3 1 1 3 /
+WSEGDIMS
+ 1 2 1 /
+GRID
+DXV
+ 3*100 /
+DYV
+ 100 /
+DZV
+ 10 /
+DEPTHZ
+ 8*1000 /
+PORO
+ 3*0.2 /
+PERMX
+ 3*100 /
+PERMY
+ 3*100 /
+PERMZ
+ 3*10 /
+PROPS
+CNAMES
+ C1 CO2 /
+TRACER
+ CT CO2 /
+ MT C1 MOL /
+ WT WATER /
+/
+SUMMARY
+WTPRCT
+/
+WTPTCT
+/
+WTPCCT
+/
+WTICCT
+/
+WTPCMT
+/
+WTPCWT
+/
+GTPCCT
+/
+FTPCCT
+FTICCT
+STFCCT
+ 'P1' 2 /
+/
+SCHEDULE
+WELSPECS
+ 'P1' 'G' 1 1 1* GAS /
+ 'P2' 'G' 2 1 1* OIL /
+ 'I'  'G' 3 1 1* GAS /
+/
+COMPDAT
+ '*' 0 0 1 1 OPEN /
+/
+WELSEGS
+ 'P1' 1000 1000 1* ABS /
+ 2 2 1 1 1005 1005 0.3 0.0001 /
+/
+COMPSEGS
+ 'P1' /
+ 1 1 1 1 1000 1010 /
+/
+WCONPROD
+ 'P*' OPEN BHP 5* 1000 /
+/
+WELLSTRE
+ 'CARBON' 0 1 /
+/
+WINJGAS
+ 'I' STREAM 'CARBON' /
+/
+WCONINJE
+ 'I' GAS OPEN RATE 100 /
+/
+WEFAC
+ 'P2' 0.5 /
+/
+TSTEP
+ 2*1 /
+)");
+
+    const auto es = EclipseState{deck};
+    const auto sched = Schedule{deck, es, std::make_shared<Python>()};
+    auto config = SummaryConfig{deck, sched, es.fieldProps(), es.aquifer()};
+    auto writer = out::Summary{config, es, es.getInputGrid(), sched, "COMPTR"};
+    auto st = SummaryState{sched.getStartTime(), 0.0};
+    auto wells = data::Wells{};
+    const auto lbPerDay = es.getUnits().to_si(UnitSystem::measure::mass_rate, 1.0);
+
+    // P1 produces CO2 without oil. P2 produces it in both phases.
+    auto& p1 = wells["P1"].rates;
+    p1.set(rt::oil, 0.0).set(rt::gas, -100.0).set(rt::wat, -10.0);
+    p1.set(rt::mass_component, -20 * lbPerDay, "CO2").set(rt::tracer, -2 * lbPerDay, "CT");
+    p1.set(rt::mass_component, -50 * lbPerDay, "C1").set(rt::tracer, -1 * lbPerDay, "MT");
+    p1.set(rt::tracer, -3.0, "WT");
+    auto& segment = wells["P1"].segments[2].rates;
+    segment.set(rt::mass_component, -4 * lbPerDay, "CO2").set(rt::tracer, -1 * lbPerDay, "CT");
+
+    auto& p2 = wells["P2"].rates;
+    p2.set(rt::oil, -10.0).set(rt::gas, -100.0);
+    p2.set(rt::mass_component, -80 * lbPerDay, "CO2").set(rt::tracer, -16 * lbPerDay, "CT");
+    auto& inj = wells["I"].rates;
+    inj.set(rt::gas, 200.0);
+    inj.set(rt::mass_component, 30 * lbPerDay, "CO2").set(rt::tracer, 12 * lbPerDay, "CT");
+
+    auto values = out::Summary::DynamicSimulatorState{};
+    values.well_solution = &wells;
+    writer.eval(1, unit::day, values, st);
+    BOOST_CHECK_CLOSE(st.get("WTPCCT:P1"), 2.0 / 20.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("WTPCCT:P2"), 16.0 / 80.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("WTPCMT:P1"), 1.0 / 50.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("WTPCWT:P1"), 3.0 / 10.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("STFCCT:P1:2"), 1.0 / 4.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("WTICCT:I"), 12.0 / 30.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("FTICCT"), 12.0 / 30.0, 1e-10);
+
+    // Apply P2's efficiency to both sums before taking their ratio.
+    const auto concentration = (2.0 + 0.5 * 16.0) / (20.0 + 0.5 * 80.0);
+    BOOST_CHECK_CLOSE(st.get("GTPCCT:G"), concentration, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("FTPCCT"), concentration, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("WTPRCT:P1"), 2.0, 1e-10);
+    BOOST_CHECK_CLOSE(st.get("WTPTCT:P1"), 2.0, 1e-10);
+    writer.add_timestep(st, 1, 0, false);
+    writer.write();
+
+    // A zero or missing component rate must never fall back to the oil rate.
+    p2.set(rt::mass_component, 0.0, "CO2").set(rt::tracer, -1 * lbPerDay, "MT");
+    writer.eval(2, 2 * unit::day, values, st);
+    BOOST_CHECK_EQUAL(st.get("WTPCCT:P2"), 0.0);
+    BOOST_CHECK_EQUAL(st.get("WTPCMT:P2"), 0.0);
+
+    const auto summary = readsum("COMPTR");
+    BOOST_CHECK_EQUAL(summary->get_unit("WTPRCT:P1"), "LB/DAY");
+    BOOST_CHECK_EQUAL(summary->get_unit("WTPTCT:P1"), "LB");
+    BOOST_CHECK_EQUAL(summary->get_unit("WTPCCT:P1"), "LB/LB");
+    BOOST_CHECK_EQUAL(summary->get_unit("WTPCMT:P1"), "MOL/LB");
+}
+
 struct MessageBuffer
 {
   std::stringstream str_;
@@ -3925,6 +4080,7 @@ struct MessageBuffer
 BOOST_AUTO_TEST_CASE(READ_WRITE_WELLDATA)
 {
             Opm::data::Wells wellRates = result_wells();
+            wellRates.at("W_1").rates.set(rt::mass_component, -1.25, "SEA");
 
             MessageBuffer buffer;
             wellRates.write(buffer);
@@ -3932,6 +4088,7 @@ BOOST_AUTO_TEST_CASE(READ_WRITE_WELLDATA)
             Opm::data::Wells wellRatesCopy;
             wellRatesCopy.read(buffer);
 
+            BOOST_CHECK_EQUAL(wellRatesCopy.get("W_1", rt::mass_component, "SEA"), -1.25);
             BOOST_CHECK_CLOSE( wellRatesCopy.get( "W_1" , rt::tracer, "SEA") , wellRates.get( "W_1" , rt::tracer, "SEA"), 1e-16);
 
             BOOST_CHECK_CLOSE( wellRatesCopy.get( "W_1" , rt::wat) , wellRates.get( "W_1" , rt::wat), 1e-16);

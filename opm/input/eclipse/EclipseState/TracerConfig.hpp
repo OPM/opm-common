@@ -26,6 +26,7 @@
 #include <cstddef>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -42,10 +43,14 @@ public:
         std::string name;
         std::string unit_string;
         Phase phase = Phase::OIL;
+        // Component that carries the tracer in a compositional run: a name from
+        // CNAMES, or WATER. The phase of a hydrocarbon component tracer is unused.
+        std::optional<std::string> component;
         std::optional<std::vector<double>> free_concentration;
         std::optional<std::vector<double>> solution_concentration;
-        std::optional<TracerVdTable> free_tvdp;
-        std::optional<TracerVdTable> solution_tvdp;
+        // Concentration versus depth, one table per tracer region
+        std::vector<TracerVdTable> free_tvdp;
+        std::vector<TracerVdTable> solution_tvdp;
         //! Molecular diffusion coefficients [m2/s] of the free tracer and of the tracer in
         //! solution (TRDIFxxx)
         double free_diffusion_coefficient = 0.0;
@@ -61,6 +66,21 @@ public:
         }
         std::string wellsname() const {
             return "S" + this->name;
+        }
+
+        //! CNAMES components use a mass basis. WATER uses surface water volume.
+        bool usesComponentMass() const {
+            return this->component.has_value() && *this->component != "WATER";
+        }
+
+        //! Region array that selects a table of free_tvdp for each cell.
+        std::string free_region() const {
+            return (this->component.has_value() ? "TNUM" : "TNUMF") + this->name;
+        }
+
+        //! Region array that selects a table of solution_tvdp for each cell.
+        std::string solution_region() const {
+            return "TNUMS" + this->name;
         }
 
         TracerEntry() = default;
@@ -81,23 +101,6 @@ public:
             , solution_concentration(std::move(solution_concentration_))
         {}
 
-        TracerEntry(const std::string& name_, const std::string& unit_string_,
-                    Phase phase_, TracerVdTable free_tvdp_)
-            : name(name_)
-            , unit_string(unit_string_)
-            , phase(phase_)
-            , free_tvdp(std::move(free_tvdp_))
-        {}
-
-        TracerEntry(const std::string& name_, const std::string& unit_string_,
-                    Phase phase_, TracerVdTable free_tvdp_, TracerVdTable solution_tvdp_)
-            : name(name_)
-            , unit_string(unit_string_)
-            , phase(phase_)
-            , free_tvdp(std::move(free_tvdp_))
-            , solution_tvdp(std::move(solution_tvdp_))
-        {}
-
         TracerEntry(const std::string& name_, const std::string& unit_string_, Phase phase_)
             : name(name_)
             , unit_string(unit_string_)
@@ -108,6 +111,7 @@ public:
             return this->name == data.name &&
                    this->unit_string == data.unit_string &&
                    this->phase == data.phase &&
+                   this->component == data.component &&
                    this->free_concentration == data.free_concentration &&
                    this->solution_concentration == data.solution_concentration &&
                    this->free_tvdp == data.free_tvdp &&
@@ -122,6 +126,7 @@ public:
             serializer(name);
             serializer(unit_string);
             serializer(phase);
+            serializer(component);
             serializer(free_concentration);
             serializer(solution_concentration);
             serializer(this->free_tvdp);
@@ -140,12 +145,15 @@ public:
     /// \param[in] deck Input deck.
     ///
     /// \param[in] field_props Field properties.  Source of the cell based
-    ///   initial concentration arrays TBLKFxxx and TBLKSxxx, which may be
-    ///   given either as explicit keywords or through array operations
+    ///   initial concentration arrays TBLKxxx, TBLKFxxx and TBLKSxxx, given
+    ///   either as explicit keywords or through array operations
     ///   such as EQUALS in the SOLUTION section.
+    ///
+    /// \param[in] components Component names from CNAMES, empty for black-oil runs.
     TracerConfig(const UnitSystem& unit_system,
                  const Deck& deck,
-                 const FieldPropsManager& field_props);
+                 const FieldPropsManager& field_props,
+                 const std::vector<std::string>& components);
 
     static TracerConfig serializationTestObject();
 
@@ -170,6 +178,9 @@ public:
     }
 
     bool operator==(const TracerConfig& data) const;
+
+    //! Find the tracer for a summary keyword, preferring full names to F/S aliases.
+    const TracerEntry* findSummaryTracer(std::string_view keyword) const;
 
     std::string get_unit_string(const UnitSystem& unit_system, const std::string & tracer_kw) const;
 

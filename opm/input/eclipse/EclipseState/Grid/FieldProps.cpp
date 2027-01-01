@@ -203,8 +203,8 @@ bool is_work(const std::string& name)
 
 bool is_tracer_block(const std::string& name)
 {
-    // Same pattern as the TBLK keyword definition: TBLK(F|S).{1,3}
-    static const auto tracer_block_regex = std::regex { R"(TBLK[FS].{1,3})" };
+    // Same pattern as the TBLK keyword definition: TBLK.{1,4}
+    static const auto tracer_block_regex = std::regex { R"(TBLK.{1,4})" };
 
     return std::regex_match(name, tracer_block_regex);
 }
@@ -304,7 +304,7 @@ global_kw_info(const std::string& name, bool)
         return kwPos->second;
     }
 
-    if (isFipxxx(name)) {
+    if (isFipxxx(name) || isTnumxxx(name)) {
         return keyword_info<int>{}.init(1);
     }
 
@@ -1360,7 +1360,8 @@ bool FieldProps::supported<int>(const std::string& keyword)
         return true;
     }
 
-    return Fieldprops::keywords::isFipxxx(keyword);
+    return Fieldprops::keywords::isFipxxx(keyword)
+        || Fieldprops::keywords::isTnumxxx(keyword);
 }
 
 std::pair<std::vector<Box::cell_index>,bool>
@@ -2948,7 +2949,7 @@ void FieldProps::scanREGIONSSection(const REGIONSSection& regions_section)
             continue;
         }
 
-        if (Fieldprops::keywords::isFipxxx(name)) {
+        if (Fieldprops::keywords::isFipxxx(name) || Fieldprops::keywords::isTnumxxx(name)) {
             auto kw_info = Fieldprops::keywords::keyword_info<int>{};
             kw_info.init(1);
             this->handle_int_keyword(kw_info, keyword, box);
@@ -2997,7 +2998,7 @@ void FieldProps::scanSOLUTIONSection(const SOLUTIONSection& solution_section,
         }
 
         if (Fieldprops::keywords::is_tracer_block(name)) {
-            // TBLKFxxx/TBLKSxxx tracer initial concentrations.  Stored as
+            // TBLKxxx, TBLKFxxx or TBLKSxxx initial concentrations.  Stored as
             // regular double arrays so that they can also be assigned or
             // modified by EQUALS, ADD, COPY, etc.
             this->handle_double_keyword(Section::SOLUTION,

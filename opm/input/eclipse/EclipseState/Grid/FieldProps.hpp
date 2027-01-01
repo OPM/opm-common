@@ -114,6 +114,12 @@ inline bool isFipxxx(const std::string& keyword) {
     return keyword[0] == 'F' && keyword[1] == 'I' && keyword[2] == 'P';
 }
 
+inline bool isTnumxxx(const std::string& keyword) {
+    // Tracer region arrays: TNUMF<tracer> and TNUMS<tracer> in black-oil runs,
+    // TNUM<tracer> in compositional runs.
+    return keyword.size() > 4 && keyword.starts_with("TNUM");
+}
+
 
 /*
   The aliased_keywords map defines aliases for other keywords. The FieldProps
@@ -329,7 +335,7 @@ keyword_info<T> global_kw_info(const std::string& name, bool allow_unsupported =
 bool is_oper_keyword(const std::string& name);
 
 /// Whether \p name is a tracer initial concentration array, i.e., TBLKFxxx
-/// (free tracer) or TBLKSxxx (tracer in solution) for a tracer named xxx.
+/// (free tracer), TBLKSxxx (tracer in solution) or TBLKxxx (component tracer).
 bool is_tracer_block(const std::string& name);
 } // end namespace keywords
 

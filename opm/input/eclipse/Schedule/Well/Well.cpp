@@ -494,6 +494,11 @@ Well::Well(const RestartIO::RstWell& rst_well,
             auto tracerProps = std::make_shared<WellTracerProperties>(this->getTracerProperties());
 
             for (const auto& tracer : tracer_config) {
+                // Component tracers have no slots in the restart arrays.
+                if (tracer.component.has_value()) {
+                    continue;
+                }
+
                 if (tracer.phase == Phase::WATER) {
                     const auto concentration = nextConcentrationValue();
 
