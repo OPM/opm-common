@@ -23,6 +23,8 @@
 #include <opm/output/data/Solution.hpp>
 #include <opm/output/data/Wells.hpp>
 
+#include <opm/output/eclipse/Inplace.hpp>
+
 #include <opm/input/eclipse/Units/UnitSystem.hpp>
 
 #include <string>
@@ -79,6 +81,12 @@ namespace Opm {
         data::Aquifers aquifer{};
         ExtraVector extra{};
 
+        /// In-place volumes by region at the initial and the current time.
+        /// Always in SI units, and only used for output.  Empty if the
+        /// simulator does not provide them.
+        Inplace initial_inplace{};
+        Inplace inplace{};
+
         RestartValue(data::Solution sol,
                      data::Wells wells_arg,
                      data::GroupAndNetworkValues grpn_nwrk_arg,
@@ -112,6 +120,8 @@ namespace Opm {
           serializer(grp_nwrk);
           serializer(aquifer);
           serializer(extra);
+          serializer(initial_inplace);
+          serializer(inplace);
         }
 
         static RestartValue serializationTestObject();

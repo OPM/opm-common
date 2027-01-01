@@ -29,6 +29,7 @@
 #include <opm/output/eclipse/AggregateAquiferData.hpp>
 #include <opm/output/eclipse/AggregateGroupData.hpp>
 #include <opm/output/eclipse/AggregateNetworkData.hpp>
+#include <opm/output/eclipse/AggregateRegionData.hpp>
 #include <opm/output/eclipse/AggregateWellData.hpp>
 #include <opm/output/eclipse/AggregateWListData.hpp>
 #include <opm/output/eclipse/AggregateConnectionData.hpp>
@@ -741,6 +742,7 @@ namespace {
     void writeFluidInPlace(const RestartValue&           value,
                            const EclipseState&           es,
                            const bool                    writeDouble,
+                           const bool                    writeRegionSetNames,
                            EclIO::OutputStream::Restart& rstFile)
     {
         const auto vectors = fluidInPlaceVectorNames(value);
@@ -749,10 +751,8 @@ namespace {
             return;
         }
 
-        {
-            auto regSets = es.fieldProps().fip_regions();
-            std::ranges::sort(regSets);
-            rstFile.write("FIPFAMNA", regSets);
+        if (writeRegionSetNames) {
+            rstFile.write("FIPFAMNA", Helpers::AggregateRegionData::regionSetNames(es));
         }
 
         auto writeVector =
@@ -868,6 +868,28 @@ namespace {
         }
     }
 
+    bool writeRegionData(const RestartValue&           value,
+                         const EclipseState&           es,
+                         const Schedule&               schedule,
+                         const SummaryState&           sum_state,
+                         EclIO::OutputStream::Restart& rstFile)
+    {
+        // EclipseIO warns once per run when REGRPT is too large.
+        auto regionData = Helpers::AggregateRegionData { es };
+        if (regionData.regRptTooLarge()) {
+            return false;
+        }
+
+        regionData.captureDynamicRegionData(sum_state, value.initial_inplace,
+                                            value.inplace, schedule.getUnits());
+
+        rstFile.write("REGDIMS" , regionData.getRegDims());
+        rstFile.write("FIPFAMNA", regionData.getFipFamNa());
+        rstFile.write("REGRPT"  , regionData.getRegRpt());
+
+        return true;
+    }
+
     template <typename WriteDorF, typename WriteInt, typename WriteDouble>
     void writeSolutionExtra(const RestartValue&           value,
                             const Schedule&               schedule,
@@ -898,6 +920,7 @@ namespace {
     void writeSolutionCore(const RestartValue&           value,
                            const EclipseState&           es,
                            const Schedule&               schedule,
+                           const SummaryState&           sum_state,
                            const UDQState&               udq_state,
                            int                           report_step,
                            int                           sim_step,
@@ -934,7 +957,14 @@ namespace {
         };
 
         writeRegularSolutionVectors(value, writeDorF, writeInt);
-        writeFluidInPlace(value, es, write_double_arg, rstFile);
+
+        // Like the other data needed for a full restart, region data is only
+        // output when NORST=0, and only if REGRPT is within its size limit.
+        const auto hasRegionData = !is_lgr_grid && (norst_value == 0) &&
+            writeRegionData(value, es, schedule, sum_state, rstFile);
+
+        writeFluidInPlace(value, es, write_double_arg,
+                          /* writeRegionSetNames = */ !hasRegionData, rstFile);
         writeTracerVectors(schedule.getUnits(), es.tracer(), value,
                            write_double_arg, rstFile);
 
@@ -949,6 +979,7 @@ namespace {
     void writeSolution(const RestartValue&           value,
                        const EclipseState&           es,
                        const Schedule&               schedule,
+                       const SummaryState&           sum_state,
                        const UDQState&               udq_state,
                        int                           report_step,
                        int                           sim_step,
@@ -959,7 +990,7 @@ namespace {
     {
         rstFile.message("STARTSOL");
 
-        writeSolutionCore(value, es, schedule, udq_state, report_step, sim_step,
+        writeSolutionCore(value, es, schedule, sum_state, udq_state, report_step, sim_step,
                           ecl_compatible_rst, write_double_arg, inteHD, rstFile);
 
         const auto &grid = es.getInputGrid();
@@ -974,6 +1005,7 @@ namespace {
     void writeSolutionLGR(const RestartValue&           value,
                           const EclipseState&           es,
                           const Schedule&               schedule,
+                          const SummaryState&           sum_state,
                           const UDQState&               udq_state,
                           int                           report_step,
                           int                           sim_step,
@@ -985,7 +1017,7 @@ namespace {
     {
         rstFile.message("STARTSOL");
 
-        writeSolutionCore(value, es, schedule, udq_state, report_step, sim_step,
+        writeSolutionCore(value, es, schedule, sum_state, udq_state, report_step, sim_step,
                           ecl_compatible_rst, write_double_arg, inteHD, rstFile,true);
 
         const auto &grid = es.getInputGrid();
@@ -1082,6 +1114,7 @@ namespace {
         writeSolution(values[0],
                       es,
                       schedule,
+                      sumState,
                       udqState,
                       report_step,
                       sim_step,
@@ -1136,7 +1169,7 @@ namespace {
             writeDynamicDataLGR(sim_step, grid, es, schedule, values[deckIdx+1].wells,
                                 action_state, wtest_state, sumState, inteHD,rstFile, lgr_grid_name);
         }
-        writeSolutionLGR(values[deckIdx+1], es, schedule, udqState, report_step, sim_step,
+        writeSolutionLGR(values[deckIdx+1], es, schedule, sumState, udqState, report_step, sim_step,
         ecl_compatible_rst, write_double, inteHD, rstFile, lgr_grid_name);
 
         rstFile.write("ENDLGR", std::vector<int>{index});
@@ -1189,7 +1222,7 @@ void save(EclIO::OutputStream::Restart&                 rstFile,
         writeActionx(report_step, sim_step, schedule, action_state, sumState, rstFile);
     }
 
-    writeSolution(value, es, schedule, udqState, report_step, sim_step,
+    writeSolution(value, es, schedule, sumState, udqState, report_step, sim_step,
                   ecl_compatible_rst, write_double, inteHD, rstFile);
 
     if (! ecl_compatible_rst && norst_value == 0) {
