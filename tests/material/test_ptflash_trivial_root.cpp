@@ -680,6 +680,64 @@ BOOST_AUTO_TEST_CASE(RelabelledSplitStoresItsFugacityCoefficients)
     }
 }
 
+// The first of these two components has the higher Li pseudo-critical
+// temperature, from its large critical volume, but it is the more volatile
+// one: the phase rich in it is the vapour of this split. Relabelled into the
+// oil slot, that phase sat on the liquid root of the cubic, and the flash
+// returned a split whose fugacities differed by a factor of 1.7e9.
+BOOST_AUTO_TEST_CASE(RelabelledSplitIsAnEquilibriumAtEqualPressures)
+{
+    using TwoFluidSystem = Opm::GenericOilGasWaterFluidSystem<Scalar, 2, false>;
+    using TwoEvaluation = Opm::DenseAd::Evaluation<Scalar, 3>;
+    using TwoFluidState = Opm::CompositionalFluidState<TwoEvaluation, TwoFluidSystem>;
+    using TwoPtFlash = Opm::PTFlash<Scalar, TwoFluidSystem>;
+    using CompParam = typename TwoFluidSystem::ComponentParam;
+    TwoFluidSystem::init();
+    TwoFluidSystem::addComponent(CompParam{"X0", 101.59521664026643, 521.04138805586445,
+                                           1274404.7070039632, 1.0001368411474036,
+                                           -0.043670609585924058});
+    TwoFluidSystem::addComponent(CompParam{"X1", 77.121788545329366, 490.93970876067704,
+                                           7942970.5902949749, 0.10891660054492588,
+                                           0.92422520826067034});
+    TwoFluidSystem::setInteractionCoefficients({0.0});
+
+    constexpr std::array<Scalar, 2> z{0.4233538973319804, 0.5766461026680196};
+    TwoFluidState fs;
+    for (unsigned phaseIdx = 0; phaseIdx < TwoFluidSystem::numPhases; ++phaseIdx) {
+        fs.setPressure(phaseIdx, 132610.12999700662);
+    }
+    fs.setTemperature(310.3045933061496);
+    for (unsigned compIdx = 0; compIdx < 2; ++compIdx) {
+        fs.setMoleFraction(compIdx, z[compIdx]);
+        fs.setKvalue(compIdx, fs.wilsonK_(compIdx));
+    }
+    fs.setLvalue(-1.0);
+
+    bool singlePhase = true;
+    BOOST_REQUIRE_NO_THROW(singlePhase
+                           = TwoPtFlash::solve(fs, PTFlashMethod::SsiNewton, flashTolerance));
+    BOOST_REQUIRE(!singlePhase);
+
+    typename TwoFluidSystem::template ParameterCache<TwoEvaluation> paramCache(/*eosRegionIdx=*/0);
+    paramCache.updatePhase(fs, TwoFluidSystem::oilPhaseIdx);
+    paramCache.updatePhase(fs, TwoFluidSystem::gasPhaseIdx);
+
+    const Scalar L = Opm::getValue(fs.L());
+    for (unsigned compIdx = 0; compIdx < 2; ++compIdx) {
+        BOOST_TEST_CONTEXT("component " << compIdx) {
+            const Scalar x = Opm::getValue(fs.moleFraction(TwoFluidSystem::oilPhaseIdx, compIdx));
+            const Scalar y = Opm::getValue(fs.moleFraction(TwoFluidSystem::gasPhaseIdx, compIdx));
+            BOOST_CHECK_SMALL(L * x + (1.0 - L) * y - z[compIdx], 1e-10);
+
+            const Scalar phiL = Opm::getValue(TwoFluidSystem::fugacityCoefficient(
+                fs, paramCache, TwoFluidSystem::oilPhaseIdx, compIdx));
+            const Scalar phiV = Opm::getValue(TwoFluidSystem::fugacityCoefficient(
+                fs, paramCache, TwoFluidSystem::gasPhaseIdx, compIdx));
+            BOOST_CHECK_SMALL(x * phiL / (y * phiV) - 1.0, 1e-6);
+        }
+    }
+}
+
 namespace {
 
 // A cold start with separate phase pressures, as with a gas-oil capillary pressure.
