@@ -2934,6 +2934,12 @@ namespace {
             this->addWell(well);
             this->addWellToGroup(well.groupName(), well.name(), report_step);
 
+            // A well that is open or stopped at the restart date takes part in
+            // the simulation, even if it has not produced or injected yet.
+            if (well.getStatus() != Well::Status::SHUT) {
+                this->potential_wellopen_patterns.insert(well.name());
+            }
+
             OpmLog::info(fmt::format("Adding well {} from restart file", rst_well.name));
         }
 

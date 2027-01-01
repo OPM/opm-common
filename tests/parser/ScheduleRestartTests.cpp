@@ -27,6 +27,7 @@
 #include <opm/io/eclipse/RestartFileView.hpp>
 
 #include <opm/output/data/Cells.hpp>
+#include <opm/output/data/Wells.hpp>
 #include <opm/output/eclipse/AggregateAquiferData.hpp>
 #include <opm/output/eclipse/RestartIO.hpp>
 #include <opm/output/eclipse/RestartValue.hpp>
@@ -1051,7 +1052,8 @@ SCHEDULE
 // step, as the simulator does.
 void write_restart_file(const std::string&   case_name,
                         const int            report_step,
-                        const Action::State& action_state = Action::State {})
+                        const Action::State& action_state = Action::State {},
+                        const data::Wells&   wells = data::Wells {})
 {
     namespace OS = EclIO::OutputStream;
     using measure = UnitSystem::measure;
@@ -1075,7 +1077,7 @@ void write_restart_file(const std::string&   case_name,
     };
 
     RestartIO::save(rst_file, report_step, sched.seconds(report_step),
-                    RestartValue { std::move(solution), {}, {}, {} },
+                    RestartValue { std::move(solution), wells, {}, {} },
                     es, es.getInputGrid(), sched,
                     action_state, WellTestState{},
                     SummaryState { TimeService::now(), 0.0 }, UDQState{ 1 },
@@ -1472,6 +1474,118 @@ TSTEP
     BOOST_CHECK_MESSAGE(cell_table.getDefaultSatTabId(),
                         "Connection without its own saturation function table must use that of its cell");
     BOOST_CHECK_EQUAL(cell_table.satTableId(), 1);
+}
+
+// A well can be open or stopped at the restart date without having produced,
+// for example if its target is zero.  Such a well is solved from the first time
+// step on, so it must not be listed among the wells that are never open.
+BOOST_AUTO_TEST_CASE(RestartOpenWellNotYetProduced)
+{
+    WorkArea work {};
+
+    const auto schedule = std::string { R"(WELSPECS
+  'OP1' 'G1' 1 1 1* 'OIL' /
+  'OP2' 'G1' 3 3 1* 'OIL' /
+  'OP3' 'G1' 5 5 1* 'OIL' /
+/
+
+COMPDAT
+  'OP1' 1 1 1 2 'OPEN' /
+  'OP2' 3 3 1 2 'OPEN' /
+  'OP3' 5 5 1 2 'OPEN' /
+/
+
+WELSEGS
+  'OP1' 2000 2000 1* 'INC' /
+  2 3 1 1 5 5 0.1 0.0001 /
+/
+
+COMPSEGS
+  'OP1' /
+  1 1 1 1 0 5 /
+  1 1 2 1 5 10 /
+/
+
+WCONPROD
+  'OP1' 'OPEN' 'ORAT' 0 4* 50 /
+  'OP2' 'STOP' 'ORAT' 0 4* 50 /
+  'OP3' 'SHUT' 'ORAT' 0 4* 50 /
+/
+
+TSTEP
+  4*1.0 /
+)" };
+
+    const auto deck_string = [&schedule](const std::string& solution_body, const std::string& skiprest)
+    {
+        auto deck = time_of_day_deck(solution_body, skiprest + schedule);
+        return deck.insert(deck.find("METRIC"), "WSEGDIMS\n  1 3 1 /\n\n");
+    };
+
+    // The upper connection takes in what the lower one gives, so the well itself
+    // produces nothing.
+    const auto flow_between_connections = [](const Well::Status status,
+                                             const std::size_t  upper_cell,
+                                             const std::size_t  lower_cell)
+    {
+        auto well = data::Well {};
+        well.dynamicStatus = status;
+        for (const auto& [cell, oil_rate] : { std::pair { upper_cell, 1.0e-4 },
+                                              std::pair { lower_cell, -1.0e-4 } })
+        {
+            auto& connection = well.connections.emplace_back();
+            connection.index = cell;
+            connection.rates.set(data::Rates::opt::oil, oil_rate);
+        }
+        return well;
+    };
+
+    auto wells = data::Wells {};
+    wells["OP1"] = flow_between_connections(Well::Status::OPEN, 0, 25);
+    wells["OP2"] = flow_between_connections(Well::Status::STOP, 12, 37);
+    wells["OP3"].dynamicStatus = Well::Status::SHUT;
+
+    const auto restart_step = 2;
+
+    // No summary vectors are given, so the total production of all wells in the
+    // restart file is zero.
+    write_file("BASE.DATA", deck_string("", ""));
+    write_restart_file("BASE", restart_step, Action::State {}, wells);
+    write_file("RESTART.DATA",
+               deck_string(fmt::format("RESTART\n  'BASE' {} /\n", restart_step), "SKIPREST\n\n"));
+
+    auto parser = Parser{};
+    const auto restart_deck = parser.parseFile("RESTART.DATA");
+    const auto es = EclipseState { restart_deck };
+
+    auto rst_file = std::make_shared<EclIO::ERst>("BASE.X0002");
+    auto rst_view = std::make_shared<EclIO::RestartFileView>(std::move(rst_file), restart_step);
+    const auto rst_state = RestartIO::RstState::load(std::move(rst_view), es.runspec(), parser);
+
+    auto parseContext = ParseContext{};
+    auto errors = ErrorGuard{};
+    const auto sched = Schedule {
+        restart_deck, es, parseContext, errors,
+        std::make_shared<Python>(), false, false, true, {}, &rst_state
+    };
+
+    BOOST_REQUIRE(sched.getWell("OP1", restart_step).isMultiSegment());
+    BOOST_REQUIRE(sched.getWell("OP1", restart_step).getStatus() == Well::Status::OPEN);
+    BOOST_REQUIRE(sched.getWell("OP2", restart_step).getStatus() == Well::Status::STOP);
+    BOOST_REQUIRE(sched.getWell("OP3", restart_step).getStatus() == Well::Status::SHUT);
+    for (const auto* name : { "OP1", "OP2", "OP3" }) {
+        BOOST_REQUIRE(! sched.getWell(name, restart_step).hasProduced());
+    }
+
+    const auto never_open = sched.getInactiveWellNamesAtEnd();
+    const auto expect = std::vector<std::string> { "OP3" };
+    BOOST_CHECK_EQUAL_COLLECTIONS(never_open.begin(), never_open.end(),
+                                  expect.begin(), expect.end());
+
+    const auto active = sched.getActiveWellsAtEnd();
+    BOOST_REQUIRE_EQUAL(active.size(), std::size_t{2});
+    BOOST_CHECK_EQUAL(active[0].name(), "OP1");
+    BOOST_CHECK_EQUAL(active[1].name(), "OP2");
 }
 
 BOOST_AUTO_TEST_CASE(RestartActionMinWait)
