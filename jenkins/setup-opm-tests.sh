@@ -81,6 +81,10 @@ then
       exit 1
     fi
     popd
+    if [[ "$OPM_TESTS_REVISION" == pull/*/merge ]]
+    then
+      check_merge_base opm-tests "$WORKSPACE/deps/opm-tests" PR "$OPM_TESTS_REVISION"
+    fi
   fi
 else
   if ! test -d $WORKSPACE/deps/opm-tests

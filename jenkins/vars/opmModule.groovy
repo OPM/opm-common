@@ -85,6 +85,7 @@ def buildAll(Map args, Map opts, String label) {
     echo "Building ${opts.buildModule} ${opts.sha1}"
   } else
     opts.sha1 = env.CHANGE_ID ? "pull/${env.CHANGE_ID}/merge" : env.BRANCH_NAME
+  opts.targetBranch = env.CHANGE_TARGET ?: ''
   boolean downstreams = args.containsKey('downstreams') ? args.downstreams : true
   comment = addDownstreams(comment, downstreams)
 
@@ -168,12 +169,14 @@ exit 1
     withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment}",
              "OPM_CONFIGURATION=${name}",
+             "OPM_JOB_REPOSITORY=${opts.repository}",
+             "OPM_TARGET_BRANCH=${opts.targetBranch}",
              "OPM_IMAGE=${opts.image}"]) {
       // The output is also kept in a log of its own for the warnings parsers,
       // as the console log mixes the parallel configurations
       sh "#!/bin/bash\nset -o pipefail\n" +
          "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
-         '-e sha1 -e ghprbCommentBody -e OPM_CONFIGURATION ' +
+         '-e sha1 -e ghprbCommentBody -e OPM_CONFIGURATION -e OPM_JOB_REPOSITORY -e OPM_TARGET_BRANCH -e GITHUB_TOKEN ' +
          '--entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-build-config.sh ' +
          "2>&1 | tee build-${name}.log"
 
@@ -185,7 +188,7 @@ exit 1
   } catch (err) {
     failed = true
     if (opts.statusContexts)
-      githubNotify context: context, status: 'FAILURE', description: 'Build failed'
+      githubNotify context: context, status: 'FAILURE', description: withMergeBehind('Build failed')
     throw err
   } finally {
     // Ensure the test report is collected even if a downstream fails to build.
@@ -195,11 +198,16 @@ exit 1
     if (opts.statusContexts && !failed) {
       if (results.failCount > 0)
         githubNotify context: context, status: 'FAILURE',
-                     description: "${results.failCount} of ${results.totalCount} tests failed"
+                     description: withMergeBehind("${results.failCount} of ${results.totalCount} tests failed")
       else
         githubNotify context: context, status: 'SUCCESS',
                      description: "${results.totalCount} tests passed"
     }
+    String behind = mergeBehind()
+    if (behind && (failed || results.failCount > 0))
+      echo "Warning: the pull request merge is behind its target branch for ${behind}, which may have " +
+           "caused the failure; see the warning at the start of build-${name}.log. Push to the pull " +
+           'request branch, or close and reopen it, to have GitHub update the merge.'
 
     recordWarnings(name, opts.nvccParser)
 
@@ -236,9 +244,12 @@ exec bash -c "$(sed '/^clone_repositories/q' /build/jenkins/build.sh)" /build/je
     // The wheels are tested with opm-simulators, also for opm-common
     withEnv(["sha1=${opts.sha1}",
              "ghprbCommentBody=${comment} with downstreams",
+             "OPM_JOB_REPOSITORY=${opts.repository}",
+             "OPM_TARGET_BRANCH=${opts.targetBranch}",
              "OPM_IMAGE=${opts.image}"]) {
       sh "docker run ${opts.dockerArgs} --rm -u \$(id -u) -v \"\$WORKSPACE\":/build " +
-         '-e sha1 -e ghprbCommentBody --entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-clone.sh'
+         '-e sha1 -e ghprbCommentBody -e OPM_JOB_REPOSITORY -e OPM_TARGET_BRANCH -e GITHUB_TOKEN ' +
+         '--entrypoint /bin/bash "$OPM_IMAGE" /build/.jenkins-clone.sh'
       try {
         sh "${opts.hostScripts}/build-pypi-pr.sh ${opts.module}"
         sh "${opts.hostScripts}/test-pypi-wheels.sh \"\$WORKSPACE/deps/opm-simulators\" \"\$WORKSPACE\""
@@ -270,10 +281,29 @@ def checkoutModule(Map opts) {
   }
   withEnv(["OPM_MODULE=${opts.buildModule}", "OPM_REVISION=${opts.sha1}"]) {
     sh '''git init -q .
-git fetch --depth 1 "https://github.com/OPM/$OPM_MODULE" "$OPM_REVISION"
+git remote add origin "https://github.com/OPM/$OPM_MODULE"
+git fetch --depth 1 origin "$OPM_REVISION"
 git checkout -q FETCH_HEAD
 git log -1 --oneline'''
   }
+}
+
+
+// The modules whose pull request is merged into an older head of its target
+// branch, as noted by build-opm-module.sh
+String mergeBehind() {
+  return fileExists('merge-behind.txt') ? readFile('merge-behind.txt').trim().tokenize('\n').join(', ') : ''
+}
+
+
+// A failure description which notes a merge behind its target branch,
+// within the 140 characters GitHub accepts
+String withMergeBehind(String description) {
+  String behind = mergeBehind()
+  if (!behind)
+    return description
+  String full = "${description}; merge behind for ${behind}: push or reopen the PR"
+  return full.length() <= 140 ? full : full.take(137) + '...'
 }
 
 
