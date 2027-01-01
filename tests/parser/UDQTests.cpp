@@ -293,6 +293,85 @@ BOOST_AUTO_TEST_CASE(SINGLE_SEGMENT_VARIABLES)
     BOOST_CHECK_EQUAL(res_seg("OP-02", 3).get(), (5000.0 - sofr_p2_3*0.13) * 0.89);
 }
 
+BOOST_AUTO_TEST_CASE(FIELD_AND_GROUP_UDQ_READING_SEGMENT_VARIABLE)
+{
+    const auto location = KeywordLocation{};
+    const auto udqp = UDQParams{};
+    const auto udqft = UDQFunctionTable{};
+
+    // OP-06 is a standard well, so it has no segment 2, whereas OP-01 is a
+    // MS well with 20 segments.
+    const auto def_field = UDQDefine {
+        udqp, "FUSEG", 0, location, { "SGFR", "'OP-06'", "2" }
+    };
+
+    const auto def_group = UDQDefine {
+        udqp, "GUSEG", 0, location, { "SOFR", "'OP-01'", "2" }
+    };
+
+    auto st = SummaryState { TimeService::now(), udqp.undefinedValue() };
+    auto udq_state = UDQState { udqp.undefinedValue() };
+
+    auto group_order = GroupOrder { std::size_t{3} };
+    group_order.add("G1");
+    group_order.add("G2");
+
+    auto factories = UDQContext::MatcherFactories{};
+    factories.segments = [sched_state = dynamicInputData()]()
+    {
+        return std::make_unique<SegmentMatcher>(sched_state);
+    };
+
+    auto context = UDQContext {
+        udqft, {}, group_order, {}, factories, st, udq_state
+    };
+
+    const auto sofr_op1_2 = 1234.0;
+    st.update_segment_var("OP-01", "SOFR", 2, sofr_op1_2);
+
+    const auto res_field = def_field.eval(context);
+    BOOST_CHECK_MESSAGE(! res_field[0].defined(),
+                        "A segment of a standard well must be undefined");
+
+    const auto res_group = def_group.eval(context);
+    BOOST_CHECK(res_group.var_type() == UDQVarType::GROUP_VAR);
+    BOOST_CHECK_EQUAL(res_group["G1"].get(), sofr_op1_2);
+    BOOST_CHECK_EQUAL(res_group["G2"].get(), sofr_op1_2);
+}
+
+BOOST_AUTO_TEST_CASE(SEGMENT_PATTERN_WITHOUT_MATCH)
+{
+    const auto location = KeywordLocation{};
+    const auto udqp = UDQParams{};
+    const auto udqft = UDQFunctionTable{};
+
+    // No well has a segment 99.
+    const auto def_seg = UDQDefine {
+        udqp, "SUTEST", 0, location, { "5000", "-", "SOFR", "'OP-*'", "99" }
+    };
+    const auto def_count = UDQDefine {
+        udqp, "FUCOUNT", 0, location,
+        { "SUM", "(", "UNDEF", "(", "SOFR", "'OP-*'", "99", ")", ")" }
+    };
+
+    auto st = SummaryState { TimeService::now(), udqp.undefinedValue() };
+    auto udq_state = UDQState { udqp.undefinedValue() };
+    auto factories = UDQContext::MatcherFactories{};
+    factories.segments = [sched_state = dynamicInputData()]()
+    {
+        return std::make_unique<SegmentMatcher>(sched_state);
+    };
+    auto context = UDQContext { udqft, {}, {}, {}, factories, st, udq_state };
+
+    const auto res_seg = def_seg.eval(context);
+    BOOST_CHECK(res_seg.var_type() == UDQVarType::SEGMENT_VAR);
+    BOOST_CHECK_GT(res_seg.size(), std::size_t{1});
+    BOOST_CHECK_EQUAL(res_seg.defined_size(), std::size_t{0});
+
+    const auto res_count = def_count.eval(context);
+    BOOST_CHECK_EQUAL(res_count[0].get(), static_cast<double>(res_seg.size()));
+}
+
 BOOST_AUTO_TEST_CASE(SUBTRACT)
 {
     KeywordLocation location;

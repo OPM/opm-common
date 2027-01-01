@@ -9069,6 +9069,18 @@ BOOST_AUTO_TEST_CASE(has_region_var_any_region)
     BOOST_CHECK(st.has_region_var("ROIP_ABC"));
 }
 
+BOOST_AUTO_TEST_CASE(has_segment_var_any_segment)
+{
+    SummaryState st(TimeService::now(), 0.0);
+
+    BOOST_CHECK(! st.has_segment_var("SOFR"));
+
+    st.update_segment_var("OP_1", "SOFR", 2, 123.4);
+
+    BOOST_CHECK(st.has_segment_var("SOFR"));
+    BOOST_CHECK(! st.has_segment_var("SGFR"));
+}
+
 BOOST_AUTO_TEST_SUITE_END() // Summary_State
 
 // ====================================================================

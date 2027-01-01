@@ -367,6 +367,11 @@ namespace Opm
             || is_segment_udq(var);
     }
 
+    bool SummaryState::has_segment_var(const std::string& var) const
+    {
+        return this->segment_values.find(var) != this->segment_values.end();
+    }
+
     bool SummaryState::has_region_var(const std::string& regSet,
                                       const std::string& var,
                                       const std::size_t  region) const
