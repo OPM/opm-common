@@ -1,0 +1,15 @@
+{
+  "name": "CPA",
+  "description": "Adds the association term of the cubic-plus-association equation of state to the PR, PRCORR or SRK equation of every reservoir EOS region. SITE_FRACTIONS is EXACT to solve the site balance, or EXPLICIT for the explicit site fractions of one self-associating component with solvating components.",
+  "sections": [
+    "PROPS"
+  ],
+  "size": 1,
+  "items": [
+    {
+      "name": "SITE_FRACTIONS",
+      "value_type": "STRING",
+      "default": "EXACT"
+    }
+  ]
+}

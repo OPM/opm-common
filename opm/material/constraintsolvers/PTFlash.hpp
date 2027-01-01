@@ -39,7 +39,6 @@
 #include <opm/material/common/MathToolbox.hpp>
 #include <opm/material/common/Valgrind.hpp>
 #include <opm/material/Constants.hpp>
-#include <opm/material/eos/CubicEOS.hpp>
 
 #include <opm/common/ErrorMacros.hpp>
 #include <opm/common/Exceptions.hpp>
@@ -633,7 +632,6 @@ protected:
                                 int verbosity)
     {
         using FlashEval = typename FlashFluidState::ValueType;
-        using CubicEOS = typename Opm::CubicEOS<Scalar, FluidSystem>;
         using ParamCache = typename FluidSystem::template ParameterCache<FlashEval>;
 
         // The trial composition is evaluated on its candidate phase root. The
@@ -669,7 +667,7 @@ protected:
         ParamCache reference_param_cache(fluid_state.eosRegionIndex());
         reference_param_cache.updatePhase(reference_state, reference_phase_idx);
         for (int compIdx=0; compIdx<numComponents; ++compIdx){
-            const auto reference_fugacity_coefficient = CubicEOS::computeFugacityCoefficient(
+            const auto reference_fugacity_coefficient = FluidSystem::fugacityCoefficient(
                 reference_state, reference_param_cache, reference_phase_idx, compIdx);
             reference_state.setFugacityCoefficient(
                 reference_phase_idx, compIdx, reference_fugacity_coefficient);
@@ -701,7 +699,7 @@ protected:
 
             // Fugacity coefficients of the trial phase.
             for (int compIdx=0; compIdx<numComponents; ++compIdx){
-                const auto trial_fugacity_coefficient = CubicEOS::computeFugacityCoefficient(
+                const auto trial_fugacity_coefficient = FluidSystem::fugacityCoefficient(
                     trial_state, trial_param_cache, trial_phase_idx, compIdx);
                 trial_state.setFugacityCoefficient(
                     trial_phase_idx, compIdx, trial_fugacity_coefficient);
