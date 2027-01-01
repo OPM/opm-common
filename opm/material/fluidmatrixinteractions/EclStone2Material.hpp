@@ -229,8 +229,9 @@ public:
 
     static Scalar trappedGasSaturation(const Params& params, bool maximumTrapping)
     {
+        // On the drainage curve nothing is trapped, connate water neither.
         const auto Swco = params.Swl();
-        return params.gasOilParams().SnTrapped(maximumTrapping) - Swco;
+        return std::max(Scalar{0}, params.gasOilParams().SnTrapped(maximumTrapping) - Swco);
     }
 
     /*!
@@ -254,8 +255,8 @@ public:
     }
     static Scalar strandedGasSaturation(const Params& params, Scalar Sg, Scalar Kg)
     {
-        const auto Swco = params.Swl();
-        return params.gasOilParams().SnStranded(Sg, Kg) - Swco;
+        // A difference of two saturations, in which the connate water cancels.
+        return params.gasOilParams().SnStranded(Sg, Kg);
     }
 
     /*!

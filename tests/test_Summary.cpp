@@ -8967,6 +8967,21 @@ BOOST_AUTO_TEST_CASE(SummaryState_TOTAL)
     BOOST_CHECK_EQUAL(st.get_elapsed(), 200);
 }
 
+// The trapped CO2 mass is an amount in place, which must not add up over the steps.
+BOOST_AUTO_TEST_CASE(SummaryState_TrappedCO2Mass)
+{
+    SummaryState st(TimeService::now(), 0.0);
+    for (const double mass : {100.0, 90.0}) {
+        st.update("FGMTR", mass);
+        st.update("BGMTR:1", mass);
+        st.update_region_var("FIPNUM", "RGMTR", 3, mass);
+    }
+
+    BOOST_CHECK_EQUAL(st.get("FGMTR"), 90.0);
+    BOOST_CHECK_EQUAL(st.get("BGMTR:1"), 90.0);
+    BOOST_CHECK_EQUAL(st.get_region_var("FIPNUM", "RGMTR", 3), 90.0);
+}
+
 BOOST_AUTO_TEST_CASE(append_summary_state)
 {
     auto now = TimeService::now();

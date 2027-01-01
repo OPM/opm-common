@@ -672,7 +672,7 @@ namespace {
             "WITH", "OITH", "GITH", "WVIT", "OVIT", "GVIT", "GMIT",
             "AMIT", "MWT",
 
-            "WGPT", "WGIT", "SGT", "GST", "FGT", "GCT", "GIMT", "GMT",
+            "WGPT", "WGIT", "SGT", "GST", "FGT", "GCT", "GIMT",
             "EGT", "EXGT", "SPT", "SIT", "EPT", "EIT",
 
             // TODO: Add AQT and NQT when the aquifer code is modified
