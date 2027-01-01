@@ -526,7 +526,9 @@ UDQASTNode::eval_segment_expression(const std::string& string_value,
         // that is not a MS well.  The result is undefined, as for a named
         // well with no value, rather than a set without a type that no
         // UDQ can take.
-        return UDQSet::scalar(string_value, std::nullopt);
+        return (this->var_type == UDQVarType::SCALAR)
+            ? UDQSet::scalar(string_value, std::nullopt)
+            : UDQSet::segments(string_value, all_msw_segments);
     }
     else if (selected_segments.isScalar()) {
         // Selector matches a single segment in a single MS well.
