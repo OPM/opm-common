@@ -31,6 +31,7 @@
 
 #include <opm/common/Exceptions.hpp>
 
+#include <opm/material/common/EvalOrValueType.hpp>
 #include <opm/material/common/MathToolbox.hpp>
 
 namespace Opm {
@@ -126,7 +127,8 @@ public:
      *
      * \param params The parameters of the capillary pressure curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation pcnw(const Params& /* params */, const FluidState& /* fs */)
     {
         throw std::logic_error("TwoPhaseLETCurves::pcnw"
@@ -160,7 +162,8 @@ public:
                                " not implemented!");
     }
 
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sw(const Params& /* params */, const FluidState& /* fs */)
     {
         throw std::logic_error("The Sw(fs) method is not yet implemented");
@@ -172,7 +175,8 @@ public:
         throw std::logic_error("The twoPhaseSatSw(fs) method is not yet implemented");
     }
 
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation Sn(const Params& /* params */, const FluidState& /* fs */)
     {
         throw std::logic_error("The Sn(fs) method is not yet implemented");
@@ -189,7 +193,8 @@ public:
      *
      * \param params The parameters of the relative permeability curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krw(const Params& /* params */, const FluidState& /* fs */)
     {
         throw std::logic_error("TwoPhaseLETCurves::krw"
@@ -233,7 +238,8 @@ public:
      *
      * \param params The parameters of the capillary pressure curve
      */
-    template <class FluidState, class Evaluation = typename FluidState::ValueType>
+    template <class EvaluationArg = void, class FluidState,
+              class Evaluation = EvalOrValueType<EvaluationArg, FluidState>>
     static Evaluation krn(const Params& /* params */, const FluidState& /* fs */)
     {
         throw std::logic_error("TwoPhaseLETCurves::krn"
