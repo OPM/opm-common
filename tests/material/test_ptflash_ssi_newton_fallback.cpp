@@ -200,9 +200,7 @@ public:
 };
 
 //! Test adapter whose AD fugacity equations have an exactly singular Jacobian,
-//! while scalar successive substitution retains the physical EOS. The test
-//! calls flash_2ph() directly; a full solve() would also use the AD branch when
-//! reconstructing derivatives.
+//! while scalar successive substitution retains the physical EOS.
 template<class Scalar>
 class SingularJacobianTestFluidSystem : public C1C10TestFluidSystem<Scalar>
 {
@@ -319,9 +317,10 @@ public:
 
 namespace {
 
-FluidState makeState(const Scalar p, const Scalar t, const Scalar first_component = 0.5)
+template <class State = FluidState>
+State makeState(const Scalar p, const Scalar t, const Scalar first_component = 0.5)
 {
-    FluidState fs;
+    State fs;
     for (unsigned phaseIdx = 0; phaseIdx < FluidSystem::numPhases; ++phaseIdx)
         fs.setPressure(phaseIdx, p);
     fs.setTemperature(t);
@@ -476,6 +475,16 @@ BOOST_AUTO_TEST_CASE(SingularJacobianFallsBackToSsi)
                 1.e-8);
         }
     }
+}
+
+// SSI converges on the scalar EOS, but the two-component sensitivity
+// solve must report the singular AD Jacobian before dividing by its determinant.
+BOOST_AUTO_TEST_CASE(SingularSensitivityAfterSsi)
+{
+    using State = Opm::CompositionalFluidState<Evaluation, SingularFluidSystem>;
+    auto fs = makeState<State>(4194304.0, 295.0, 0.2);
+    BOOST_CHECK_THROW(SingularPtFlash::solve(fs, PTFlashMethod::Ssi, 1.e-8),
+                      Dune::FMatrixError);
 }
 
 // A cold start whose substitution collapses the trial phase at a Rachford-Rice
