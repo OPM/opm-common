@@ -19,6 +19,7 @@
 
 #include "GroupKeywordHandlers.hpp"
 
+#include <opm/common/OpmLog/OpmLog.hpp>
 #include <opm/common/utility/OpmInputError.hpp>
 #include <opm/common/utility/String.hpp>
 
@@ -58,6 +59,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -230,6 +232,39 @@ std::string trim_wgname(const DeckKeyword& keyword,
     return wgname;
 }
 
+// The reason a surface rate control or limit of a production group has no
+// meaning with the active phases (e.g. an oil rate in a gas-water run), or
+// nullopt if it has.
+std::optional<std::string_view>
+inactiveProductionPhase(const Group::ProductionCMode cmode, const Phases& phases)
+{
+    switch (cmode) {
+    case Group::ProductionCMode::ORAT:
+        if (!phases.active(Phase::OIL)) {
+            return "the oil phase is inactive";
+        }
+        break;
+    case Group::ProductionCMode::WRAT:
+        if (!phases.active(Phase::WATER)) {
+            return "the water phase is inactive";
+        }
+        break;
+    case Group::ProductionCMode::GRAT:
+        if (!phases.active(Phase::GAS)) {
+            return "the gas phase is inactive";
+        }
+        break;
+    case Group::ProductionCMode::LRAT:
+        if (!phases.active(Phase::OIL) && !phases.active(Phase::WATER)) {
+            return "neither oil nor water phase is active";
+        }
+        break;
+    default:
+        break;
+    }
+    return std::nullopt;
+}
+
 void handleGCONINJE(HandlerContext& handlerContext)
 {
     using GI = ParserKeywords::GCONINJE;
@@ -351,6 +386,22 @@ void handleGCONPROD(HandlerContext& handlerContext)
 
         const Group::ProductionCMode controlMode = Group::ProductionCModeFromString(record.getItem<Kw::CONTROL_MODE>().getTrimmedString(0));
 
+        const auto& phases = handlerContext.static_schedule().m_runspec.phases();
+        if (const auto reason = inactiveProductionPhase(controlMode, phases);
+            reason.has_value() && !group_names.empty())
+        {
+            // As in WCONPROD, a control mode of an inactive phase is an
+            // input error.
+            throw OpmInputError {
+                fmt::format("Control mode {} is not possible for group{} {}, "
+                            "because {} in the run",
+                            Group::ProductionCMode2String(controlMode),
+                            (group_names.size() > 1) ? "s" : "",
+                            fmt::join(group_names, ", "), *reason),
+                keyword.location()
+            };
+        }
+
         // Set the group limit actions. Item 7 (EXCEED_PROC) gives the general action, items 11-13 (WATER_EXCEED_PROCEDURE etc.)
         // can override this for water, gas or liquid rate limits.
         Group::GroupLimitAction groupLimitAction;
@@ -371,17 +422,56 @@ void handleGCONPROD(HandlerContext& handlerContext)
 
         const bool respond_to_parent = DeckItem::to_bool(record.getItem<Kw::RESPOND_TO_PARENT>().getTrimmedString(0));
 
-        const auto oil_target = record.getItem<Kw::OIL_TARGET>().get<UDAValue>(0);
-        const auto gas_target = record.getItem<Kw::GAS_TARGET>().get<UDAValue>(0);
-        const auto water_target = record.getItem<Kw::WATER_TARGET>().get<UDAValue>(0);
-        const auto liquid_target = record.getItem<Kw::LIQUID_TARGET>().get<UDAValue>(0);
+        auto oil_target = record.getItem<Kw::OIL_TARGET>().get<UDAValue>(0);
+        auto gas_target = record.getItem<Kw::GAS_TARGET>().get<UDAValue>(0);
+        auto water_target = record.getItem<Kw::WATER_TARGET>().get<UDAValue>(0);
+        auto liquid_target = record.getItem<Kw::LIQUID_TARGET>().get<UDAValue>(0);
         const auto resv_target = record.getItem<Kw::RESERVOIR_FLUID_TARGET>().get<UDAValue>(0);
 
-        const bool apply_default_oil_target = record.getItem<Kw::OIL_TARGET>().defaultApplied(0);
-        const bool apply_default_gas_target = record.getItem<Kw::GAS_TARGET>().defaultApplied(0);
-        const bool apply_default_water_target = record.getItem<Kw::WATER_TARGET>().defaultApplied(0);
-        const bool apply_default_liquid_target = record.getItem<Kw::LIQUID_TARGET>().defaultApplied(0);
+        bool apply_default_oil_target = record.getItem<Kw::OIL_TARGET>().defaultApplied(0);
+        bool apply_default_gas_target = record.getItem<Kw::GAS_TARGET>().defaultApplied(0);
+        bool apply_default_water_target = record.getItem<Kw::WATER_TARGET>().defaultApplied(0);
+        bool apply_default_liquid_target = record.getItem<Kw::LIQUID_TARGET>().defaultApplied(0);
         const bool apply_default_resv_target = record.getItem<Kw::RESERVOIR_FLUID_TARGET>().defaultApplied(0);
+
+        // As in WCONPROD, a rate limit of an inactive phase (e.g. an oil rate
+        // in a gas-water run, from control files shared with a three-phase
+        // model) is ignored with a warning.  It is replaced by what a
+        // defaulted item gives: no value, in the dimension of a default, so
+        // that it is neither a limit (e.g. in the restart file) nor different
+        // from a defaulted item when the group properties are compared.
+        auto ignoreInactivePhaseLimit = [&](const Group::ProductionCMode cmode,
+                                            std::string_view limit_name,
+                                            const DeckItem& item,
+                                            UDAValue& target,
+                                            bool& apply_default_target)
+        {
+            const auto reason = inactiveProductionPhase(cmode, phases);
+            if (!reason.has_value() || apply_default_target || group_names.empty()) {
+                return;
+            }
+            const auto msg_format = fmt::format("Problem with keyword {{keyword}}\n"
+                                                "In {{file}} line {{line}}\n"
+                                                "Group {} specifies {} limit, but {}. "
+                                                "The limit will be ignored.",
+                                                groupNamePattern, limit_name, *reason);
+            OpmLog::warning(OpmInputError::format(msg_format, keyword.location()));
+            const auto& default_dims = item.getDefaultDimensions();
+            target = default_dims.empty() ? UDAValue{} : UDAValue{default_dims.front()};
+            apply_default_target = true;
+        };
+        ignoreInactivePhaseLimit(Group::ProductionCMode::ORAT, "an oil rate",
+                                 record.getItem<Kw::OIL_TARGET>(),
+                                 oil_target, apply_default_oil_target);
+        ignoreInactivePhaseLimit(Group::ProductionCMode::WRAT, "a water rate",
+                                 record.getItem<Kw::WATER_TARGET>(),
+                                 water_target, apply_default_water_target);
+        ignoreInactivePhaseLimit(Group::ProductionCMode::GRAT, "a gas rate",
+                                 record.getItem<Kw::GAS_TARGET>(),
+                                 gas_target, apply_default_gas_target);
+        ignoreInactivePhaseLimit(Group::ProductionCMode::LRAT, "a liquid rate",
+                                 record.getItem<Kw::LIQUID_TARGET>(),
+                                 liquid_target, apply_default_liquid_target);
 
         std::optional<std::string> guide_rate_str;
         {

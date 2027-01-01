@@ -266,6 +266,10 @@ BOOST_AUTO_TEST_CASE(GroupCreate) {
 
 BOOST_AUTO_TEST_CASE(createDeckWithGCONPROD) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -372,6 +376,72 @@ GCONPROD
     }
 }
 
+BOOST_AUTO_TEST_CASE(GCONPROD_Inactive_Phase) {
+    // Gas-water run: an oil rate limit is ignored, a liquid rate limit
+    // (water only) is kept, and an oil rate control mode is rejected.
+    // FIELD units, where the dimension of a defaulted item differs from
+    // that of a given one.
+    const auto deck = [](const std::string& oil_limit)
+    {
+        return R"(
+GAS
+WATER
+FIELD
+
+START             -- 0
+31 AUG 1993 /
+SCHEDULE
+
+GRUPTREE
+  'G1'  'FIELD' /
+/
+
+GCONPROD
+  'G1' 'GRAT' )" + oil_limit + R"( 1* 3000 500 'RATE' /
+/
+)";
+    };
+
+    const auto schedule = create_schedule(deck("1000"));
+    const SummaryState st(TimeService::now(), 0.0);
+    const auto& group = schedule.getGroup("G1", 0);
+    const auto ctrl = group.productionControls(st);
+
+    BOOST_CHECK(!group.has_control(Group::ProductionCMode::ORAT));
+    BOOST_CHECK(group.has_control(Group::ProductionCMode::GRAT));
+    BOOST_CHECK(group.has_control(Group::ProductionCMode::LRAT));
+    BOOST_CHECK(ctrl.cmode == Group::ProductionCMode::GRAT);
+
+    // The ignored limit is what a defaulted item gives: no value, so that
+    // it is not written as a limit to the restart file, and the same group
+    // properties, so that it does not count as an update of the group.
+    BOOST_CHECK(!group.productionProperties().oil_target.is_defined());
+
+    const auto defaulted = create_schedule(deck("1*"));
+    BOOST_CHECK(group.productionProperties() ==
+                defaulted.getGroup("G1", 0).productionProperties());
+
+    const std::string orat_control = R"(
+GAS
+WATER
+
+START             -- 0
+31 AUG 1993 /
+SCHEDULE
+
+GRUPTREE
+  'G1'  'FIELD' /
+/
+
+GCONPROD
+  'G1' 'ORAT' 1000 /
+/
+)";
+
+    check_schedule_throws_with(orat_control,
+        "Control mode ORAT is not possible for group G1, because the oil phase is inactive");
+}
+
 BOOST_AUTO_TEST_CASE(TESTGuideRateModel) {
     Opm::GuideRateModel grc_default;
     BOOST_CHECK_THROW(Opm::GuideRateModel(0.0,GuideRateModel::Target::OIL, -5,0,0,0,0,0,true,1,true), std::invalid_argument);
@@ -383,6 +453,10 @@ BOOST_AUTO_TEST_CASE(TESTGuideRateModel) {
 
 BOOST_AUTO_TEST_CASE(TESTGuideRateLINCOM) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -403,12 +477,16 @@ GUIDERAT
 LINCOM
   1  2  'FUWCT' /)";
 
-    /* The 'COMB' target mode is not supported */
-    BOOST_CHECK_THROW(create_schedule(input), std::exception);
+    // LINCOM, which the 'COMB' guide rate target mode needs, is not supported
+    check_schedule_throws_with(input, "The LINCOM keyword is not supported");
 }
 
 BOOST_AUTO_TEST_CASE(TESTGuideRate) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -438,6 +516,10 @@ TSTEP
 
 BOOST_AUTO_TEST_CASE(TESTGSatProd) {
     const std::string input = R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -477,6 +559,10 @@ TSTEP
 BOOST_AUTO_TEST_CASE(GSatProd_NewGroup)
 {
     const auto sched = create_schedule(R"(
+OIL
+GAS
+WATER
+
 START             -- 0
 31 AUG 1993 /
 SCHEDULE
@@ -1714,6 +1800,10 @@ GCONINJE
 
 BOOST_AUTO_TEST_CASE(GPMAINT) {
     const auto input = R"(
+OIL
+GAS
+WATER
+
 SCHEDULE
 
 GRUPTREE
