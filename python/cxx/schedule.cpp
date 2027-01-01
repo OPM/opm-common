@@ -1,6 +1,7 @@
 #include <ctime>
 #include <chrono>
 #include <map>
+#include <optional>
 
 #include <opm/input/eclipse/Parser/Parser.hpp>
 #include <opm/input/eclipse/Deck/Deck.hpp>
@@ -162,40 +163,76 @@ namespace {
         return keywords;
     }
 
-    std::pair<std::unordered_map<std::string, double>, bool> getTargetWellPIAndActionMode() {
-        py::module opm_embedded = py::module::import("opm_embedded");
-        py::object target_wellpi_obj = opm_embedded.attr("_target_wellpi");
-        py::object action_mode_obj = opm_embedded.attr("_action_mode");
-        return std::make_pair(target_wellpi_obj.cast<std::unordered_map<std::string, double>>(), action_mode_obj.cast<bool>());
-    }
-
-    std::pair<std::unordered_map<std::string, double>,bool> possiblyGetTargetWellPIAndActionMode(const std::string& deck_string) {
-        if (deck_string.find("WELPI", 0) != std::string::npos) {
-            return getTargetWellPIAndActionMode();
+    // Whether a PYACTION script is running.  PyRunModule::run sets
+    // opm_embedded._action_mode for the duration of the script and clears
+    // it afterwards.  Outside a PYACTION, e.g. between report steps of a
+    // Python-driven simulation, opm_embedded may be missing or the flag
+    // false; inserted keywords are then applied as deck keywords.
+    bool inPyAction() {
+        try {
+            const auto opm_embedded = py::module::import("opm_embedded");
+            return py::hasattr(opm_embedded, "_action_mode")
+                && opm_embedded.attr("_action_mode").cast<bool>();
         }
-        // Return an empty map and false if the keyword WELPI, which needs the target_wellpi map, is not in the deck_string
-        return std::make_pair(std::unordered_map<std::string, double>{}, false);
+        catch (const py::error_already_set&) {
+            return false;
+        }
     }
 
-    void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const UnitSystem& unit_system)
+    // Attribute of opm_embedded that PyRunModule::run sets; only call
+    // while inPyAction().
+    py::object getPyActionAttr(const char* name) {
+        return py::module::import("opm_embedded").attr(name);
+    }
+
+    // The wells for '?': the matched_wells arg if it is given, otherwise
+    // opm_embedded.action_matches.  '?' only has a meaning inside a
+    // PYACTION, so outside one there are no matched wells, and passing
+    // matched_wells is an error.
+    std::vector<std::string> resolveMatchedWells(const std::optional<std::vector<std::string>>& matched_wells) {
+        if (!inPyAction()) {
+            if (matched_wells.has_value()) {
+                throw std::invalid_argument("insert_keywords: matched_wells can only be used in a PYACTION script");
+            }
+            return {};
+        }
+        return matched_wells.has_value()
+            ? *matched_wells
+            : getPyActionAttr("action_matches").cast<std::vector<std::string>>();
+    }
+
+    // Well PIs for WELPI.  Only used in action mode, i.e. inside a
+    // PYACTION; outside one WELPI is a deck keyword and needs none.
+    std::unordered_map<std::string, double> possiblyGetTargetWellPI(const bool has_welpi) {
+        if (!has_welpi || !inPyAction()) {
+            return {};
+        }
+        return getPyActionAttr("_target_wellpi").cast<std::unordered_map<std::string, double>>();
+    }
+
+    std::unordered_map<std::string, double> possiblyGetTargetWellPI(const std::string& deck_string) {
+        return possiblyGetTargetWellPI(deck_string.find("WELPI", 0) != std::string::npos);
+    }
+
+    void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const UnitSystem& unit_system, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string, unit_system);
-        auto twpiaam = possiblyGetTargetWellPIAndActionMode(deck_string);
-        sch.applyKeywords(kws, twpiaam.first, twpiaam.second , report_step);
+        auto target_wellpi = possiblyGetTargetWellPI(deck_string);
+        sch.applyKeywords(kws, target_wellpi, inPyAction(), report_step, resolveMatchedWells(matched_wells));
     }
 
-    void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step)
+    void insert_keywords(Schedule& sch, const std::string& deck_string, std::size_t report_step, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string,sch.getUnits());
-        auto twpiaam = possiblyGetTargetWellPIAndActionMode(deck_string);
-        sch.applyKeywords(kws, twpiaam.first, twpiaam.second , report_step);
+        auto target_wellpi = possiblyGetTargetWellPI(deck_string);
+        sch.applyKeywords(kws, target_wellpi, inPyAction(), report_step, resolveMatchedWells(matched_wells));
     }
 
-    void insert_keywords(Schedule& sch, const std::string& deck_string)
+    void insert_keywords(Schedule& sch, const std::string& deck_string, const std::optional<std::vector<std::string>>& matched_wells)
     {
         auto kws = parseKeywords(deck_string,sch.getUnits());
-        auto twpiaam = possiblyGetTargetWellPIAndActionMode(deck_string);
-        sch.applyKeywords(kws, twpiaam.first, twpiaam.second );
+        auto target_wellpi = possiblyGetTargetWellPI(deck_string);
+        sch.applyKeywords(kws, target_wellpi, inPyAction(), resolveMatchedWells(matched_wells));
     }
 
     // NOTE: this overload does currently not work, see PR #2833. The plan
@@ -216,9 +253,8 @@ namespace {
                 contains_wellpi_keywords = true;
             }
         }
-        // Return an empty map and false if the keyword WELPI, which needs the target_wellpi map, is not in the deck_keywords
-        auto twpiaam = contains_wellpi_keywords ? getTargetWellPIAndActionMode() : std::make_pair(std::unordered_map<std::string, double>{}, false);
-        sch.applyKeywords(keywords, twpiaam.first, twpiaam.second , report_step);
+        auto target_wellpi = possiblyGetTargetWellPI(contains_wellpi_keywords);
+        sch.applyKeywords(keywords, target_wellpi, inPyAction(), report_step, resolveMatchedWells(std::nullopt));
     }
 }
 
@@ -259,9 +295,9 @@ void python::common::export_Schedule(py::module& module) {
     .def("well_names", py::overload_cast<const std::string&>(&Schedule::wellNames, py::const_), py::arg("well_name_pattern"), Schedule_well_names_docstring)
     .def("get_well", &get_well, py::arg("well_name"), py::arg("report_step"), Schedule_get_well_docstring)
     .def("insert_keywords", py::overload_cast<Schedule&, py::list&, std::size_t>(&insert_keywords), py::arg("keywords"), py::arg("step"), Schedule_insert_keywords_list_docstring)
-    .def("insert_keywords", py::overload_cast<Schedule&, const std::string&, std::size_t, const UnitSystem&>(&insert_keywords), py::arg("data"), py::arg("step"), py::arg("unit_system"), Schedule_insert_keywords_data_step_unit_system_docstring)
-    .def("insert_keywords", py::overload_cast<Schedule&, const std::string&, std::size_t>(&insert_keywords), py::arg("data"), py::arg("step"), Schedule_insert_keywords_data_step_docstring)
-    .def("insert_keywords", py::overload_cast<Schedule&, const std::string&>(&insert_keywords),py::arg("data"), Schedule_insert_keywords_data_docstring)
+    .def("insert_keywords", py::overload_cast<Schedule&, const std::string&, std::size_t, const UnitSystem&, const std::optional<std::vector<std::string>>&>(&insert_keywords), py::arg("data"), py::arg("step"), py::arg("unit_system"), py::arg("matched_wells") = py::none(), Schedule_insert_keywords_data_step_unit_system_docstring)
+    .def("insert_keywords", py::overload_cast<Schedule&, const std::string&, std::size_t, const std::optional<std::vector<std::string>>&>(&insert_keywords), py::arg("data"), py::arg("step"), py::arg("matched_wells") = py::none(), Schedule_insert_keywords_data_step_docstring)
+    .def("insert_keywords", py::overload_cast<Schedule&, const std::string&, const std::optional<std::vector<std::string>>&>(&insert_keywords),py::arg("data"), py::arg("matched_wells") = py::none(), Schedule_insert_keywords_data_docstring)
     .def("__contains__", &has_well, py::arg("well_name"), Schedule_contains_docstring)
     ;
 }
