@@ -169,16 +169,16 @@ initArrays_(std::vector<const std::vector<int>*>& satnumArray,
     imbnumArray.push_back(&params_.imbnumRegionArray);
     mlpArray.push_back(&params_.materialLawParams);
     if (params_.dirMaterialLawParams) {
-        if (this->params_.hasDirectionalRelperms()) {
-            satnumArray.push_back(&params_.krnumXArray);
-            satnumArray.push_back(&params_.krnumYArray);
-            satnumArray.push_back(&params_.krnumZArray);
-        }
-        if (this->params_.hasDirectionalImbnum()) {
-            imbnumArray.push_back(&params_.imbnumXArray);
-            imbnumArray.push_back(&params_.imbnumYArray);
-            imbnumArray.push_back(&params_.imbnumZArray);
-        }
+        // There is one parameter set per direction if any of KRNUMX/Y/Z or
+        // IMBNUMX/Y/Z is given, so both lists need an entry per direction.
+        // The arrays of directions without the keyword are empty, and
+        // satRegion_() and imbRegion_() then use SATNUM and IMBNUM.
+        satnumArray.push_back(&params_.krnumXArray);
+        satnumArray.push_back(&params_.krnumYArray);
+        satnumArray.push_back(&params_.krnumZArray);
+        imbnumArray.push_back(&params_.imbnumXArray);
+        imbnumArray.push_back(&params_.imbnumYArray);
+        imbnumArray.push_back(&params_.imbnumZArray);
         mlpArray.push_back(&params_.dirMaterialLawParams->materialLawParamsX_);
         mlpArray.push_back(&params_.dirMaterialLawParams->materialLawParamsY_);
         mlpArray.push_back(&params_.dirMaterialLawParams->materialLawParamsZ_);
