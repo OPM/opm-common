@@ -263,6 +263,7 @@ void msim::simulate(data::Solution& sol,
         bool well_open = (sched_well.getStatus() == Well::Status::OPEN);
 
         data::Well& well = well_data[well_name];
+        well.dynamicStatus = sched_well.getStatus();
         for (const auto& rate_pair : well_pair.second) {
             auto rate = rate_pair.first;
             auto func = rate_pair.second;

@@ -1565,6 +1565,45 @@ BOOST_AUTO_TEST_CASE (Dynamic_Well_Data_Step1)
 
 // --------------------------------------------------------------------
 
+// A well can be open without a rate at the time of the restart file, for
+// instance if its group has a target of zero.  It must not be shut in the run
+// that continues from the file.  A well that is shut stays shut.
+BOOST_AUTO_TEST_CASE (Dynamic_Well_Data_No_Flow)
+{
+    using Ix = ::Opm::RestartIO::Helpers::VectorItems::IWell::index;
+    using Value = ::Opm::RestartIO::Helpers::VectorItems::IWell::Value::Status;
+
+    const auto simCase = SimulationCase{first_sim()};
+    const auto rptStep = std::size_t{1};
+
+    const auto ih = MockIH {
+        static_cast<int>(simCase.sched[rptStep].wells.size())
+    };
+
+    const auto smry = sim_state();
+
+    auto status = [&](const ::Opm::Well::Status dynamicStatus)
+    {
+        using o = ::Opm::data::Rates::opt;
+
+        auto xw = well_rates_1();
+        auto& well = xw["OP_1"];
+        well.dynamicStatus = dynamicStatus;
+        well.rates.set(o::wat, 0.0).set(o::oil, 0.0).set(o::gas, 0.0);
+        well.connections.front().rates = well.rates;
+
+        auto awd = Opm::RestartIO::Helpers::AggregateWellData{ih.value};
+        awd.captureDynamicWellData(simCase.sched, simCase.es.tracer(), rptStep, xw, smry);
+
+        return awd.getIWell()[0*ih.niwelz + Ix::Status];
+    };
+
+    BOOST_CHECK_EQUAL(status(::Opm::Well::Status::OPEN), Value::Open);
+    BOOST_CHECK_EQUAL(status(::Opm::Well::Status::SHUT), Value::Shut);
+}
+
+// --------------------------------------------------------------------
+
 BOOST_AUTO_TEST_CASE (Dynamic_Well_Data_Step2)
 {
     const auto simCase = SimulationCase{first_sim()};
