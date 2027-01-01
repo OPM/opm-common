@@ -45,6 +45,9 @@
 
 namespace Opm::SaturationPressureDetail {
 
+enum class BoundaryKind { Bubble, Dew };
+enum class ScanDirection { FromAbove, FromBelow };
+
 // Tolerances and scalar helpers.
 template <class Scalar>
 struct Numerics
@@ -84,12 +87,9 @@ struct Numerics
 
 // Types and composition helpers for one fluid system.
 template <class Scalar, class FluidSystem>
-struct Common : Numerics<Scalar>
+struct Common
 {
-    using Numerics<Scalar>::positiveFinite;
-    using Numerics<Scalar>::directionTolerance;
-    using Numerics<Scalar>::rootVolumeTolerance;
-    using Numerics<Scalar>::trivialKDistance;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
 
     static constexpr int numComponents = FluidSystem::numComponents;
     static constexpr int oilPhaseIdx = FluidSystem::oilPhaseIdx;
@@ -101,12 +101,28 @@ struct Common : Numerics<Scalar>
     using Matrix = Dune::FieldMatrix<Scalar, numComponents, numComponents>;
     using CompVec = std::array<Scalar, numComponents>;
 
-    // A saturation pressure and the composition of the incipient phase there.
+    // A certified boundary and the composition of its incipient phase.
     struct SaturationPoint
     {
+        BoundaryKind kind;
         Scalar pressure;
         CompVec incipient;
     };
+
+    // A stability trial uses the known EOS root for both phases.
+    struct PhaseIndices
+    {
+        unsigned known;
+        unsigned trial;
+    };
+
+    static constexpr PhaseIndices phases(const BoundaryKind kind)
+    {
+        if (kind == BoundaryKind::Bubble) {
+            return {.known = oilPhaseIdx, .trial = gasPhaseIdx};
+        }
+        return {.known = gasPhaseIdx, .trial = oilPhaseIdx};
+    }
 
     enum class Stability { Stable, Unstable, Indeterminate };
 
@@ -115,8 +131,13 @@ struct Common : Numerics<Scalar>
     // the tolerance.
     static CompVec normalized(const CompVec& z)
     {
-        const Scalar sum = std::accumulate(z.begin(), z.end(), Scalar{0});
-        if (!positiveFinite(sum)) {
+        return normalized(z, std::accumulate(z.begin(), z.end(), Scalar{0}));
+    }
+
+    // Stationary trials already supply the sum of the amounts.
+    static CompVec normalized(const CompVec& z, const Scalar sum)
+    {
+        if (!Numerics::positiveFinite(sum)) {
             return z;
         }
 
@@ -145,13 +166,26 @@ struct Common : Numerics<Scalar>
         fs.setPressure(gasPhaseIdx, p);
     }
 
-    // Unnormalised trial amounts from equilibrium ratios: K z for a
-    // vapour-like trial and z / K for a liquid-like one.
-    static CompVec trialAmounts(const CompVec& K, const CompVec& z, const bool vapourLike)
+    // A positive subnormal ratio still has a finite logarithm.
+    static bool validWilsonRatio(const Scalar K)
     {
-        CompVec Y;
+        return K > 0.0 && std::isfinite(K);
+    }
+
+    // Unnormalised amounts K z for a vapour-like trial and z / K for a
+    // liquid-like one. Only components in the feed need a usable ratio.
+    static std::optional<CompVec> trialAmounts(const CompVec& K, const CompVec& z,
+                                               const unsigned trialPhase)
+    {
+        CompVec Y{};
         for (int c = 0; c < numComponents; ++c) {
-            Y[c] = vapourLike ? K[c] * z[c] : z[c] / K[c];
+            if (z[c] == 0.0) {
+                continue;
+            }
+            if (!validWilsonRatio(K[c])) {
+                return std::nullopt;
+            }
+            Y[c] = trialPhase == gasPhaseIdx ? K[c] * z[c] : z[c] / K[c];
         }
         return Y;
     }
@@ -161,7 +195,7 @@ struct Common : Numerics<Scalar>
     static bool isTrivial(const CompVec& Y, const CompVec& z)
     {
         for (int c = 0; c < numComponents; ++c) {
-            if (z[c] > 0.0 && !(std::abs(std::log(Y[c] / z[c])) < trivialKDistance)) {
+            if (z[c] > 0.0 && !(std::abs(std::log(Y[c] / z[c])) < Numerics::trivialKDistance)) {
                 return false;
             }
         }
@@ -177,29 +211,39 @@ struct Common : Numerics<Scalar>
         return distance;
     }
 
-    // Whether w is vapour-like relative to z, from its enrichment along the
-    // Wilson volatility direction D = sum_i (w_i - z_i) ln K_i: the incipient
-    // phase of a bubble point has D > 0 and that of a dew point D < 0. No
-    // answer when |D| is below directionTolerance.
-    static std::optional<bool> isVapourLike(const CompVec& w,
-                                            const CompVec& z,
-                                            const CompVec& K)
+    // Classify the boundary by the enrichment of w relative to z along the
+    // Wilson volatility direction D = sum_i (w_i - z_i) ln K_i. The incipient
+    // phase is vapour-like at a bubble point (D > 0) and liquid-like at a dew
+    // point (D < 0). Distinct EOS roots can settle a neutral direction,
+    // but an invalid ratio for a present component rules out either kind.
+    static std::optional<BoundaryKind> boundaryKind(
+        const CompVec& w, const CompVec& z, const CompVec& K,
+        const std::optional<BoundaryKind> neutralKind = std::nullopt)
     {
         Scalar direction = 0.0;
         for (int c = 0; c < numComponents; ++c) {
+            if (z[c] == 0.0) {
+                continue;
+            }
+            if (!validWilsonRatio(K[c])) {
+                return std::nullopt;
+            }
             direction += (w[c] - z[c]) * std::log(K[c]);
         }
-        if (std::abs(direction) < directionTolerance) {
+        if (!std::isfinite(direction)) {
             return std::nullopt;
         }
-        return direction > 0.0;
+        if (std::abs(direction) < Numerics::directionTolerance) {
+            return neutralKind;
+        }
+        return direction > 0.0 ? BoundaryKind::Bubble : BoundaryKind::Dew;
     }
 
     // Both molar volumes are finite and clear of the EOS floor, so neither
     // root is pinned to the clamp.
     static bool physicalRoots(const Scalar vmL, const Scalar vmV)
     {
-        return positiveFinite(vmL) && positiveFinite(vmV)
+        return Numerics::positiveFinite(vmL) && Numerics::positiveFinite(vmV)
             && std::min(vmL, vmV) > 2.0 * CubicEOS<Scalar, FluidSystem>::minMolarVolume;
     }
 
@@ -225,7 +269,7 @@ struct Common : Numerics<Scalar>
         const Scalar vmL = rootCache.molarVolume(oilPhaseIdx);
         const Scalar vmV = rootCache.molarVolume(gasPhaseIdx);
         return physicalRoots(vmL, vmV)
-            && std::abs(vmL - vmV) > rootVolumeTolerance * std::max(vmL, vmV);
+            && std::abs(vmL - vmV) > Numerics::rootVolumeTolerance * std::max(vmL, vmV);
     }
 
     /*!

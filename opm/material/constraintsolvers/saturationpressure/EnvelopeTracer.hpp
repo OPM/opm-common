@@ -34,8 +34,8 @@
 
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <optional>
+#include <variant>
 
 namespace Opm::SaturationPressureDetail {
 
@@ -44,38 +44,28 @@ namespace Opm::SaturationPressureDetail {
  *        from one saturation boundary to the other.
  */
 template <class Scalar, class FluidSystem>
-class EnvelopeTracer : private Common<Scalar, FluidSystem>
+class EnvelopeTracer
 {
-    using Base = Common<Scalar, FluidSystem>;
-    using typename Base::FluidState;
-    using typename Base::ParameterCache;
-    using typename Base::CompVec;
-    using typename Base::SaturationPoint;
-    using typename Base::Stability;
-    using Base::numComponents;
-    using Base::oilPhaseIdx;
-    using Base::gasPhaseIdx;
-    using Base::boundaryPressureTolerance;
-    using Base::boundaryResidualTolerance;
-    using Base::distinctCompositionDistance;
-    using Base::stabilityTolerance;
-    using Base::positiveFinite;
-    using Base::normalized;
-    using Base::feedState;
-    using Base::setPressure;
-    using Base::trialAmounts;
-    using Base::compositionDistance;
-    using Base::isVapourLike;
-    using Base::physicalRoots;
-    using Base::wilsonKp;
-    using Base::wilsonK;
+    using Common = SaturationPressureDetail::Common<Scalar, FluidSystem>;
+    using Numerics = SaturationPressureDetail::Numerics<Scalar>;
+
+    using FluidState = typename Common::FluidState;
+    using ParameterCache = typename Common::ParameterCache;
+    using CompVec = typename Common::CompVec;
+    using PhaseIndices = typename Common::PhaseIndices;
+    using SaturationPoint = typename Common::SaturationPoint;
+    using Stability = typename Common::Stability;
     using Trial = StationaryTrial<Scalar, FluidSystem>;
+
+    static constexpr int numComponents = FluidSystem::numComponents;
+    static constexpr int oilPhaseIdx = FluidSystem::oilPhaseIdx;
+    static constexpr int gasPhaseIdx = FluidSystem::gasPhaseIdx;
 
 public:
     EnvelopeTracer(const CompVec& z, const Scalar temp, const unsigned eosRegionIdx)
-        : feed_(feedState(z, temp, eosRegionIdx))
+        : feed_(Common::feedState(z, temp, eosRegionIdx))
         , z_(z)
-        , Kp_(wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx)))
+        , Kp_(Common::wilsonKp(temp, FluidSystem::eosRegion(eosRegionIdx)))
     {}
 
     /*!
@@ -101,14 +91,12 @@ public:
      * boundary.
      *
      * \param[in] seed The known boundary and its equilibrium composition.
-     * \param[in] fromBubble Whether the seed is a bubble rather than dew point.
      * \return the dew point with its incipient liquid, if continuation found
      *         and certified one.
      */
-    std::optional<SaturationPoint> dewPoint(const SaturationPoint& seed,
-                                            const bool fromBubble) const
+    std::optional<SaturationPoint> dewPoint(const SaturationPoint& seed) const
     {
-        const Scalar dir = fromBubble ? Scalar{-1} : Scalar{1};
+        const Scalar dir = seed.kind == BoundaryKind::Bubble ? Scalar{-1} : Scalar{1};
         Scalar step = initialWalkStep_;
         const auto entry = enterEnvelope_(seed, dir, step);
         if (!entry) {
@@ -118,11 +106,11 @@ public:
         // With the 0.1 maximum step, 400 steps can span 40 units in ln(p),
         // including a high-pressure seed and a sub-bar dew point.
         int budget = 400;
-        TracePoint inside = *entry;
-        auto outside = walk_(dir, budget, inside, step);
-        while (!outside && step < boundaryPressureTolerance) {
-            if (std::abs(inside.f) < boundaryResidualTolerance) {
-                if (auto point = dewPointAt_(inside, seed, fromBubble)) {
+        auto walk = walk_(dir, budget, *entry, step);
+        while (const auto* stalled = std::get_if<Stalled>(&walk)) {
+            const auto& inside = stalled->inside;
+            if (std::abs(inside.f) < Numerics::boundaryResidualTolerance) {
+                if (auto point = dewPointAt_(inside, seed)) {
                     return point;
                 }
             }
@@ -131,19 +119,18 @@ public:
                 return std::nullopt;
             }
             if (next->f <= 0.0) {
-                outside = next;
+                walk = Bracket{inside, *next};
             }
             else {
-                inside = *next;
-                step = initialWalkStep_;
-                outside = walk_(dir, budget, inside, step);
+                // Resume beyond the gap with the remaining iteration budget.
+                walk = walk_(dir, budget, *next, initialWalkStep_);
             }
         }
-        if (!outside) {
-            return std::nullopt;
+        if (const auto* bracket = std::get_if<Bracket>(&walk)) {
+            const auto end = refineBracket_(*bracket);
+            return end ? dewPointAt_(*end, seed) : std::nullopt;
         }
-        const auto end = refineBracket_(inside, *outside);
-        return end ? dewPointAt_(*end, seed, fromBubble) : std::nullopt;
+        return std::nullopt;
     }
 
 private:
@@ -156,12 +143,20 @@ private:
         CompVec Y;
     };
 
-    // A certified boundary of the traced envelope, and its kind.
-    struct EnvelopeBoundary
+    struct Bracket
     {
-        SaturationPoint point;
-        bool bubble;
+        TracePoint inside;
+        TracePoint outside;
     };
+
+    struct Stalled
+    {
+        TracePoint inside;
+    };
+
+    struct BudgetExhausted {};
+
+    using WalkResult = std::variant<Bracket, Stalled, BudgetExhausted>;
 
     // The phase whose EOS root has the lower molar Gibbs energy for z, from
     // the sign of sum_i z_i ln(phi_i^L / phi_i^V).
@@ -202,11 +197,11 @@ private:
     {
         const auto& z = z_;
         const Scalar p = std::exp(lnp);
-        if (!positiveFinite(p)) {
+        if (!Numerics::positiveFinite(p)) {
             return std::nullopt;
         }
         auto fs = feed_;
-        setPressure(fs, p);
+        Common::setPressure(fs, p);
         const auto knownPhase = lowerGibbsPhase_(fs, z);
         if (!knownPhase) {
             return std::nullopt;
@@ -214,89 +209,87 @@ private:
         // Neighbouring pressures supply close starting amounts, so Newton
         // steps take over early.
         constexpr int traceSubstitutions = 8;
-        Scalar best = -std::numeric_limits<Scalar>::infinity();
-        CompVec bestY{};
-        bool complete = true;
+        const CompVec K = Common::wilsonK(Kp_, p);
+        std::optional<TracePoint> best;
+        bool bothPhasesConverged = true;
         for (const unsigned trialPhase : {oilPhaseIdx, gasPhaseIdx}) {
-            bool converged = false;
-            for (const bool wilsonStart : {false, true}) {
-                CompVec candidate = Y;
-                if (wilsonStart) {
-                    candidate = trialAmounts(wilsonK(Kp_, p), z, trialPhase == gasPhaseIdx);
-                }
-                const auto trial = Trial::solve(fs, z, *knownPhase, trialPhase, candidate,
-                                                traceSubstitutions);
+            bool phaseConverged = false;
+            const PhaseIndices phases{.known = *knownPhase, .trial = trialPhase};
+            const auto tryStart = [&](const CompVec& start) {
+                const auto trial = Trial::solve(fs, z, phases, start, traceSubstitutions);
                 if (trial.status != Trial::Status::Converged) {
-                    continue;
+                    return;
                 }
-                converged = true;
-                // The trivial zero is not a sign for root bracketing.
-                if (compositionDistance(normalized(trial.Y), z) > distinctCompositionDistance
-                    && std::log(trial.sum) > best) {
-                    best = std::log(trial.sum);
-                    bestY = trial.Y;
+                // A trivial trial counts towards phase convergence but its
+                // zero residual cannot bracket a boundary.
+                phaseConverged = true;
+                const auto w = Common::normalized(trial.Y, trial.sum);
+                const Scalar f = std::log(trial.sum);
+                if (Common::compositionDistance(w, z) > Numerics::distinctCompositionDistance
+                    && (!best || f > best->f)) {
+                    best = TracePoint{lnp, f, trial.Y};
                 }
+            };
+            tryStart(Y);
+            if (const auto wilsonStart = Common::trialAmounts(K, z, phases.trial)) {
+                tryStart(*wilsonStart);
             }
-            complete = complete && converged;
+            bothPhasesConverged = bothPhasesConverged && phaseConverged;
         }
-        if (!std::isfinite(best) || (best <= 0.0 && !complete)) {
+        if (!best || !std::isfinite(best->f) || (best->f <= 0.0 && !bothPhasesConverged)) {
             return std::nullopt;
         }
-        return TracePoint{lnp, best, bestY};
+        return best;
     }
 
     /*!
      * \brief Certify the end of an envelope trace as a boundary of z.
      *
-     * A vapour-like incipient phase (isVapourLike()) makes the end a bubble
+     * A vapour-like incipient phase (boundaryKind()) makes the end a bubble
      * point, a liquid-like one a dew point. Fugacity equality on the liquid
      * and vapour roots this implies, physical EOS roots, and known-phase
      * stability are checked before returning the boundary. The roots are not
      * required to be distinct: they coincide at a critical endpoint, which is
      * one of the boundaries the trace exists to reach.
      */
-    std::optional<EnvelopeBoundary> certifyBoundary_(const TracePoint& end) const
+    std::optional<SaturationPoint> certifyBoundary_(const TracePoint& end) const
     {
         const auto& z = z_;
         const Scalar p = std::exp(end.lnp);
-        const CompVec K = wilsonK(Kp_, p);
-        CompVec w = end.Y;
-        for (int c = 0; c < numComponents; ++c) {
-            w[c] /= std::exp(end.f);
-        }
-        const auto vapourLike = isVapourLike(w, z, K);
-        if (!vapourLike) {
+        const CompVec K = Common::wilsonK(Kp_, p);
+        const CompVec w = Common::normalized(end.Y, std::exp(end.f));
+        const auto kind = Common::boundaryKind(w, z, K);
+        if (!kind) {
             return std::nullopt;
         }
-        const bool bubble = *vapourLike;
-        const unsigned knownPhase = bubble ? oilPhaseIdx : gasPhaseIdx;
-        const unsigned trialPhase = bubble ? gasPhaseIdx : oilPhaseIdx;
+        const auto phases = Common::phases(*kind);
         auto fs = feed_;
-        setPressure(fs, p);
+        Common::setPressure(fs, p);
         for (int c = 0; c < numComponents; ++c) {
-            fs.setMoleFraction(knownPhase, c, z[c]);
-            fs.setMoleFraction(trialPhase, c, w[c]);
+            fs.setMoleFraction(phases.known, c, z[c]);
+            fs.setMoleFraction(phases.trial, c, w[c]);
         }
         ParameterCache cache(fs.eosRegionIndex());
         cache.updatePhase(fs, oilPhaseIdx);
         cache.updatePhase(fs, gasPhaseIdx);
-        if (!physicalRoots(cache.molarVolume(oilPhaseIdx), cache.molarVolume(gasPhaseIdx))) {
+        if (!Common::physicalRoots(cache.molarVolume(oilPhaseIdx),
+                                   cache.molarVolume(gasPhaseIdx))) {
             return std::nullopt;
         }
         for (int c = 0; c < numComponents; ++c) {
             if (z[c] > 0.0) {
-                const Scalar a = z[c] * FluidSystem::fugacityCoefficient(fs, cache, knownPhase, c);
-                const Scalar b = w[c] * FluidSystem::fugacityCoefficient(fs, cache, trialPhase, c);
-                if (!positiveFinite(a) || !positiveFinite(b)
-                    || std::abs(std::log(a / b)) > stabilityTolerance) {
+                const Scalar a = z[c] * FluidSystem::fugacityCoefficient(fs, cache, phases.known, c);
+                const Scalar b = w[c] * FluidSystem::fugacityCoefficient(fs, cache, phases.trial, c);
+                if (!Numerics::positiveFinite(a) || !Numerics::positiveFinite(b)
+                    || std::abs(std::log(a / b)) > Numerics::stabilityTolerance) {
                     return std::nullopt;
                 }
             }
         }
-        if (Trial::knownPhaseStability(fs, z, knownPhase, K, bubble) != Stability::Stable) {
+        if (Trial::knownPhaseStability(fs, z, phases.known, K) != Stability::Stable) {
             return std::nullopt;
         }
-        return EnvelopeBoundary{SaturationPoint{p, w}, bubble};
+        return SaturationPoint{*kind, p, w};
     }
 
     // A fixed-pressure trial can fail over a finite interval even though the
@@ -317,10 +310,10 @@ private:
 
     // The residual at the given fraction of a bracket, started from trial
     // amounts interpolated in log space, which keeps them positive.
-    std::optional<TracePoint> bracketResidual_(const TracePoint& inside,
-                                               const TracePoint& outside,
+    std::optional<TracePoint> bracketResidual_(const Bracket& bracket,
                                                const Scalar fraction) const
     {
+        const auto& [inside, outside] = bracket;
         CompVec Y{};
         for (int c = 0; c < numComponents; ++c) {
             if (z_[c] > 0.0) {
@@ -341,9 +334,9 @@ private:
      *
      * \return the first point within the pressure and residual tolerances.
      */
-    std::optional<TracePoint> refineBracket_(TracePoint inside,
-                                             TracePoint outside) const
+    std::optional<TracePoint> refineBracket_(Bracket bracket) const
     {
+        auto& [inside, outside] = bracket;
         constexpr Scalar minSecantFraction = 0.1;
         constexpr Scalar maxSecantFraction = 0.9;
         constexpr int maxAlternateLevels = 4;
@@ -351,18 +344,18 @@ private:
         for (int iter = 0; iter < maxBoundarySteps; ++iter) {
             const Scalar secant = std::clamp(inside.f / (inside.f - outside.f),
                                              minSecantFraction, maxSecantFraction);
-            auto mid = bracketResidual_(inside, outside, secant);
+            auto mid = bracketResidual_(bracket, secant);
             for (int level = 1; !mid && level <= maxAlternateLevels; ++level) {
                 for (int numerator = 1; !mid && numerator < (1 << level); numerator += 2) {
-                    mid = bracketResidual_(inside, outside,
+                    mid = bracketResidual_(bracket,
                                            std::ldexp(static_cast<Scalar>(numerator), -level));
                 }
             }
             if (!mid) {
                 return std::nullopt;
             }
-            if (std::abs(outside.lnp - inside.lnp) < boundaryPressureTolerance
-                && std::abs(mid->f) < boundaryResidualTolerance) {
+            if (std::abs(outside.lnp - inside.lnp) < Numerics::boundaryPressureTolerance
+                && std::abs(mid->f) < Numerics::boundaryResidualTolerance) {
                 return mid;
             }
             if (mid->f > 0.0) {
@@ -391,7 +384,7 @@ private:
         const Scalar lnpSeed = std::log(seed.pressure);
         for (int refine = 0; refine < maxSeedRefinements; ++refine) {
             auto entry = residual_(lnpSeed + dir * step, seed.incipient);
-            if (entry && entry->f > boundaryResidualTolerance) {
+            if (entry && entry->f > Numerics::boundaryResidualTolerance) {
                 return entry;
             }
             step *= 0.5;
@@ -399,46 +392,46 @@ private:
         return std::nullopt;
     }
 
-    // Walk from inside in direction dir, doubling the step up to
-    // maxWalkStride_ after each inside point and halving it after a failed
-    // trial, and return the first point outside. Returns nothing when the
-    // step falls below boundaryPressureTolerance, with the walk stalled at
-    // inside, or when budget runs out.
-    std::optional<TracePoint> walk_(const Scalar dir,
-                                    int& budget,
-                                    TracePoint& inside,
-                                    Scalar& step) const
+    // Double the step after each inside point and halve it after a failed
+    // trial. Only a stall at the minimum step permits probing past a gap.
+    WalkResult walk_(const Scalar dir, int& budget, TracePoint inside, Scalar step) const
     {
         while (budget > 0) {
             --budget;
             const auto next = residual_(inside.lnp + dir * step, inside.Y);
             if (!next) {
                 step *= 0.5;
-                if (step < boundaryPressureTolerance) {
-                    return std::nullopt;
+                if (step < Numerics::boundaryPressureTolerance) {
+                    return Stalled{inside};
                 }
                 continue;
             }
             if (next->f <= 0.0) {
-                return next;
+                return Bracket{inside, *next};
             }
             inside = *next;
             step = std::min(maxWalkStride_, Scalar{2} * step);
         }
-        return std::nullopt;
+        return BudgetExhausted{};
     }
 
     // The dew point to report when the trace from seed ends at end, if end
     // is a certified boundary.
     std::optional<SaturationPoint> dewPointAt_(const TracePoint& end,
-                                               const SaturationPoint& seed,
-                                               const bool fromBubble) const
+                                               const SaturationPoint& seed) const
     {
         const auto boundary = certifyBoundary_(end);
-        if (!boundary || (boundary->bubble && fromBubble)) {
+        if (!boundary) {
             return std::nullopt;
         }
-        return boundary->bubble ? seed : boundary->point;
+        if (boundary->kind == BoundaryKind::Dew) {
+            return boundary;
+        }
+        // A bubble boundary confirms the original dew point, if there was one.
+        if (seed.kind == BoundaryKind::Dew) {
+            return seed;
+        }
+        return std::nullopt;
     }
 
     // The feed state with both phases at z, z itself, and the Wilson
