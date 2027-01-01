@@ -195,6 +195,26 @@ struct Common : Numerics<Scalar>
         return direction > 0.0;
     }
 
+    // Whether an incipient phase fits the slot it is evaluated in, next to the
+    // known phase. With the GASWAT input the liquid slot holds the aqueous
+    // phase, with its own interaction coefficients: an incipient vapour must
+    // hold less H2O than the known aqueous phase, and an incipient liquid must
+    // be mostly H2O. Otherwise, the phase is the known aqueous phase on the
+    // vapour equation of state, or a gas on the aqueous one, and its
+    // stationary point is not a phase boundary. Close to the boiling point of
+    // water most of a gas can be H2O, so the incipient vapour is compared with
+    // the known phase, not with a fixed fraction.
+    static bool incipientFitsSlot(const CompVec& incipient,
+                                  const CompVec& known,
+                                  const bool incipientIsVapour)
+    {
+        if (!FluidSystem::isGasWat()) {
+            return true;
+        }
+        const auto w = FluidSystem::waterComponentIndex();
+        return incipientIsVapour ? incipient[w] < known[w] : incipient[w] > 0.5;
+    }
+
     // Both molar volumes are finite and clear of the EOS floor, so neither
     // root is pinned to the clamp.
     static bool physicalRoots(const Scalar vmL, const Scalar vmV)

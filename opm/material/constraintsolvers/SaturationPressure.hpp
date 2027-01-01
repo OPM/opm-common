@@ -71,7 +71,8 @@ namespace Opm {
  *    certified boundary to the other.
  * -# dewPoint_() tries the upper (retrograde) dew point first and falls back
  *    on the lower dew point, the bubble point, and tracing the envelope from
- *    either.
+ *    either; with the GASWAT input, gasWatDewPoint_() selects the dew point
+ *    by a reference pressure.
  *
  * A finite scan can miss a two-phase interval narrower than its step, so a
  * failed search does not establish that no saturation pressure exists. In
@@ -101,6 +102,7 @@ class SaturationPressure : private SaturationPressureDetail::Common<Scalar, Flui
     using Base::isTrivial;
     using Base::compositionDistance;
     using Base::isVapourLike;
+    using Base::incipientFitsSlot;
     using Base::rootsDistinctAtComposition;
     using Base::wilsonKp;
     using Base::wilsonK;
@@ -131,15 +133,24 @@ public:
     /// fails, trace the envelope from a lower dew point or a bubble point.
     /// Return the lower point only for a pure fluid or when a bubble point
     /// establishes the other boundary of the connected vapour/liquid envelope.
+    /// With the GASWAT input, water condenses from the gas as the pressure
+    /// rises past its lower dew point, and a dense gas such as CO2 can dissolve
+    /// the water again above an upper dew point. The lower dew point is
+    /// returned, unless \p referencePressure, the pressure of the single-phase
+    /// gas, lies above it: the gas is then above the envelope, and its upper
+    /// dew point is returned, or the calculation fails if none is found.
+    /// Without the GASWAT input \p referencePressure is not used.
     /// On failure, \p press and \p liquid are both unchanged.
     /// \return whether the calculation converged
     [[nodiscard]] static bool dewPressure(const CompVec& vapor,
                                           const Scalar temp,
                                           const unsigned eosRegionIdx,
                                           Scalar& press,
-                                          CompVec& liquid)
+                                          CompVec& liquid,
+                                          const std::optional<Scalar> referencePressure = std::nullopt)
     {
-        return publish_(dewPoint_(normalized(vapor), temp, eosRegionIdx), press, liquid);
+        return publish_(dewPoint_(normalized(vapor), temp, eosRegionIdx, referencePressure),
+                        press, liquid);
     }
 
 private:
@@ -158,8 +169,13 @@ private:
     /// The dew-point search of dewPressure() for an already normalised \p z.
     static std::optional<SaturationPoint> dewPoint_(const CompVec& z,
                                                     const Scalar temp,
-                                                    const unsigned eosRegionIdx)
+                                                    const unsigned eosRegionIdx,
+                                                    const std::optional<Scalar> referencePressure)
     {
+        if (FluidSystem::isGasWat()) {
+            return gasWatDewPoint_(z, temp, eosRegionIdx, referencePressure);
+        }
+
         if (auto upper = solve_(z, temp, eosRegionIdx, Mode::DewUpper)) {
             return upper;
         }
@@ -185,6 +201,33 @@ private:
         }
         if (bubble) {
             return Tracer(z, temp, eosRegionIdx).dewPoint(*bubble, /*fromBubble=*/true);
+        }
+        return std::nullopt;
+    }
+
+    /// The dew point of dewPressure() with the GASWAT input: the lower dew
+    /// point, or the upper one when \p referencePressure lies above the lower.
+    static std::optional<SaturationPoint>
+    gasWatDewPoint_(const CompVec& z,
+                    const Scalar temp,
+                    const unsigned eosRegionIdx,
+                    const std::optional<Scalar> referencePressure)
+    {
+        auto lower = solve_(z, temp, eosRegionIdx, Mode::DewLower);
+        if (!lower || !referencePressure || !(*referencePressure > lower->pressure)) {
+            return lower;
+        }
+
+        // Above its lower dew point the gas is single-phase only above an
+        // upper one. Search for it from above, or else follow the envelope up
+        // from the lower dew point.
+        if (auto upper = solve_(z, temp, eosRegionIdx, Mode::DewUpper);
+            upper && upper->pressure > lower->pressure) {
+            return upper;
+        }
+        if (auto traced = Tracer(z, temp, eosRegionIdx).dewPoint(*lower, /*fromBubble=*/false);
+            traced && traced->pressure > lower->pressure) {
+            return traced;
         }
         return std::nullopt;
     }
@@ -229,7 +272,8 @@ private:
      * only when it differs from z or the EOS roots are distinct, and when it
      * lies on the searched branch's side of the Wilson volatility direction.
      * Without a decisive direction only distinct roots, a pure-fluid or
-     * azeotropic boundary, qualify. The caller still checks that the known
+     * azeotropic boundary, qualify. With the GASWAT input, \p w must also fit
+     * its slot (incipientFitsSlot()). The caller still checks that the known
      * phase is stable.
      */
     static bool isBranchRoot_(const CompVec& z,
@@ -242,7 +286,8 @@ private:
         const bool branchMatches = vapourLike ? *vapourLike == bubble : rootsDistinct;
         const bool distinct = compositionDistance(w, z) > distinctCompositionDistance
             || rootsDistinct;
-        return distinct && branchMatches;
+        return distinct && branchMatches
+            && incipientFitsSlot(w, z, /*incipientIsVapour=*/bubble);
     }
 
     /*!
