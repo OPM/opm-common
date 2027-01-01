@@ -283,7 +283,6 @@ explicitTHPOptions(const Opm::RestartIO::RstWell& rst_well)
 }
 
 const static bool def_automatic_shutin = true;
-constexpr double def_solvent_fraction = 0;
 
 }
 
@@ -310,7 +309,7 @@ Well::Well(const RestartIO::RstWell& rst_well,
     guide_rate(guideRate(rst_well)),
     efficiency_factor(rst_well.efficiency_factor),
     use_efficiency_in_network(true),   // @TODO@ Find and read the actual value from restart
-    solvent_fraction(def_solvent_fraction),
+    solvent_fraction(rst_well.solvent_fraction),
     has_produced(rst_well.void_total != 0),
     has_injected(rst_well.void_inj_total != 0),
     prediction_mode(rst_well.hist_requested_control == 0),

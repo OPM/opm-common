@@ -83,7 +83,8 @@ namespace Opm::RestartIO::Helpers {
                                     const TracerConfig& tracer,
                                     const std::size_t   sim_step,
                                     const data::Wells&  xw,
-                                    const SummaryState& smry);
+                                    const SummaryState& smry,
+                                    bool                preserveStopped = false);
 
         void captureDynamicWellDataLGR(const Schedule&     sched,
                                        const TracerConfig& tracer,

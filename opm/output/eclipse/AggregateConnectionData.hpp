@@ -23,6 +23,7 @@
 #include <opm/output/eclipse/WindowedArray.hpp>
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace Opm {
@@ -40,7 +41,8 @@ namespace Opm::RestartIO::Helpers {
     class AggregateConnectionData
     {
     public:
-        explicit AggregateConnectionData(const std::vector<int>& inteHead);
+        explicit AggregateConnectionData(const std::vector<int>& inteHead,
+                                         bool includeSolvent = false);
 
         void captureDeclaredConnData(const Schedule&     sched,
                                      const EclipseGrid&  grid,
@@ -70,7 +72,13 @@ namespace Opm::RestartIO::Helpers {
             return this->xConn_.data();
         }
 
+        const std::vector<double>& getSolventConn() const
+        {
+            return this->solventConn_.value().data();
+        }
+
     private:
+        std::optional<WindowedMatrix<double>> solventConn_;
         WindowedMatrix<int> iConn_;
         WindowedMatrix<float> sConn_;
         WindowedMatrix<double> xConn_;

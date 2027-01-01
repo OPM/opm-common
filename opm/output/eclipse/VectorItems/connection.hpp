@@ -23,6 +23,13 @@
 #include <vector>
 
 namespace Opm::RestartIO::Helpers::VectorItems {
+    // OPMCSOL uses the ICON connection order and a signed injection-positive rate.
+    namespace SolventConn {
+        enum index : std::vector<double>::size_type {
+            Rate, InjTotal, ProdTotal, Size
+        };
+    }
+
     namespace IConn {
         enum index : std::vector<int>::size_type {
             SeqIndex   =  0, // Connection sequence index

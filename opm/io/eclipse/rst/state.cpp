@@ -530,6 +530,17 @@ RstState RstState::load(std::shared_ptr<EclIO::RestartFileView> rstView,
                             icon, scon, xcon);
         }
 
+        if (rstView->hasKeyword<double>("OPMWSOLV")) {
+            const auto& fractions = rstView->getKeyword<double>("OPMWSOLV");
+            if (fractions.size() != state.wells.size()) {
+                throw std::invalid_argument("OPMWSOLV must contain one fraction per well");
+            }
+
+            for (std::size_t iw = 0; iw < fractions.size(); ++iw) {
+                state.wells[iw].solvent_fraction = fractions[iw];
+            }
+        }
+
         if (rstView->hasKeyword<int>("IWLS")) {
             const auto& iwls = rstView->getKeyword<int>("IWLS");
             const auto& zwls = rstView->getKeyword<std::string>("ZWLS");

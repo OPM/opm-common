@@ -1421,6 +1421,42 @@ BOOST_AUTO_TEST_CASE (Declared_Well_Data_MSW_well_data)
 
 // --------------------------------------------------------------------
 
+BOOST_AUTO_TEST_CASE(SolventOnlyConnectionStatus)
+{
+    using Ix = Opm::RestartIO::Helpers::VectorItems::IWell::index;
+    using Status = Opm::RestartIO::Helpers::VectorItems::IWell::Value::Status;
+    using Rate = Opm::data::Rates::opt;
+
+    const auto simCase = SimulationCase{first_sim()};
+    const auto rptStep = std::size_t{1};
+    const auto ih = MockIH{static_cast<int>(simCase.sched[rptStep].wells.size())};
+    auto awd = Opm::RestartIO::Helpers::AggregateWellData{ih.value};
+    auto xw = well_rates_1();
+    auto& injector = xw.at("OP_2");
+    auto& connections = injector.connections;
+    connections.resize(2);
+    const auto smry = sim_state();
+    const auto check = [&](const int status, const int item9) {
+        awd.captureDynamicWellData(simCase.sched, simCase.es.tracer(), rptStep, xw, smry);
+        const auto& iwell = awd.getIWell();
+        BOOST_CHECK_EQUAL(iwell[ih.niwelz + Ix::Status], status);
+        BOOST_CHECK_EQUAL(iwell[ih.niwelz + Ix::item9], item9);
+    };
+
+    // A pure solvent injector has no water, oil or hydrocarbon gas flow.
+    connections[0].rates.set(Rate::solvent, 5.0);
+    check(Status::Open, Opm::RestartIO::Helpers::VectorItems::IWell::Value::GasRate);
+    injector.dynamicStatus = Opm::Well::Status::STOP;
+    connections[1].rates.set(Rate::solvent, -5.0);
+    check(Status::Stop, 0);
+
+    connections[0].rates.set(Rate::solvent, 0.0);
+    connections[1].rates.set(Rate::solvent, 0.0);
+    check(Status::Shut, -1);
+    injector.dynamicStatus = Opm::Well::Status::OPEN;
+    check(Status::Shut, -1);
+}
+
 BOOST_AUTO_TEST_CASE (Dynamic_Well_Data_Step1)
 {
     const auto simCase = SimulationCase{first_sim()};
