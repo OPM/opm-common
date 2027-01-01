@@ -1548,6 +1548,21 @@ REGDIMS
     BOOST_CHECK_EQUAL(maxID, std::size_t{6});
 }
 
+BOOST_AUTO_TEST_CASE(SATOPTS_HYSTER_Any_Position)
+{
+    const auto hysteresis = [](const std::string& options)
+    {
+        const auto input = "RUNSPEC\nOIL\nWATER\nGAS\nSATOPTS\n  " + options + " /\n";
+        return EclHysterConfig { Parser{}.parseString(input) }.active();
+    };
+
+    BOOST_CHECK(hysteresis("HYSTER"));
+    BOOST_CHECK(hysteresis("HYSTER DIRECT"));
+    BOOST_CHECK(hysteresis("DIRECT HYSTER"));
+    BOOST_CHECK(hysteresis("DIRECT IRREVERS hyster"));
+    BOOST_CHECK(!hysteresis("DIRECT"));
+}
+
 BOOST_AUTO_TEST_CASE(EHYSTR_ModParamTrapped_Carlson)
 {
     const auto input = std::string { R"(
