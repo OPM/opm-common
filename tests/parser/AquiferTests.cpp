@@ -1143,18 +1143,20 @@ BOOST_AUTO_TEST_CASE(NumericalAquiferTest)
     BOOST_CHECK_EQUAL(satnum[3], 3);
 
 
+    // the aquifer cells keep the permeability of the grid input
+    const auto mD = unit::convert::from(1.0, prefix::milli*unit::darcy);
     const auto& permx = ecl_state.fieldProps().get_double("PERMX");
-    BOOST_CHECK_SMALL(permx[0], 1.e-20);
-    BOOST_CHECK_SMALL(permx[2], 1.e-20);
-    BOOST_CHECK_SMALL(permx[3], 1.e-20);
+    BOOST_CHECK_CLOSE(permx[0], 1000*mD, 1.e-10);
+    BOOST_CHECK_CLOSE(permx[2], 1000*mD, 1.e-10);
+    BOOST_CHECK_CLOSE(permx[3], 1000*mD, 1.e-10);
     const auto& permy = ecl_state.fieldProps().get_double("PERMY");
-    BOOST_CHECK_SMALL(permy[0], 1.e-20);
-    BOOST_CHECK_SMALL(permy[2], 1.e-20);
-    BOOST_CHECK_SMALL(permy[3], 1.e-20);
+    BOOST_CHECK_CLOSE(permy[0], 1000*mD, 1.e-10);
+    BOOST_CHECK_CLOSE(permy[2], 1000*mD, 1.e-10);
+    BOOST_CHECK_CLOSE(permy[3], 1000*mD, 1.e-10);
     const auto& permz = ecl_state.fieldProps().get_double("PERMZ");
-    BOOST_CHECK_SMALL(permz[0], 1.e-20);
-    BOOST_CHECK_SMALL(permz[2], 1.e-20);
-    BOOST_CHECK_SMALL(permz[3], 1.e-20);
+    BOOST_CHECK_CLOSE(permz[0], 10*mD, 1.e-10);
+    BOOST_CHECK_CLOSE(permz[2], 10*mD, 1.e-10);
+    BOOST_CHECK_CLOSE(permz[3], 10*mD, 1.e-10);
     const auto& poro = ecl_state.fieldProps().get_double("PORO");
     BOOST_CHECK_CLOSE(poro[0], 0.25, 1.e-10);
     BOOST_CHECK_CLOSE(poro[2], 0.24, 1.e-10);
