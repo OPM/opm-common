@@ -177,6 +177,10 @@ public:
     /// grid object.
     const EclipseGrid* get_grid() const;
 
+    /// Retrieve the grid-dependent tolerance used when intersecting well
+    /// trajectories.  Computed on first use and cached for this grid.
+    double get_trajectory_length_threshold() const;
+
     /// Translate LGR name into a numeric grid index.
     ///
     /// Will throw an exception if the name identifies an unknown LGR.
@@ -196,6 +200,9 @@ public:
 private:
     /// Underlying grid object.
     const EclipseGrid* grid{nullptr};
+
+    /// Grid-dependent trajectory intersection tolerance.  Computed lazily.
+    mutable std::optional<double> trajectory_length_threshold{};
 
     /// Property container.
     const FieldPropsManager* fp{nullptr};

@@ -49,7 +49,10 @@ class BoundingBox;
 class RigEclipseWellLogExtractor : public RigWellLogExtractor
 {
 public:
-    RigEclipseWellLogExtractor( const RigWellPath* wellpath, const Opm::EclipseGrid& grid, cvf::ref<cvf::BoundingBoxTree>& cellSearchTree);
+    RigEclipseWellLogExtractor( const RigWellPath*              wellpath,
+                                const Opm::EclipseGrid&         grid,
+                                cvf::ref<cvf::BoundingBoxTree>& cellSearchTree,
+                                double                          lengthThreshold );
 
     cvf::ref<cvf::BoundingBoxTree> getCellSearchTree();
 private:
@@ -75,5 +78,6 @@ private:
 
     const Opm::EclipseGrid& m_grid;
     cvf::ref<cvf::BoundingBoxTree> m_cellSearchTree;
+    double m_lengthThreshold;
 };
 } //namespace external

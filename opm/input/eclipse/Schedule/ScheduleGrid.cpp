@@ -27,9 +27,12 @@
 
 #include <opm/input/eclipse/Schedule/CompletedCells.hpp>
 
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -133,6 +136,34 @@ Opm::ScheduleGrid::get_cell(const std::size_t i,
 const Opm::EclipseGrid* Opm::ScheduleGrid::get_grid() const
 {
     return this->grid;
+}
+
+double Opm::ScheduleGrid::get_trajectory_length_threshold() const
+{
+    if (this->trajectory_length_threshold.has_value()) {
+        return *this->trajectory_length_threshold;
+    }
+
+    if (this->grid == nullptr) {
+        throw std::logic_error {
+            "Well trajectories cannot be intersected without a grid"
+        };
+    }
+
+    auto tolerance = 0.01;
+    const auto num_active = this->grid->getNumActive();
+    if (num_active > 0) {
+        auto sum_dz = 0.0;
+        for (std::size_t active_index = 0; active_index < num_active; ++active_index) {
+            sum_dz += std::abs(this->grid->getCellThickness(
+                this->grid->getGlobalIndex(active_index)));
+        }
+
+        tolerance = std::min(tolerance, 0.05 * sum_dz / num_active);
+    }
+
+    this->trajectory_length_threshold = tolerance;
+    return tolerance;
 }
 
 std::optional<std::string> Opm::ScheduleGrid::get_lgr_label(const int lgr_grid_number) const
