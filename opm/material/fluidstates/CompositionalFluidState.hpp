@@ -32,6 +32,7 @@
 
 #include <opm/common/utility/gpuDecorators.hpp>
 
+#include <opm/material/common/PhaseWideOperations.hpp>
 #include <opm/material/fluidstates/FluidStateCompositionModules.hpp>
 #include <opm/material/fluidstates/FluidStateDensityModules.hpp>
 #include <opm/material/fluidstates/FluidStateEnthalpyModules.hpp>
@@ -108,6 +109,10 @@ public:
 
     }
 };
+
+template <class ValueT, class FluidSystem, bool storeEnthalpy>
+inline constexpr bool
+    enablePhaseWideComposition<CompositionalFluidState<ValueT, FluidSystem, storeEnthalpy>> = true;
 
 } // namespace Opm
 

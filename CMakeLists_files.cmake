@@ -1375,6 +1375,7 @@ list(APPEND PUBLIC_HEADER_FILES
   opm/material/common/IntervalTabulated2DFunction.hpp
   opm/material/common/MathToolbox.hpp
   opm/material/common/Means.hpp
+  opm/material/common/PhaseWideOperations.hpp
   opm/material/common/PolynomialUtils.hpp
   opm/material/common/ResetLocale.hpp
   opm/material/common/Spline.hpp
